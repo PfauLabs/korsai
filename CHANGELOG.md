@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `korsai check` keeps the caller's `RUSTC_WRAPPER`, so a compile cache that keys on the compiler, such as sccache, serves the dependency units. `docs/build-cache.md` gives the measured cost of a cold check.
+
 ### Fixed
 
 - Targets with `harness = false` (which Cargo compiles in test mode with `--cfg test` instead of `--test`, such as custom test harnesses on `[lib]` or `[[bin]]` targets) are now recognized as test builds by `korsai-driver`, so `korsai` no longer fails to match their test units and treats their `#[cfg(test)]` items and calls as test-only.

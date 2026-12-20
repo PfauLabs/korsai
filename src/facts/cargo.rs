@@ -118,8 +118,9 @@ impl CargoCheck<'_> {
             cmd.arg("--exclude").arg(package);
         }
 
+        // The caller's `RUSTC_WRAPPER` stays: a compile cache keys each unit on the
+        // `RUSTC` below, so it can serve the dependency units (docs/build-cache.md).
         cmd.env("RUSTC", &self.rustc_bin)
-            .env("RUSTC_WRAPPER", "")
             .env("RUSTC_WORKSPACE_WRAPPER", &self.driver_bin)
             .env("KORSAI_PLAN", &self.plan_path)
             .env("KORSAI_PLAN_HASH", &self.plan_hash)
@@ -809,10 +810,14 @@ pub(super) fn toml_string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::path::Path;
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
 
-    use super::{Build, CompileError, RustcDiagnostic, cargo_errors, facts_file, missing_std};
+    use super::{
+        Build, CargoCheck, CompileError, RustcDiagnostic, cargo_errors, facts_file, missing_std,
+    };
     use crate::BUG_REPORT_URL;
+    use crate::config::Configuration;
     use crate::wire::facts_file_name;
 
     fn can_not_find_std(note: &str) -> RustcDiagnostic {
@@ -968,6 +973,33 @@ mod tests {
         assert_eq!(
             member_json_crash.crashed_crate(&members),
             Some("ws_crate".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_check_keeps_the_wrapper_of_the_caller() {
+        let configuration = Configuration::default();
+        let check = CargoCheck {
+            sysroot: PathBuf::from("/sysroot"),
+            cargo_bin: PathBuf::from("/sysroot/bin/cargo"),
+            rustc_bin: PathBuf::from("/sysroot/bin/rustc"),
+            driver_bin: PathBuf::from("/sysroot/bin/korsai-driver"),
+            workspace_root: PathBuf::from("/ws"),
+            target_dir: PathBuf::from("/ws/target/korsai"),
+            plan_path: PathBuf::from("/ws/target/korsai/plan.json"),
+            plan_hash: String::new(),
+            models_path: PathBuf::from("/ws/target/korsai/models.json"),
+            models_hash: String::new(),
+            driver_stamp: String::new(),
+            lockfile: PathBuf::from("/ws/Cargo.lock"),
+            configuration: &configuration,
+        };
+        let command = check.command();
+        let set: Vec<&OsStr> = command.get_envs().map(|(name, _)| name).collect();
+        assert!(!set.contains(&OsStr::new("RUSTC_WRAPPER")), "{set:?}");
+        assert!(
+            set.contains(&OsStr::new("RUSTC_WORKSPACE_WRAPPER")),
+            "{set:?}"
         );
     }
 }
