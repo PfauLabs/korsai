@@ -248,7 +248,6 @@ struct Artifact {
 
 struct CompileError {
     package_id: String,
-    crate_name: String,
     rendered: String,
     crashed: bool,
     missing_std: Option<String>,
@@ -296,7 +295,6 @@ impl Build {
                     .unwrap_or_else(|| format!("error: {}", diagnostic.message));
                 self.errors.push(CompileError {
                     package_id: message.package_id,
-                    crate_name: message.target.map_or_else(String::new, |t| t.name),
                     rendered,
                     crashed,
                     missing_std,
@@ -390,18 +388,39 @@ impl Build {
     }
 
     fn crashed_crate(&self, members: &HashMap<String, String>) -> Option<String> {
-        if let Some(error) = self.errors.iter().find(|e| e.crashed) {
-            let name = members.get(&error.package_id).unwrap_or(&error.crate_name);
+        if let Some(name) = self
+            .errors
+            .iter()
+            .filter(|e| e.crashed)
+            .find_map(|e| members.get(&e.package_id))
+        {
             return Some(name.clone());
         }
         // A panic that escaped the diagnostic machinery only shows up as raw
         // stderr; Cargo then names the unit in "could not compile `crate`".
-        if !self.stderr.contains("panicked at") {
+        // Build scripts indent their stderr (`  thread 'main' ...`), and normal
+        // compile failures say `due to N previous error(s)`.
+        let driver_panicked = self.stderr.contains(BUG_REPORT_URL)
+            || self
+                .stderr
+                .lines()
+                .any(|line| line.starts_with("thread '") && line.contains("panicked at"));
+        if !driver_panicked {
             return None;
         }
         self.stderr.lines().find_map(|line| {
             let rest = line.strip_prefix("error: could not compile `")?;
-            Some(rest.split('`').next()?.to_owned())
+            if line.contains("due to ") {
+                return None;
+            }
+            let name = rest.split('`').next()?;
+            let normalized = normalize_crate_name(name);
+            let is_member = members.iter().any(|(id, crate_name)| {
+                package_name(id) == Some(name)
+                    || *crate_name == normalized
+                    || normalize_crate_name(crate_name) == normalized
+            });
+            is_member.then(|| name.to_owned())
         })
     }
 
@@ -789,9 +808,11 @@ pub(super) fn toml_string(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::path::Path;
 
-    use super::{RustcDiagnostic, cargo_errors, facts_file, missing_std};
+    use super::{Build, CompileError, RustcDiagnostic, cargo_errors, facts_file, missing_std};
+    use crate::BUG_REPORT_URL;
     use crate::wire::facts_file_name;
 
     fn can_not_find_std(note: &str) -> RustcDiagnostic {
@@ -853,6 +874,100 @@ mod tests {
         assert_eq!(
             facts_file("app_01", &deps.join("libapp_01-1a2b3c4d5e6f7a8b.rmeta")),
             Some(facts_file_name("app_01", &deps, "1a2b3c4d5e6f7a8b"))
+        );
+    }
+
+    fn workspace_members() -> HashMap<String, String> {
+        HashMap::from([(
+            "path+file:///ws/crates/ws-crate#0.1.0".to_owned(),
+            "ws_crate".to_owned(),
+        )])
+    }
+
+    #[test]
+    fn crashed_crate_ignores_indented_build_script_panic_and_registry_compile_error() {
+        let members = workspace_members();
+        let build = Build {
+            stderr: concat!(
+                "error: failed to run custom build command for `dep v0.1.0`\n",
+                "\n",
+                "Caused by:\n",
+                "  --- stderr\n",
+                "  thread 'main' (123) panicked at build.rs:10:5:\n",
+                "  missing tool\n",
+                "error: could not compile `ahash` (lib) due to 1 previous error\n",
+            )
+            .to_owned(),
+            ..Build::default()
+        };
+        assert_eq!(build.crashed_crate(&members), None);
+    }
+
+    #[test]
+    fn crashed_crate_ignores_external_dependency_json_crash() {
+        let members = workspace_members();
+        let build = Build {
+            errors: vec![CompileError {
+                package_id: "registry+https://github.com/rust-lang/crates.io-index#ahash@0.8.11"
+                    .to_owned(),
+                rendered: "error: internal compiler error".to_owned(),
+                crashed: true,
+                missing_std: None,
+            }],
+            ..Build::default()
+        };
+        assert_eq!(build.crashed_crate(&members), None);
+    }
+
+    #[test]
+    fn crashed_crate_reports_unindented_panic_on_workspace_member() {
+        let members = workspace_members();
+        let build = Build {
+            stderr: concat!(
+                "thread 'rustc' panicked at src/driver/extract.rs:42:5:\n",
+                "unexpected hir node\n",
+                "error: could not compile `ws_crate` (lib)\n",
+            )
+            .to_owned(),
+            ..Build::default()
+        };
+        assert_eq!(build.crashed_crate(&members), Some("ws_crate".to_owned()));
+
+        let normal_member_error = Build {
+            stderr: concat!(
+                "thread 'rustc' panicked at compiler/rustc_middle/src/ty.rs:1:1:\n",
+                "boom\n",
+                "error: could not compile `ws_crate` (lib) due to 1 previous error\n",
+                "error: could not compile `external_dep` (lib)\n",
+            )
+            .to_owned(),
+            ..Build::default()
+        };
+        assert_eq!(normal_member_error.crashed_crate(&members), None);
+
+        let hyphenated_bug_report = Build {
+            stderr: format!(
+                "note: please report at {BUG_REPORT_URL}\nerror: could not compile `ws-crate` (lib)\n"
+            ),
+            ..Build::default()
+        };
+        assert_eq!(
+            hyphenated_bug_report.crashed_crate(&members),
+            Some("ws-crate".to_owned())
+        );
+
+        let member_json_crash = Build {
+            errors: vec![CompileError {
+                package_id: "path+file:///ws/crates/ws-crate#0.1.0".to_owned(),
+                rendered: "error: internal compiler error".to_owned(),
+                crashed: true,
+                missing_std: None,
+            }],
+            ..Build::default()
+        };
+        assert_eq!(
+            member_json_crash.crashed_crate(&members),
+            Some("ws_crate".to_owned())
         );
     }
 }

@@ -184,7 +184,7 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
         None => ActiveModels::default(),
     };
 
-    let is_test_harness = args.iter().any(|arg| arg == "--test");
+    let is_test_harness = is_test_build(args);
     let crate_name = flag_value(args, "--crate-name");
     let Some(source_path) = find_source_arg(args) else {
         return Ok(None);
@@ -215,6 +215,19 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
         target,
         is_test_harness,
     }))
+}
+
+fn is_test_build(args: &[String]) -> bool {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--test" || arg == "--cfg=test" {
+            return true;
+        }
+        if arg == "--cfg" && iter.next().is_some_and(|value| value == "test") {
+            return true;
+        }
+    }
+    false
 }
 
 fn has_flag(args: &[String], flag: &str) -> bool {
@@ -316,4 +329,53 @@ fn write_facts(
         let _ = fs::remove_file(&tmp); // best-effort cleanup of partial temp file
     }
     write_result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_test_build;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|&value| value.to_owned()).collect()
+    }
+
+    #[test]
+    fn is_test_build_detects_test_flag_and_cfg_test() {
+        assert!(is_test_build(&args(&["rustc", "--test", "src/lib.rs"])));
+        assert!(is_test_build(&args(&["rustc", "--cfg=test", "src/lib.rs"])));
+        assert!(is_test_build(&args(&[
+            "rustc",
+            "--cfg",
+            "test",
+            "src/lib.rs",
+        ])));
+        assert!(is_test_build(&args(&[
+            "rustc",
+            "--cfg",
+            "feature=\"extra\"",
+            "--cfg",
+            "test",
+            "src/lib.rs",
+        ])));
+
+        assert!(!is_test_build(&args(&["rustc", "src/lib.rs"])));
+        assert!(!is_test_build(&args(&[
+            "rustc",
+            "--cfg",
+            "feature=\"test\"",
+            "src/lib.rs",
+        ])));
+        assert!(!is_test_build(&args(&[
+            "rustc",
+            "--cfg=test_extra",
+            "src/lib.rs",
+        ])));
+        assert!(!is_test_build(&args(&[
+            "rustc",
+            "--check-cfg",
+            "cfg(test)",
+            "src/lib.rs",
+        ])));
+        assert!(!is_test_build(&args(&["rustc", "--cfg"])));
+    }
 }

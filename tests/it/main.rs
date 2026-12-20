@@ -7067,3 +7067,60 @@ fn discards_of_uninhabited_errors_and_explained_blocks() {
         ],
     )]);
 }
+
+/// A `[lib]` target with `harness = false` is compiled by Cargo with `--cfg test` instead of
+/// `--test`. The driver recognizes it as a test build, so `#[cfg(test)]` items and calls count
+/// as test-only rather than production.
+#[test]
+fn lib_harness_false_treats_cfg_test_as_test_build() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    for entry in fs::read_dir(&src).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            fs::remove_dir_all(entry.path()).unwrap();
+        } else {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"clean\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nharness = false\n\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("lib.rs"),
+        r#"pub fn wired() -> u32 {
+    helper()
+}
+
+fn helper() -> u32 {
+    1
+}
+
+fn only_tested() -> u32 {
+    2
+}
+
+#[cfg(test)]
+fn main() {
+    tests::run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub fn run() {
+        let _ = only_tested();
+        let _ = std::fs::read_to_string("ignored");
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        keys(root),
+        BTreeSet::from(["unwired-code clean::only_tested".to_owned()])
+    );
+}
