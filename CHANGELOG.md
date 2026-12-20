@@ -6,6 +6,11 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Targets with `harness = false` (which Cargo compiles in test mode with `--cfg test` instead of `--test`, such as custom test harnesses on `[lib]` or `[[bin]]` targets) are now recognized as test builds by `korsai-driver`, so `korsai` no longer fails to match their test units and treats their `#[cfg(test)]` items and calls as test-only.
+- Failed builds no longer falsely report `korsai-driver crashed` for external dependency compiler errors or ICEs, or for indented build-script panics alongside ordinary compile errors.
+
 ## [0.12.0] - 2026-12-19
 
 ### Added
