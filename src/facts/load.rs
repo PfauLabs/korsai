@@ -83,12 +83,21 @@ pub(super) struct LoadedWorkspace {
     pub(super) crates: Vec<CrateFacts>,
     /// Set when some packages did not compile: `crates` holds the facts of the others.
     pub(super) failure: Option<BuildFailure>,
+    pub(super) packages: WorkspacePackages,
+}
+
+#[derive(Default)]
+pub(super) struct WorkspacePackages {
     pub(super) publishable_packages: BTreeSet<String>,
     /// Publishable libraries that a registry would accept: `publish` names a registry, or the
     /// package has the `description` and `license` (or `license-file`) crates.io requires.
     pub(super) registry_packages: BTreeSet<String>,
     pub(super) dev_only_packages: BTreeSet<String>,
     pub(super) build_only_packages: BTreeSet<String>,
+    /// Whether any non-excluded workspace package declares a `[[bin]]` target.
+    pub(super) has_binary_target: bool,
+    /// Packages declaring a `[[bin]]` target with `required-features` that was not compiled.
+    pub(super) uncompiled_bin_packages: BTreeSet<String>,
     pub(super) dependencies: Dependencies,
 }
 
@@ -107,6 +116,8 @@ struct MetaTarget {
     name: String,
     kind: Vec<String>,
     src_path: String,
+    #[serde(default, rename = "required-features")]
+    required_features: Vec<String>,
 }
 
 /// A workspace as Cargo sees it, found before anything is compiled.
@@ -185,10 +196,12 @@ pub(super) fn load(
         targets,
         publishable_packages,
         registry_packages,
+        has_binary_target,
+        feature_gated_bins,
     } = collect_workspace_targets(&ws_members, &workspace_root, &configuration.exclude)?;
     let (dev_only_packages, build_only_packages) =
         collect_non_production_packages(&ws_members, &registry_packages);
-    let dependencies = collect_dependencies(&ws_members, &dev_only_packages);
+    let dependencies = collect_dependencies(&ws_members, &dev_only_packages, &registry_packages);
 
     let target_dir = workspace_root.join(TARGET_DIR);
     fs::create_dir_all(&target_dir)
@@ -254,15 +267,37 @@ pub(super) fn load(
             )));
         }
     }
+    let uncompiled_bin_packages = uncompiled_bin_packages(feature_gated_bins, &found.crates);
+
     Ok(LoadedWorkspace {
         crates: found.crates,
         failure: found.failure,
-        publishable_packages,
-        registry_packages,
-        dev_only_packages,
-        build_only_packages,
-        dependencies,
+        packages: WorkspacePackages {
+            publishable_packages,
+            registry_packages,
+            dev_only_packages,
+            build_only_packages,
+            has_binary_target,
+            uncompiled_bin_packages,
+            dependencies,
+        },
     })
+}
+
+fn uncompiled_bin_packages(
+    feature_gated_bins: Vec<(String, String)>,
+    crates: &[CrateFacts],
+) -> BTreeSet<String> {
+    let compiled_bins: HashSet<(&str, &str)> = crates
+        .iter()
+        .filter(|k| k.target_kind == TargetKind::Bin && k.is_production_unit())
+        .map(|k| (k.package.as_str(), k.target_src.as_str()))
+        .collect();
+    feature_gated_bins
+        .into_iter()
+        .filter(|(pkg, src)| !compiled_bins.contains(&(pkg.as_str(), src.as_str())))
+        .map(|(pkg, _)| pkg)
+        .collect()
 }
 
 /// Indexed workspace members with their normalized crate names, built once from `cargo metadata`.
@@ -432,6 +467,8 @@ struct WorkspaceTargets {
     targets: Vec<TargetInfo>,
     publishable_packages: BTreeSet<String>,
     registry_packages: BTreeSet<String>,
+    has_binary_target: bool,
+    feature_gated_bins: Vec<(String, String)>,
 }
 
 /// Excluded packages stay out of the plan: the driver compiles them like any
@@ -444,6 +481,8 @@ fn collect_workspace_targets(
     let mut packages = Vec::new();
     let mut publishable_packages = BTreeSet::new();
     let mut registry_packages = BTreeSet::new();
+    let mut has_binary_target = false;
+    let mut feature_gated_bins = Vec::new();
     let mut targets = Vec::new();
     for (pkg, package_name) in &ws_members.list {
         if exclude.contains(&pkg.name) {
@@ -485,8 +524,15 @@ fn collect_workspace_targets(
 
         for (kind, target) in own {
             let src_path = canonical(Path::new(&target.src_path))?;
+            let rel_src = plan_path(workspace_root, &src_path)?;
+            if kind == TargetKind::Bin {
+                has_binary_target = true;
+                if !target.required_features.is_empty() {
+                    feature_gated_bins.push((package_name.clone(), rel_src.replace('\\', "/")));
+                }
+            }
             targets.push(TargetInfo {
-                src_path: plan_path(workspace_root, &src_path)?,
+                src_path: rel_src,
                 package: package_name.clone(),
                 crate_name: normalize_crate_name(&target.name),
                 role: target_role(&target.kind),
@@ -499,6 +545,8 @@ fn collect_workspace_targets(
         targets,
         publishable_packages,
         registry_packages,
+        has_binary_target,
+        feature_gated_bins,
     })
 }
 
@@ -707,6 +755,7 @@ fn target_kind(kinds: &[String]) -> TargetKind {
 fn collect_dependencies(
     ws_members: &WorkspaceMembers<'_>,
     dev_only_packages: &BTreeSet<String>,
+    registry_packages: &BTreeSet<String>,
 ) -> Dependencies {
     let mut workspace_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (pkg, crate_name) in &ws_members.list {
@@ -725,6 +774,9 @@ fn collect_dependencies(
     let with_dev = enabled_features(ws_members, dev_only_packages, EdgeKinds::WithDev);
     let mut dev_only_features: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (crate_name, feature) in with_dev.difference(&production) {
+        if registry_packages.contains(*crate_name) {
+            continue;
+        }
         dev_only_features
             .entry((*crate_name).to_owned())
             .or_default()
@@ -896,6 +948,47 @@ mod tests {
         assert_eq!(
             non_production(&mutual),
             (vec!["fixtures".to_owned()], vec![])
+        );
+    }
+
+    #[test]
+    fn registry_packages_skip_dev_only_features() {
+        let meta: Metadata = serde_json::from_value(json!({
+            "workspace_root": "/ws",
+            "workspace_members": [
+                "path+file:///ws/publib#0.1.0",
+                "path+file:///ws/intern#0.1.0"
+            ],
+            "packages": [
+                {
+                    "id": "path+file:///ws/publib#0.1.0",
+                    "name": "publib",
+                    "manifest_path": "/ws/publib/Cargo.toml",
+                    "description": "registry crate",
+                    "license": "MIT",
+                    "features": { "extra": [] },
+                    "targets": [{ "name": "publib", "kind": ["lib"], "src_path": "/ws/publib/src/lib.rs" }],
+                    "dependencies": [{ "name": "publib", "kind": "dev", "features": ["extra"] }]
+                },
+                {
+                    "id": "path+file:///ws/intern#0.1.0",
+                    "name": "intern",
+                    "manifest_path": "/ws/intern/Cargo.toml",
+                    "publish": [],
+                    "features": { "test-hooks": [] },
+                    "targets": [{ "name": "intern", "kind": ["lib"], "src_path": "/ws/intern/src/lib.rs" }],
+                    "dependencies": [{ "name": "intern", "kind": "dev", "features": ["test-hooks"] }]
+                }
+            ]
+        }))
+        .unwrap();
+        let members = WorkspaceMembers::from_metadata(&meta);
+        let registry = BTreeSet::from(["publib".to_owned()]);
+        let deps = super::collect_dependencies(&members, &BTreeSet::new(), &registry);
+        assert!(!deps.dev_only_features.contains_key("publib"));
+        assert_eq!(
+            deps.dev_only_features.get("intern"),
+            Some(&BTreeSet::from(["test-hooks".to_owned()]))
         );
     }
 }

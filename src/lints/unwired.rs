@@ -185,8 +185,9 @@ fn collect_refs(program: &Program) -> Refs {
             }
             continue;
         }
-        // Production references without a holder come from `impl` headers: naming a type
-        // in `impl Trait for Type` does not make the type used.
+        // Production references without a holder (e.g. module-level items) do not keep targets
+        // alive; `impl` headers hold their own references and only wake targets once the impl
+        // itself is live.
         if let Some(holder) = reference.holder
             && let Some(used) = refs.uses.get_mut(holder.index())
             && let Some(count) = refs.prod.get_mut(reference.item.index())
@@ -244,10 +245,12 @@ fn is_judged(program: &Program, id: ItemId, policy: CrateAllowPolicy) -> bool {
         return false;
     }
     let package = program.tree.package_of(item.owner);
-    let is_pub_lib = package.is_some_and(|pkg| program.publishable_packages.contains(&pkg));
+    let is_external_api = package.is_some_and(|pkg| program.is_external_api_package(pkg));
+    let is_uncompiled_bin =
+        package.is_some_and(|pkg| program.uncompiled_bin_packages.contains(&pkg));
     let is_dev_only = package.is_some_and(|pkg| program.dev_only_packages.contains(&pkg));
-    !(((item.flags.contains(ItemFlags::EXPORTED) && is_pub_lib) || is_dev_only)
-        && !item.flags.contains(ItemFlags::ALLOW_DEAD_CODE))
+    !((item.flags.contains(ItemFlags::EXPORTED) && (is_external_api || is_uncompiled_bin))
+        || is_dev_only)
 }
 
 fn is_root(program: &Program, judged: &[bool], id: ItemId) -> bool {
@@ -288,16 +291,19 @@ fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
         let Some(item) = program.item(id) else {
             continue;
         };
-        // A used member keeps its type; a live type keeps its fields, variants and trait
-        // impls, but not its inherent methods: those need their own production uses.
+        // A used member keeps its type; a live type keeps its fields, variants, impl headers
+        // (for `where`-clause types and aliases) and trait impls, but not its inherent methods:
+        // those are children of the type and need their own production uses.
         stack.extend(item.parent);
         if let Some(used) = refs.uses.get(id.index()) {
             stack.extend(used.iter().copied());
         }
         stack.extend(program.children(id).iter().copied().filter(|&child| {
             program.item(child).is_some_and(|child| {
-                matches!(child.kind, ItemKind::Field | ItemKind::Variant)
-                    || child.flags.contains(ItemFlags::TRAIT_IMPL)
+                matches!(
+                    child.kind,
+                    ItemKind::Field | ItemKind::Variant | ItemKind::Impl
+                ) || child.flags.contains(ItemFlags::TRAIT_IMPL)
             })
         }));
     }

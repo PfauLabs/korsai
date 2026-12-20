@@ -275,11 +275,7 @@ fn module_cycle() {
         case(
             "requested_features",
             None,
-            &[
-                "dependency-for-one-item b -> a",
-                "module-cycle a::p,a::q",
-                "module-cycle a::x,a::y",
-            ],
+            &["module-cycle a::p,a::q", "module-cycle a::x,a::y"],
         ),
         case("two_crates", None, &[]),
         case("two_crates", Some("foreign_impl"), &[]),
@@ -7123,4 +7119,100 @@ mod tests {
         keys(root),
         BTreeSet::from(["unwired-code clean::only_tested".to_owned()])
     );
+}
+
+// === Audit Batch 1 ===
+
+#[test]
+fn audit_b1_fp1_publishable_self_dev_dep_features() {
+    // Publishable registry libraries that enable their own features via `[dev-dependencies]`
+    // must not be flagged for `test-only-api` (feature gate), while `#[cfg(test)]` cross-module
+    // leaks and unpublished internal libraries with dev-only features are still caught.
+    check(&[case(
+        "audit_b1_fp1_self_dev_dep",
+        None,
+        &[
+            "test-only-api intern::reset_for_test",
+            "test-only-api publib::inner::leaked_cfg_test",
+        ],
+    )]);
+}
+
+#[test]
+fn audit_b1_fp2_unwired_allow_impl_header_and_gated_bin() {
+    // (a) `#[allow(dead_code)]` on exported API of a publishable lib is exempt, while private
+    //     `#[allow(dead_code)]` items are still flagged.
+    // (b) Type aliases and `where`-clause types referenced in live `impl` headers stay live,
+    //     inherent methods on live types are still judged, and dead `impl` headers stay dead.
+    // (c) Packages declaring a `[[bin]]` with `required-features` whose binary was not compiled
+    //     treat exported library items as roots, while truly dead private items are still caught.
+    check(&[case(
+        "audit_b1_fp2_unwired",
+        None,
+        &[
+            "unwired-code app::DeadAlias",
+            "unwired-code app::DeadBox",
+            "unwired-code app::DeadBox::dead_method",
+            "unwired-code app::DeadTag",
+            "unwired-code app::LiveBox::unused_inherent",
+            "unwired-code gated_tool::truly_dead",
+            "unwired-code publib::private_allowed",
+        ],
+    )]);
+}
+
+#[test]
+fn audit_b1_fn1_registry_packages_and_library_only_fallback() {
+    // In a workspace containing a binary, libraries omitting both `publish = false` and
+    // crates.io metadata (`description`/`license`) are analyzed across all 5 rules, while
+    // registry-ready libraries stay exempt.
+    let found = diagnostics(workspace("audit_b1_fn1_mixed", None));
+    let actual: BTreeSet<String> = found
+        .iter()
+        .map(|d| format!("{} {}", d.lint.name(), d.key))
+        .collect();
+    let expected: BTreeSet<String> = [
+        "pub-without-workspace-user internal::only_internal",
+        "single-impl-trait internal::BoundTrait",
+        "single-impl-trait internal::OnlyOne",
+        "single-instantiation-generic internal::SingleGen<T>",
+        "unwired-code internal::dead_exported",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(actual, expected);
+
+    // Verify `pub-without-workspace-user` evidence accurately cites missing crates.io metadata
+    // instead of falsely claiming `publish = false`.
+    let vis = report(&found, "internal::only_internal");
+    assert!(
+        vis.evidence
+            .iter()
+            .any(|e| e.contains("description") && e.contains("license")),
+        "expected crates.io metadata evidence, got: {:?}",
+        vis.evidence
+    );
+    assert!(
+        !vis.evidence.iter().any(|e| e.contains("publish = false")),
+        "must not falsely claim `publish = false`: {:?}",
+        vis.evidence
+    );
+
+    // Pure library workspaces with zero `[[bin]]` targets fall back conservatively to
+    // `publishable_packages`, producing no findings on exported API.
+    check(&[case("audit_b1_fn1_lib_only", None, &[])]);
+}
+
+#[test]
+fn audit_b1_fp4_dependency_for_one_item_coupling_and_macro_refs() {
+    // Only `dep_clean` is self-contained and genuinely movable:
+    // - `dep_in::shared` is referenced by `dep_in::other_consumer` inside `dep_in` (inbound).
+    // - `dep_out::entry` references `dep_out::PRIVATE_BASE` inside `dep_out` (outbound).
+    // - `dep_macro` has both `init` (indexed) and `EnvFlags::ENABLED` (unindexed macro item).
+    check(&[case(
+        "audit_b1_fp4_deps",
+        None,
+        &["dependency-for-one-item app -> dep_clean"],
+    )]);
 }

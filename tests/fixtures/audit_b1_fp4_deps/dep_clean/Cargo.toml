@@ -1,0 +1,6 @@
+[package]
+name = "dep_clean"
+version = "0.1.0"
+edition = "2024"
+description = "dependency with a self-contained single-used item"
+license = "MIT"

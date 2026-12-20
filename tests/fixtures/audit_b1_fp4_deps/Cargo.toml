@@ -1,0 +1,3 @@
+[workspace]
+members = ["dep_in", "dep_out", "dep_macro", "dep_clean", "app"]
+resolver = "2"

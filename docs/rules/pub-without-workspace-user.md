@@ -2,11 +2,11 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
 
-Flags `pub` items in a `publish = false` library that only the library's own production code uses. Marking internal items `pub` misrepresents them as crate API and hides them from `rustc`'s dead-code analysis; `pub(crate)` states their real scope.
+Flags `pub` items in an unpublished or workspace-internal library that only the library's own production code uses. Marking internal items `pub` misrepresents them as crate API and hides them from `rustc`'s dead-code analysis; `pub(crate)` states their real scope.
 
 ## What it catches
 
-- A crate-root-reachable `pub` function, method, type, or constant in a library package with `publish = false` when only that library's production code uses it—no other workspace crate, and no binary, test, example, or bench target of the same package.
+- A crate-root-reachable `pub` function, method, type, or constant in a library package that is workspace-internal (`publish = false`, or in a workspace with a binary target, lacking crates.io `description` and `license` metadata) when only that library's production code uses it—no other workspace crate, and no binary, test, example, or bench target of the same package.
 - Unlike `rustc`'s single-crate `unreachable_pub`, this rule checks visibility across the whole workspace.
 - **External uses counted:** using a member of an item, a `pub use` in another workspace crate, a type in the signature of an externally used function, or the type of a `pub` field on an externally used type.
 
@@ -48,7 +48,7 @@ warning[pub-without-workspace-user]: `core_lib::Engine::advance` is `pub`, but o
 
 ## Exemptions & limitations
 
-- **Publishable packages:** Packages without `publish = false` are skipped because external consumers are invisible.
+- **Publishable packages:** Registry-publishable library packages (with `description` and `license` / `license-file` or an explicit `publish` registry list, or any library without `publish = false` in a library-only workspace) are skipped because external consumers are invisible.
 - **Private modules:** Un-re-exported `pub` items inside private modules are skipped (`rustc`'s `dead_code` already covers them).
 - **Unused or test-only items:** Items used only by tests or not used at all are left to `unwired-code`.
 - **Macro-written items:** Items a macro writes are not reported, including those a proc macro gives the span of a token of its input (`quote_spanned!`), recognized by a name that is not written where its span points or by a `pub` that is not written where its span points; their uses of other items count.

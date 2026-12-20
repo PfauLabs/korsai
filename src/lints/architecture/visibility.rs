@@ -34,7 +34,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             && program
                 .tree
                 .package_of(item.owner)
-                .is_some_and(|pkg| !program.publishable_packages.contains(&pkg))
+                .is_some_and(|pkg| !program.is_external_api_package(pkg))
             && uses.inside.contains_key(&id)
             && !uses.outside.contains(&id)
     };
@@ -141,15 +141,22 @@ impl Uses {
 fn diagnostic(program: &Program, id: ItemId, first_use: Option<&Location>) -> Option<Diagnostic> {
     let item = program.item(id)?;
     let path = item_display(program, id)?;
-    let package = program
-        .tree
-        .package_of(item.owner)
+    let pkg_id = program.tree.package_of(item.owner);
+    let package = pkg_id
         .and_then(|pkg| program.tree.node(pkg))
         .map_or_else(String::new, |node| node.name.clone());
-    let mut evidence = vec![format!(
-        "`{package}` sets `publish = false`, so no crate outside the workspace can use `{}`",
-        item.name
-    )];
+    let reason = if pkg_id.is_some_and(|pkg| program.publishable_packages.contains(&pkg)) {
+        format!(
+            "`{package}` lacks `description`/`license` metadata for crates.io, so no crate outside the workspace is assumed to use `{}`",
+            item.name
+        )
+    } else {
+        format!(
+            "`{package}` sets `publish = false`, so no crate outside the workspace can use `{}`",
+            item.name
+        )
+    };
+    let mut evidence = vec![reason];
     if let Some(at) = first_use {
         evidence.push(format!("first used at {}", clickable(at)));
     }

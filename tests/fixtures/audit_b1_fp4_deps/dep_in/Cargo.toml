@@ -1,0 +1,6 @@
+[package]
+name = "dep_in"
+version = "0.1.0"
+edition = "2024"
+description = "dependency with inbound coupling to used item"
+license = "MIT"

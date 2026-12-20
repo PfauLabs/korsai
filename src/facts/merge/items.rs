@@ -273,7 +273,7 @@ fn has_test_ancestor(items: &[Item], initial_test: &[bool], mut cursor: Option<I
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use crate::facts::load::Dependencies;
+    use crate::facts::load::{Dependencies, WorkspacePackages};
     use crate::wire::{
         CanonicalKey, CrateFacts, ItemFlags, RawItem, RawModule, Role, WireItemKind, WireVis,
     };
@@ -330,8 +330,11 @@ mod tests {
                 BTreeSet::from(["testing".to_owned()]),
             )]),
         };
-        let none = BTreeSet::new();
-        let program = super::super::merge(vec![krate], &none, &none, &none, &none, &dependencies);
+        let packages = WorkspacePackages {
+            dependencies,
+            ..WorkspacePackages::default()
+        };
+        let program = super::super::merge(vec![krate], &packages);
         let id = program.item_ids.values().next().copied()?;
         program.dev_only_gate(id).map(str::to_owned)
     }

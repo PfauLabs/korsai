@@ -1,0 +1,13 @@
+[package]
+name = "gated_tool"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+dev = []
+
+[[bin]]
+name = "gated-tool"
+path = "src/main.rs"
+required-features = ["dev"]

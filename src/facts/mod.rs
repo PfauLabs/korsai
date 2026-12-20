@@ -39,14 +39,7 @@ pub fn analyze(
     models: &ModelsConfig,
 ) -> Result<(Program, Option<BuildFailure>), Error> {
     let loaded = load::load(located, configuration, models)?;
-    let program = merge::merge(
-        loaded.crates,
-        &loaded.publishable_packages,
-        &loaded.registry_packages,
-        &loaded.dev_only_packages,
-        &loaded.build_only_packages,
-        &loaded.dependencies,
-    );
+    let program = merge::merge(loaded.crates, &loaded.packages);
     Ok((program, loaded.failure))
 }
 

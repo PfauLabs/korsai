@@ -2,3 +2,5 @@
 name = "codec"
 version = "0.1.0"
 edition = "2024"
+description = "fixture library"
+license = "MIT"

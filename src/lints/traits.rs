@@ -58,7 +58,7 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
         let is_pub_lib = program
             .tree
             .package_of(item.owner)
-            .is_some_and(|pkg| program.publishable_packages.contains(&pkg));
+            .is_some_and(|pkg| program.is_external_api_package(pkg));
         if info.exported && is_pub_lib {
             continue;
         }

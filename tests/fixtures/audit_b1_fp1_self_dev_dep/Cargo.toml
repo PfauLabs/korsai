@@ -1,0 +1,3 @@
+[workspace]
+members = ["publib", "intern", "app"]
+resolver = "2"
