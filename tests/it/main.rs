@@ -8845,3 +8845,144 @@ fn audit_batch_5_thread_local_and_slice_sort_dispatch() {
         "unexpected unwired-code findings from thread_local!: {unwired_keys:?}"
     );
 }
+
+// === Audit Batch 6 ===
+
+#[test]
+fn audit_batch_6_accessor_beside_pub_field_guards_wider_fields_and_dev_only_packages() {
+    let found = reports(
+        workspace("audit_b6_accessor_pub", None),
+        "accessor-beside-pub-field",
+    );
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "app::sub::Entry::same_crate",
+            "app::sub::Entry::same_pub",
+            "app::sub::Entry::wider_crate",
+            "app::sub::Entry::wider_pub",
+        ])
+    );
+
+    let same_pub = report(&found, "app::sub::Entry::same_pub");
+    assert!(
+        !same_pub.edits.is_empty(),
+        "matching pub/pub should still emit narrow_pub auto-fix"
+    );
+    assert!(
+        same_pub.fix.contains("make the field `same_pub` private"),
+        "{}",
+        same_pub.fix
+    );
+
+    let same_crate = report(&found, "app::sub::Entry::same_crate");
+    assert!(
+        same_crate
+            .fix
+            .contains("make the field `same_crate` private"),
+        "{}",
+        same_crate.fix
+    );
+
+    for key in ["app::sub::Entry::wider_pub", "app::sub::Entry::wider_crate"] {
+        let diag = report(&found, key);
+        assert!(
+            diag.edits.is_empty(),
+            "{key} must not emit destructive narrow_pub edit: {:?}",
+            diag.edits
+        );
+        assert!(
+            !diag.fix.contains("make the field"),
+            "{key} fix must not suggest privatizing wider field: {}",
+            diag.fix
+        );
+        assert!(
+            diag.fix.contains("delete"),
+            "{key} fix should suggest deleting the narrower accessor: {}",
+            diag.fix
+        );
+        assert_finding_quality(diag);
+    }
+}
+
+#[test]
+fn audit_batch_6_bool_literal_argument_exempts_builders_and_setters_only() {
+    let found: BTreeSet<String> = reports(
+        workspace("audit_b6_bool_arg", None),
+        "bool-literal-argument",
+    )
+    .into_iter()
+    .map(|d| d.key)
+    .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "fx::Engine::run(fast)".to_owned(),
+            "fx::Scene::draw(wireframe)".to_owned(),
+            "fx::free_fn(flag)".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_6_shim_reexport_skips_private_module_pub_use_and_type() {
+    let found: BTreeSet<String> =
+        reports(workspace("audit_b6_shim_reexport", None), "shim-reexport")
+            .into_iter()
+            .map(|d| d.key)
+            .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "facade::PublicAlias".to_owned(),
+            "facade::PublicUse".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_6_field_leak_skips_chaining_lock_setters_and_phrases_private_fix() {
+    let found = reports(workspace("audit_b6_field_leak", None), "field-leak");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "fx::proc::ChildProcess::exposed",
+            "fx::proc::ChildProcess::ticks",
+        ])
+    );
+
+    let ticks = report(&found, "fx::proc::ChildProcess::ticks");
+    assert!(
+        !ticks.fix.contains("make `ChildProcess::ticks` private"),
+        "already-private field fix should not tell user to make it private: {}",
+        ticks.fix
+    );
+    assert!(
+        ticks.fix.contains("ChildProcess::ticks_mut"),
+        "already-private field fix should mention the exposing accessor: {}",
+        ticks.fix
+    );
+    assert_finding_quality(ticks);
+
+    let exposed = report(&found, "fx::proc::ChildProcess::exposed");
+    assert!(
+        exposed.fix.contains("make `ChildProcess::exposed` private"),
+        "{}",
+        exposed.fix
+    );
+    assert_finding_quality(exposed);
+}
+
+#[test]
+fn audit_batch_6_duplicate_body_matches_cross_crate_methods_not_touching_self() {
+    let found: BTreeSet<String> = reports(workspace("audit_b6_dup_body", None), "duplicate-body")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from(["crate_a::Alpha::compute,crate_b::Beta::compute".to_owned()])
+    );
+}

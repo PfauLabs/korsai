@@ -63,13 +63,16 @@ impl<'tcx> Collector<'tcx> for CallSites {
         };
         self.tuple_result(cx, call, &callee);
         let tcx = cx.tcx;
-        let inputs = tcx
+        let sig = tcx
             .fn_sig(call.def_id)
             .instantiate_identity()
             .skip_normalization()
-            .skip_binder()
-            .inputs();
+            .skip_binder();
+        let inputs = sig.inputs();
         let names = tcx.fn_arg_idents(call.def_id);
+        if is_single_bool_builder_or_setter(tcx, call.def_id, sig, names) {
+            return;
+        }
         // A method call's arguments leave out the receiver, which the signature counts.
         let offset = usize::from(call.receiver.is_some());
         let call_span = call.span.to(call.expr.span);
@@ -223,6 +226,59 @@ impl CallSites {
             }
             _ => None,
         }
+    }
+}
+
+/// Generic parameter names used by single-`bool` setters whose method name already names the flag.
+const GENERIC_BOOL_PARAMS: [&str; 6] = ["yes", "val", "value", "enable", "enabled", "on"];
+
+/// Whether `def_id` is a single-`bool` chaining builder (`-> Self` / `-> &mut Self`) or a
+/// `&mut self` setter (`-> ()`) whose method name starts with `set_` or whose parameter is a
+/// generic `bool` placeholder.
+fn is_single_bool_builder_or_setter<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_id: DefId,
+    sig: ty::FnSig<'tcx>,
+    names: &[Option<Ident>],
+) -> bool {
+    if tcx.def_kind(def_id) != DefKind::AssocFn || !tcx.associated_item(def_id).is_method() {
+        return false;
+    }
+    let [self_ty, arg_ty] = sig.inputs() else {
+        return false;
+    };
+    if !matches!(arg_ty.kind(), ty::Bool) {
+        return false;
+    }
+    let output = sig.output();
+    let self_base = self_ty.peel_refs();
+    let returns_self = match output.kind() {
+        ty::Ref(_, inner, hir::Mutability::Mut) => same_self_type(self_base, inner),
+        ty::Ref(..) => false,
+        _ => same_self_type(self_base, output),
+    };
+    if returns_self {
+        return true;
+    }
+    if matches!(self_ty.kind(), ty::Ref(_, _, hir::Mutability::Mut)) && output.is_unit() {
+        if tcx.item_name(def_id).as_str().starts_with("set_") {
+            return true;
+        }
+        if let Some(ident) = names.get(1).copied().flatten() {
+            let param_name = ident.name.as_str().trim_start_matches('_');
+            if GENERIC_BOOL_PARAMS.contains(&param_name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn same_self_type<'tcx>(self_base: ty::Ty<'tcx>, out_base: ty::Ty<'tcx>) -> bool {
+    match (self_base.kind(), out_base.kind()) {
+        (ty::Adt(a, _), ty::Adt(b, _)) => a.did() == b.did(),
+        (ty::Param(a), ty::Param(b)) => a.index == b.index,
+        _ => false,
     }
 }
 

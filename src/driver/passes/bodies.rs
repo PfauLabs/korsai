@@ -15,8 +15,8 @@ use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, InferKind, Visitor};
 use rustc_hir::{
-    self as hir, AmbigArg, BinOpKind, BodyId, Expr, ExprField, ExprKind, FnRetTy, HirId, PatExpr,
-    PatExprKind, PatField, PatKind, QPath,
+    self as hir, AmbigArg, BinOpKind, BodyId, Expr, ExprField, ExprKind, FnRetTy, HirId,
+    ImplicitSelfKind, PatExpr, PatExprKind, PatField, PatKind, QPath,
 };
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
@@ -49,9 +49,19 @@ pub fn collect<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>) -> Vec<RawB
             continue;
         };
         let body = tcx.hir_body_owned_by(owner);
+        let abstract_self = abstract_self_tag(tcx, decl, body);
         let mut print = Fingerprint::new(tcx, tcx.typeck(owner), &mut def_tokens);
-        for input in decl.inputs {
-            print.visit_ty_unambig(input);
+        for (index, input) in decl.inputs.iter().enumerate() {
+            if index == 0
+                && let Some(tag) = abstract_self
+            {
+                print.node(|print| {
+                    print.text("abstract_self");
+                    print.text(tag);
+                });
+            } else {
+                print.visit_ty_unambig(input);
+            }
         }
         match decl.output {
             FnRetTy::Return(output) => print.visit_ty_unambig(output),
@@ -67,6 +77,60 @@ pub fn collect<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>) -> Vec<RawB
         });
     }
     hashes
+}
+
+fn abstract_self_tag<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    decl: &hir::FnDecl<'tcx>,
+    body: &'tcx hir::Body<'tcx>,
+) -> Option<&'static str> {
+    let tag = match decl.implicit_self() {
+        ImplicitSelfKind::RefImm => "&self",
+        ImplicitSelfKind::RefMut => "&mut self",
+        ImplicitSelfKind::Imm | ImplicitSelfKind::Mut => "self",
+        ImplicitSelfKind::None => return None,
+    };
+    let PatKind::Binding(_, self_id, _, _) = body.params.first()?.pat.kind else {
+        return None;
+    };
+    (!uses_local(tcx, body.value, self_id)).then_some(tag)
+}
+
+fn uses_local<'tcx>(tcx: TyCtxt<'tcx>, expr: &'tcx Expr<'tcx>, target: HirId) -> bool {
+    struct LocalFinder<'tcx> {
+        tcx: TyCtxt<'tcx>,
+        target: HirId,
+        found: bool,
+    }
+
+    impl<'tcx> Visitor<'tcx> for LocalFinder<'tcx> {
+        type NestedFilter = nested_filter::OnlyBodies;
+
+        fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {
+            self.tcx
+        }
+
+        fn visit_qpath(&mut self, qpath: &'tcx QPath<'tcx>, id: HirId, _span: Span) {
+            if self.found {
+                return;
+            }
+            if let QPath::Resolved(_, path) = qpath
+                && path.res == Res::Local(self.target)
+            {
+                self.found = true;
+                return;
+            }
+            intravisit::walk_qpath(self, qpath, id);
+        }
+    }
+
+    let mut finder = LocalFinder {
+        tcx,
+        target,
+        found: false,
+    };
+    finder.visit_expr(expr);
+    finder.found
 }
 
 fn in_std_trait_impl(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {

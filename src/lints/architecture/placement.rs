@@ -263,25 +263,45 @@ fn diagnostic(
     })
 }
 
-/// Whether `field` is visible everywhere `accessor` is reachable: same or wider module scope
-/// within the crate, and exported whenever `accessor` is exported.
-fn field_covers_accessor(program: &Program, field: &Item, accessor: &Item) -> bool {
-    if accessor.flags.contains(ItemFlags::EXPORTED) && !field.flags.contains(ItemFlags::EXPORTED) {
-        return false;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Coverage {
+    Same,
+    FieldWider,
+}
+
+/// How `field`'s visibility covers `accessor`: `None` if `accessor` reaches farther than `field`,
+/// `Some(Coverage::Same)` if they have equal reach, or `Some(Coverage::FieldWider)` if `field`
+/// reaches strictly farther than `accessor`.
+fn field_coverage(program: &Program, field: &Item, accessor: &Item) -> Option<Coverage> {
+    let field_exported = field.flags.contains(ItemFlags::EXPORTED);
+    let accessor_exported = accessor.flags.contains(ItemFlags::EXPORTED);
+    if accessor_exported && !field_exported {
+        return None;
     }
-    let Some(mut accessor_scope) = visibility_scope(program, accessor) else {
-        return false;
-    };
-    if let Some(parent) = accessor.parent.and_then(|parent| program.item(parent))
+    let accessor_scope = effective_scope(program, accessor)?;
+    let field_scope = effective_scope(program, field)?;
+    if !program.tree.is_within(accessor_scope, field_scope) {
+        return None;
+    }
+    let wider = (field_exported && !accessor_exported)
+        || accessor_scope != field_scope
+        || (field.visibility == Visibility::Public && accessor.visibility != Visibility::Public);
+    Some(if wider {
+        Coverage::FieldWider
+    } else {
+        Coverage::Same
+    })
+}
+
+fn effective_scope(program: &Program, item: &Item) -> Option<NodeId> {
+    let mut scope = visibility_scope(program, item)?;
+    if let Some(parent) = item.parent.and_then(|parent| program.item(parent))
         && let Some(parent_scope) = visibility_scope(program, parent)
-        && program.tree.is_within(parent_scope, accessor_scope)
+        && program.tree.is_within(parent_scope, scope)
     {
-        accessor_scope = parent_scope;
+        scope = parent_scope;
     }
-    let Some(field_scope) = visibility_scope(program, field) else {
-        return false;
-    };
-    program.tree.is_within(accessor_scope, field_scope)
+    Some(scope)
 }
 
 fn visibility_scope(program: &Program, item: &Item) -> Option<NodeId> {
@@ -312,15 +332,21 @@ pub fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
         let Some(accessor) = program.item(accessor_id) else {
             continue;
         };
-        if !handwritten(program, accessor) || !program.field(field).may_escape {
+        if !handwritten(program, accessor)
+            || !program.field(field).may_escape
+            || program
+                .tree
+                .package_of(accessor.owner)
+                .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
+        {
             continue;
         }
         let Some(field_item) = program.item(field) else {
             continue;
         };
-        if !field_covers_accessor(program, field_item, accessor) {
+        let Some(coverage) = field_coverage(program, field_item, accessor) else {
             continue;
-        }
+        };
         let Some(bare) = bare_name(program, field) else {
             continue;
         };
@@ -333,8 +359,22 @@ pub fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
             "the field `{}`{at} is not private, so callers reach it without `{}`",
             field_item.name, accessor.name
         )];
+        let (edits, fix) = match coverage {
+            Coverage::Same => (
+                narrow_pub(program, field, ""),
+                format!(
+                    "make the field `{bare}` private and keep `{accessor_path}`, or delete `{accessor_path}` and let callers use the field"
+                ),
+            ),
+            Coverage::FieldWider => (
+                Vec::new(),
+                format!(
+                    "delete the redundant narrower accessor `{accessor_path}` and let callers read the field `{bare}` directly"
+                ),
+            ),
+        };
         diagnostics.push(Diagnostic {
-            edits: narrow_pub(program, field, ""),
+            edits,
             lint: Lint::AccessorBesidePubField,
             key: accessor_path.clone(),
             message: format!(
@@ -343,9 +383,7 @@ pub fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
             ),
             location: item_location(program, accessor_id),
             evidence,
-            fix: format!(
-                "make the field `{bare}` private and keep `{accessor_path}`, or delete `{accessor_path}` and let callers use the field"
-            ),
+            fix,
             legit_if: legit(
                 Lint::AccessorBesidePubField,
                 &format!(

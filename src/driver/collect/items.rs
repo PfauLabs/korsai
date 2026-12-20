@@ -214,7 +214,7 @@ impl Definitions<'_> {
             return;
         };
         if target_package == current
-            || !cx.tcx.visibility(def_id).is_public()
+            || !cx.tcx.effective_visibilities(()).is_reachable(def_id)
             || is_macro_support(cx.tcx, def_id, name.as_ref().map(Ident::as_str))
             || name.is_some_and(|ident| {
                 self.has_cfg_sibling(
@@ -433,7 +433,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             return;
         };
         if target_package == key.package
-            || !self.tcx.visibility(local_did).is_public()
+            || !self.tcx.effective_visibilities(()).is_reachable(local_did)
             || is_macro_support(self.tcx, local_did, Some(&key.name))
         {
             return;
