@@ -354,7 +354,7 @@ fn field_facts_from_u8(code: u8) -> Result<WireFieldFacts, &'static str> {
 }
 
 fn pack_item_flags(item: &RawItem) -> u16 {
-    item.flags.bits() | (vis_to_u16(item.visibility) << 12)
+    item.flags.bits() | (vis_to_u16(item.visibility) << 14)
 }
 
 fn pack_ref_meta(reference: &RawRef) -> u16 {
@@ -547,12 +547,9 @@ fn unpack_item(
     modules: &[Vec<String>],
     keys: &[CanonicalKey],
 ) -> Result<RawItem, String> {
-    if (item.fl >> 14) != 0 {
-        return Err(format!("invalid item flags {}", item.fl));
-    }
-    let flags = ItemFlags::from_bits(item.fl & 0x0FFF)
+    let flags = ItemFlags::from_bits(item.fl & 0x3FFF)
         .ok_or_else(|| format!("invalid item flags {}", item.fl))?;
-    let visibility = vis_from_u16((item.fl >> 12) & 0b11).map_err(str::to_owned)?;
+    let visibility = vis_from_u16((item.fl >> 14) & 0b11).map_err(str::to_owned)?;
     let key = lookup(keys, item.k, "key")?.clone();
     let owner = match item.o {
         Some(id) => lookup(modules, id, "module")?.clone(),
@@ -695,7 +692,8 @@ mod tests {
             | ItemFlags::ASYNC_LIKE
             | ItemFlags::STRINGLY_ERROR
             | ItemFlags::FROM_MACRO
-            | ItemFlags::CLI_DTO;
+            | ItemFlags::CLI_DTO
+            | ItemFlags::DOC_HIDDEN;
         let all_flags_item = RawItem {
             parent: Some(k_type.clone()),
             file: Some("src/net/http.rs".to_owned()),

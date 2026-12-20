@@ -1,15 +1,17 @@
+use std::collections::HashSet;
+
 use rustc_ast::LitKind;
 use rustc_ast::token::TokenKind;
 use rustc_ast::tokenstream::TokenTree;
 use rustc_attr_ir::{AttrArgs, Attribute};
-use rustc_hir::def::DefKind;
+use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
-    BinOpKind, Block, Expr, ExprKind, HirId, LoopSource, MatchSource, Node, PatKind, QPath,
-    StmtKind,
+    AssignOpKind, BinOpKind, Block, Expr, ExprKind, HirId, LoopSource, MatchSource, Node, PatKind,
+    QPath, StmtKind, UnOp,
 };
-use rustc_middle::ty::{self, TyCtxt, TypeckResults};
+use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, sym};
 
 use korsai::models::schema::ActiveModels;
@@ -319,9 +321,15 @@ fn is_bounded_poll_loop<'tcx>(
 ) -> bool {
     match source {
         LoopSource::Loop => {
-            has_conditional_exit_block(block)
-                && (has_deadline_in_block(tcx, typeck, block, models)
-                    || enclosed_in_timeout(tcx, typeck, loop_expr.hir_id, models))
+            let has_time_or_timeout = has_deadline_in_block(tcx, typeck, block, models)
+                || enclosed_in_timeout(tcx, typeck, loop_expr.hir_id, models);
+            if has_time_or_timeout && has_conditional_exit_block(block, &HashSet::new()) {
+                return true;
+            }
+            let counters = stepped_int_locals_block(typeck, block);
+            !counters.is_empty()
+                && has_counter_exit_block(typeck, block, &counters)
+                && has_conditional_exit_block(block, &counters)
         }
         LoopSource::While => {
             let Some(Expr {
@@ -331,14 +339,21 @@ fn is_bounded_poll_loop<'tcx>(
             else {
                 return false;
             };
+            let counters = stepped_int_locals_expr(typeck, body);
+            let has_counter_bound = !counters.is_empty()
+                && (expr_compares_any(cond, &counters)
+                    || has_counter_exit_expr(typeck, body, &counters));
             let bounded = has_deadline_in_expr(tcx, typeck, cond, models)
                 || has_deadline_in_expr(tcx, typeck, body, models)
+                || has_counter_bound
                 || enclosed_in_timeout(tcx, typeck, loop_expr.hir_id, models);
-            let exits_on_condition =
-                !is_pure_time_cond(tcx, typeck, cond, models) || has_conditional_exit_expr(body);
+            let exits_on_condition = (!is_pure_time_cond(tcx, typeck, cond, models)
+                && !is_pure_counter_cond(cond, &counters))
+                || has_conditional_exit_expr(body, &counters);
             bounded && exits_on_condition
         }
-        LoopSource::ForLoop => for_loop_body(block).is_some_and(has_conditional_exit_expr),
+        LoopSource::ForLoop => for_loop_body(block)
+            .is_some_and(|body| has_conditional_exit_expr(body, &HashSet::new())),
     }
 }
 
@@ -362,8 +377,12 @@ fn for_loop_body<'tcx>(block: &'tcx Block<'tcx>) -> Option<&'tcx Expr<'tcx>> {
         .map(|arm| arm.body)
 }
 
-fn has_conditional_exit_block<'tcx>(block: &'tcx Block<'tcx>) -> bool {
+fn has_conditional_exit_block<'tcx>(
+    block: &'tcx Block<'tcx>,
+    skip_counters: &HashSet<HirId>,
+) -> bool {
     let mut finder = ConditionalExit {
+        skip_counters,
         in_branch: false,
         found: false,
     };
@@ -371,8 +390,9 @@ fn has_conditional_exit_block<'tcx>(block: &'tcx Block<'tcx>) -> bool {
     finder.found
 }
 
-fn has_conditional_exit_expr<'tcx>(expr: &'tcx Expr<'tcx>) -> bool {
+fn has_conditional_exit_expr<'tcx>(expr: &'tcx Expr<'tcx>, skip_counters: &HashSet<HirId>) -> bool {
     let mut finder = ConditionalExit {
+        skip_counters,
         in_branch: false,
         found: false,
     };
@@ -380,12 +400,13 @@ fn has_conditional_exit_expr<'tcx>(expr: &'tcx Expr<'tcx>) -> bool {
     finder.found
 }
 
-struct ConditionalExit {
+struct ConditionalExit<'a> {
+    skip_counters: &'a HashSet<HirId>,
     in_branch: bool,
     found: bool,
 }
 
-impl<'tcx> Visitor<'tcx> for ConditionalExit {
+impl<'tcx> Visitor<'tcx> for ConditionalExit<'_> {
     fn visit_stmt(&mut self, stmt: &'tcx rustc_hir::Stmt<'tcx>) {
         if self.found {
             return;
@@ -416,7 +437,9 @@ impl<'tcx> Visitor<'tcx> for ConditionalExit {
             ExprKind::If(cond, then, otherwise) => {
                 self.visit_expr(cond);
                 let prev = self.in_branch;
-                self.in_branch = true;
+                if !is_pure_counter_cond(cond, self.skip_counters) {
+                    self.in_branch = true;
+                }
                 self.visit_expr(then);
                 if let Some(otherwise) = otherwise {
                     self.visit_expr(otherwise);
@@ -437,6 +460,277 @@ impl<'tcx> Visitor<'tcx> for ConditionalExit {
             _ => intravisit::walk_expr(self, expr),
         }
     }
+}
+
+fn local_id(mut expr: &Expr<'_>) -> Option<HirId> {
+    loop {
+        match expr.kind {
+            ExprKind::DropTemps(inner) => expr = inner,
+            ExprKind::Path(QPath::Resolved(None, path)) => {
+                return match path.res {
+                    Res::Local(local) => Some(local),
+                    _ => None,
+                };
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn is_int_expr(typeck: &TypeckResults<'_>, expr: &Expr<'_>) -> bool {
+    typeck.hir_owner == expr.hir_id.owner && typeck.expr_ty(expr).is_integral()
+}
+
+fn steps_local(expr: &Expr<'_>, local: HirId) -> bool {
+    match expr.kind {
+        ExprKind::DropTemps(inner) => steps_local(inner, local),
+        ExprKind::Binary(op, left, right) => match op.node {
+            BinOpKind::Add => local_id(left) == Some(local) || local_id(right) == Some(local),
+            BinOpKind::Sub => local_id(left) == Some(local),
+            _ => false,
+        },
+        ExprKind::MethodCall(seg, recv, _, _) => {
+            if matches!(
+                seg.ident.as_str(),
+                "saturating_add"
+                    | "wrapping_add"
+                    | "checked_add"
+                    | "saturating_sub"
+                    | "wrapping_sub"
+                    | "checked_sub"
+            ) {
+                local_id(recv) == Some(local)
+            } else {
+                matches!(seg.ident.as_str(), "unwrap_or" | "unwrap_or_else")
+                    && steps_local(recv, local)
+            }
+        }
+        _ => false,
+    }
+}
+
+struct SteppedLocals<'a, 'tcx> {
+    typeck: &'a TypeckResults<'tcx>,
+    locals: HashSet<HirId>,
+}
+
+impl<'tcx> Visitor<'tcx> for SteppedLocals<'_, 'tcx> {
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        match expr.kind {
+            ExprKind::AssignOp(op, target, _)
+                if matches!(op.node, AssignOpKind::AddAssign | AssignOpKind::SubAssign)
+                    && is_int_expr(self.typeck, target) =>
+            {
+                if let Some(local) = local_id(target) {
+                    self.locals.insert(local);
+                }
+            }
+            ExprKind::Assign(target, value, _) if is_int_expr(self.typeck, target) => {
+                if let Some(local) = local_id(target)
+                    && steps_local(value, local)
+                {
+                    self.locals.insert(local);
+                }
+            }
+            ExprKind::Loop(..) => return,
+            ExprKind::Closure(closure) if !hir_util::is_async_closure(closure.kind) => return,
+            _ => {}
+        }
+        intravisit::walk_expr(self, expr);
+    }
+}
+
+fn stepped_int_locals_block<'tcx>(
+    typeck: &TypeckResults<'tcx>,
+    block: &'tcx Block<'tcx>,
+) -> HashSet<HirId> {
+    let mut finder = SteppedLocals {
+        typeck,
+        locals: HashSet::new(),
+    };
+    finder.visit_block(block);
+    finder.locals
+}
+
+fn stepped_int_locals_expr<'tcx>(
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> HashSet<HirId> {
+    let mut finder = SteppedLocals {
+        typeck,
+        locals: HashSet::new(),
+    };
+    finder.visit_expr(expr);
+    finder.locals
+}
+
+fn expr_mentions_any<'tcx>(expr: &'tcx Expr<'tcx>, locals: &HashSet<HirId>) -> bool {
+    struct Mentions<'a> {
+        locals: &'a HashSet<HirId>,
+        found: bool,
+    }
+    impl<'tcx> Visitor<'tcx> for Mentions<'_> {
+        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+            if self.found {
+                return;
+            }
+            if let Some(local) = local_id(expr)
+                && self.locals.contains(&local)
+            {
+                self.found = true;
+                return;
+            }
+            if matches!(expr.kind, ExprKind::Loop(..) | ExprKind::Closure(..)) {
+                return;
+            }
+            intravisit::walk_expr(self, expr);
+        }
+    }
+    let mut finder = Mentions {
+        locals,
+        found: false,
+    };
+    finder.visit_expr(expr);
+    finder.found
+}
+
+fn is_comparison(op: BinOpKind) -> bool {
+    matches!(
+        op,
+        BinOpKind::Lt
+            | BinOpKind::Le
+            | BinOpKind::Gt
+            | BinOpKind::Ge
+            | BinOpKind::Eq
+            | BinOpKind::Ne
+    )
+}
+
+fn expr_compares_any<'tcx>(expr: &'tcx Expr<'tcx>, locals: &HashSet<HirId>) -> bool {
+    struct Compares<'a> {
+        locals: &'a HashSet<HirId>,
+        found: bool,
+    }
+    impl<'tcx> Visitor<'tcx> for Compares<'_> {
+        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+            if self.found {
+                return;
+            }
+            if let ExprKind::Binary(op, left, right) = expr.kind
+                && is_comparison(op.node)
+                && (expr_mentions_any(left, self.locals) || expr_mentions_any(right, self.locals))
+            {
+                self.found = true;
+                return;
+            }
+            if matches!(expr.kind, ExprKind::Loop(..) | ExprKind::Closure(..)) {
+                return;
+            }
+            intravisit::walk_expr(self, expr);
+        }
+    }
+    let mut finder = Compares {
+        locals,
+        found: false,
+    };
+    finder.visit_expr(expr);
+    finder.found
+}
+
+fn is_pure_counter_cond<'tcx>(mut cond: &'tcx Expr<'tcx>, locals: &HashSet<HirId>) -> bool {
+    if locals.is_empty() {
+        return false;
+    }
+    loop {
+        match cond.kind {
+            ExprKind::DropTemps(inner) | ExprKind::Unary(UnOp::Not, inner) => cond = inner,
+            ExprKind::Binary(op, left, right) => {
+                return match op.node {
+                    BinOpKind::And | BinOpKind::Or => {
+                        is_pure_counter_cond(left, locals) && is_pure_counter_cond(right, locals)
+                    }
+                    other if is_comparison(other) => {
+                        expr_mentions_any(left, locals) || expr_mentions_any(right, locals)
+                    }
+                    _ => false,
+                };
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn is_terminating(typeck: &TypeckResults<'_>, expr: &Expr<'_>) -> bool {
+    typeck.hir_owner == expr.hir_id.owner && typeck.expr_ty(expr).is_never()
+}
+
+struct CounterExit<'a, 'tcx> {
+    typeck: &'a TypeckResults<'tcx>,
+    counters: &'a HashSet<HirId>,
+    found: bool,
+}
+
+impl<'tcx> Visitor<'tcx> for CounterExit<'_, 'tcx> {
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        if self.found {
+            return;
+        }
+        match expr.kind {
+            ExprKind::If(cond, then, otherwise) => {
+                if expr_compares_any(cond, self.counters)
+                    && (is_terminating(self.typeck, then)
+                        || otherwise.is_some_and(|els| is_terminating(self.typeck, els)))
+                {
+                    self.found = true;
+                    return;
+                }
+            }
+            ExprKind::Match(_, arms, MatchSource::Normal) => {
+                for arm in arms {
+                    if arm
+                        .guard
+                        .is_some_and(|guard| expr_compares_any(guard, self.counters))
+                        && is_terminating(self.typeck, arm.body)
+                    {
+                        self.found = true;
+                        return;
+                    }
+                }
+            }
+            ExprKind::Loop(..) => return,
+            ExprKind::Closure(closure) if !hir_util::is_async_closure(closure.kind) => return,
+            _ => {}
+        }
+        intravisit::walk_expr(self, expr);
+    }
+}
+
+fn has_counter_exit_block<'tcx>(
+    typeck: &TypeckResults<'tcx>,
+    block: &'tcx Block<'tcx>,
+    counters: &HashSet<HirId>,
+) -> bool {
+    let mut finder = CounterExit {
+        typeck,
+        counters,
+        found: false,
+    };
+    finder.visit_block(block);
+    finder.found
+}
+
+fn has_counter_exit_expr<'tcx>(
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    counters: &HashSet<HirId>,
+) -> bool {
+    let mut finder = CounterExit {
+        typeck,
+        counters,
+        found: false,
+    };
+    finder.visit_expr(expr);
+    finder.found
 }
 
 fn has_deadline_in_block<'tcx>(
@@ -484,22 +778,33 @@ impl<'tcx> Visitor<'tcx> for DeadlineCheck<'_, 'tcx> {
             return;
         }
         match expr.kind {
-            ExprKind::MethodCall(_, _, args, _)
+            ExprKind::MethodCall(_, receiver, args, _)
                 if self.typeck.hir_owner == expr.hir_id.owner
                     && self
                         .typeck
                         .type_dependent_def_id(expr.hir_id)
-                        .is_some_and(|did| is_measurement(self.tcx, did, args, self.models)) =>
+                        .is_some_and(|did| {
+                            is_measurement(self.tcx, did, args, self.models)
+                                || is_wrapper_measurement(
+                                    self.tcx,
+                                    self.typeck,
+                                    expr,
+                                    receiver,
+                                    did,
+                                    args,
+                                    self.models,
+                                )
+                        }) =>
             {
                 self.found = true;
                 return;
             }
-            ExprKind::Call(callee, _)
+            ExprKind::Call(callee, args)
                 if paths::fn_def(self.typeck, callee).is_some_and(|did| {
                     matches!(
                         keeping_time(self.tcx, Some(self.typeck), did, expr, self.models),
                         Some((_, Clock::Now))
-                    )
+                    ) || is_wrapper_now(self.tcx, self.typeck, expr, did, args, self.models)
                 }) =>
             {
                 self.found = true;
@@ -510,6 +815,116 @@ impl<'tcx> Visitor<'tcx> for DeadlineCheck<'_, 'tcx> {
         }
         intravisit::walk_expr(self, expr);
     }
+}
+
+/// Whether `ty` is `core::time::Duration` or `Option<Duration>` (for `checked_duration_since`).
+fn is_duration_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    let ty::Adt(adt, args) = ty.peel_refs().kind() else {
+        return false;
+    };
+    let did = adt.did();
+    if paths::is_std_crate(tcx, did.krate) && tcx.item_name(did).as_str() == "Duration" {
+        return true;
+    }
+    tcx.is_diagnostic_item(sym::Option, did)
+        && args
+            .types()
+            .next()
+            .is_some_and(|inner| is_duration_ty(tcx, inner))
+}
+
+/// Whether `ty` is a known clock (`std::time::Instant`, `SystemTime`, modeled clock) or a
+/// workspace ADT wrapping one (directly or through `Box`/`Rc`/`Arc`).
+fn is_clock_wrapper_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ty: Ty<'tcx>,
+    models: &ActiveModels,
+    depth: usize,
+) -> bool {
+    let ty::Adt(adt, args) = ty.peel_refs().kind() else {
+        return false;
+    };
+    let did = adt.did();
+    let krate = tcx.crate_name(did.krate);
+    if krate == sym::std && matches!(tcx.item_name(did).as_str(), "Instant" | "SystemTime") {
+        return true;
+    }
+    if !models.time_in_test.clocks.is_empty()
+        && (models.time_in_test.clocks.contains(krate.as_str())
+            || paths::lookup_set(tcx, did, &models.time_in_test.clocks).is_some())
+    {
+        return true;
+    }
+    if depth >= 3 {
+        return false;
+    }
+    if adt.is_box()
+        || tcx
+            .get_diagnostic_name(did)
+            .is_some_and(|name| matches!(name, sym::Rc | sym::Arc))
+    {
+        return args
+            .types()
+            .next()
+            .is_some_and(|inner| is_clock_wrapper_ty(tcx, inner, models, depth + 1));
+    }
+    adt.all_fields().any(|field| {
+        is_clock_wrapper_ty(
+            tcx,
+            field.ty(tcx, args).skip_normalization(),
+            models,
+            depth + 1,
+        )
+    })
+}
+
+fn is_measurement_name(name: &str, args: &[Expr<'_>]) -> bool {
+    match name {
+        "elapsed" => true,
+        "duration_since"
+        | "checked_duration_since"
+        | "saturating_duration_since"
+        | "signed_duration_since" => !args.first().is_some_and(references_unix_epoch),
+        _ => false,
+    }
+}
+
+fn is_wrapper_measurement<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    call: &Expr<'tcx>,
+    receiver: &Expr<'tcx>,
+    def_id: DefId,
+    args: &[Expr<'tcx>],
+    models: &ActiveModels,
+) -> bool {
+    let name = tcx.item_name(def_id);
+    if is_measurement_name(name.as_str(), args) {
+        return is_duration_ty(tcx, typeck.expr_ty(call))
+            || is_clock_wrapper_ty(tcx, typeck.expr_ty(receiver), models, 0);
+    }
+    name.as_str() == "now"
+        && args.is_empty()
+        && is_clock_wrapper_ty(tcx, typeck.expr_ty(call), models, 0)
+}
+
+fn is_wrapper_now<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    call: &Expr<'tcx>,
+    def_id: DefId,
+    args: &[Expr<'tcx>],
+    models: &ActiveModels,
+) -> bool {
+    if typeck.hir_owner != call.hir_id.owner {
+        return false;
+    }
+    let name = tcx.item_name(def_id);
+    let ret_ty = typeck.expr_ty(call);
+    if is_measurement_name(name.as_str(), args) && is_duration_ty(tcx, ret_ty) {
+        return true;
+    }
+    name.as_str() == "now" && is_clock_wrapper_ty(tcx, ret_ty, models, 0)
 }
 
 /// Whether a `while` condition only checks a clock deadline (`while start.elapsed() < d` or

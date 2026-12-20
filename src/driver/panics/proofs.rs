@@ -41,7 +41,7 @@ use super::places::{
     plain_immutable_binding, range, same_loop, seen, shared_use, stable_between, unchanged_between,
     unchanged_in, viewed,
 };
-use super::search::{Bound, Found, ascii_text_len, search_of};
+use super::search::{Bound, Found, SearchPattern, ascii_text_len, same_search_pass, search_of};
 use crate::paths;
 
 /// What a value is made of: a constant, a place read as an integer, or the length of a place,
@@ -87,6 +87,8 @@ impl Term {
 enum Fact {
     /// The term is at most the length of the place.
     AtMostLen(Term, Place),
+    /// The first term is at most the second term (`a <= b`).
+    AtMost(Term, Term),
     /// The byte of the place at the term is ASCII, so a `str` cut before or after it falls
     /// between characters.
     AsciiAt(Term, Place),
@@ -167,14 +169,14 @@ pub fn index_proven<'tcx>(
     if !text && !is_indexable_sequence(tcx, typeck.expr_ty_adjusted(receiver), models) {
         return false;
     }
-    let Some(need) = index_needs(tcx, typeck, index, models) else {
-        return false;
-    };
     let mut site_facts = SiteFacts::new(receiver);
     if !no_underflow(tcx, typeck, &place, index, &mut site_facts, models) {
         return false;
     }
     if !text {
+        let Some(need) = index_needs(tcx, typeck, index, &mut site_facts, models) else {
+            return false;
+        };
         return at_most_len(tcx, typeck, &place, need, &mut site_facts, models);
     }
     // A range of a `str`: each cut is at most the length and falls between characters. An
@@ -184,7 +186,8 @@ pub fn index_proven<'tcx>(
             str_cut_at(tcx, typeck, &place, cut, &mut site_facts, models)
         }
         Some(Range::Between(start, end)) => {
-            str_cut_at(tcx, typeck, &place, start, &mut site_facts, models)
+            range_ordered(tcx, typeck, &place, start, end, &mut site_facts, models)
+                && str_cut_at(tcx, typeck, &place, start, &mut site_facts, models)
                 && str_cut_at(tcx, typeck, &place, end, &mut site_facts, models)
         }
         _ => false,
@@ -220,8 +223,66 @@ fn str_cut_at<'tcx>(
             && between_characters(tcx, typeck, place, cut, site_facts, models)
 }
 
-/// `cut` is where `find` or `rfind` over the same `str` matched, or the length when it did
-/// not (`unwrap_or(text.len())`), or up to the length of an ASCII pattern past the match.
+/// How far past a `str::find`/`str::rfind` match a cut advances (`pos + past`).
+enum Past {
+    Bytes(u128),
+    PlaceLen(Place),
+    ConstLen(DefId),
+}
+
+fn past_of<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    mut expr: &'tcx Expr<'tcx>,
+    hops: usize,
+    models: &ActiveModels,
+) -> Option<Past> {
+    while let ExprKind::DropTemps(inner) = expr.kind {
+        expr = inner;
+    }
+    if let Some(value) = int_literal(expr) {
+        return Some(Past::Bytes(value));
+    }
+    if let ExprKind::MethodCall(_, receiver, [], _) = expr.kind
+        && calls(tcx, typeck, expr, &["core::str::len"])
+    {
+        let mut inner = receiver;
+        while let ExprKind::DropTemps(next) | ExprKind::AddrOf(_, _, next) = inner.kind {
+            inner = next;
+        }
+        if let ExprKind::Lit(lit) = inner.kind
+            && let LitKind::Str(text, _) = lit.node
+        {
+            return u128::try_from(text.as_str().len()).ok().map(Past::Bytes);
+        }
+        if let ExprKind::Path(QPath::Resolved(None, path)) = inner.kind
+            && let Res::Def(DefKind::Const | DefKind::AssocConst, did) = path.res
+        {
+            return Some(Past::ConstLen(did));
+        }
+    }
+    if let Some(place) = length_of(tcx, typeck, expr, models) {
+        return Some(Past::PlaceLen(place));
+    }
+    if hops == 0
+        && let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind
+        && let Res::Local(local) = path.res
+        && let Some(init) = immutable_let_init(tcx, local)
+    {
+        let past = past_of(tcx, typeck, init, hops + 1, models)?;
+        if let Past::PlaceLen(ref place) = past
+            && !stable_between(tcx, typeck, place, init, expr)
+        {
+            return None;
+        }
+        return Some(past);
+    }
+    None
+}
+
+/// `cut` is where `find`, `rfind`, `floor_char_boundary`, or `ceil_char_boundary` over the same
+/// `str` landed, or the length when `find` missed (`unwrap_or(text.len())`), or past the match by
+/// the matched pattern's full byte length (or an ASCII prefix of it).
 fn searched_cut<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
@@ -230,33 +291,61 @@ fn searched_cut<'tcx>(
     cut: &'tcx Expr<'tcx>,
     models: &ActiveModels,
 ) -> bool {
-    let (found, past) = match cut.kind {
-        ExprKind::Binary(op, left, right) if op.node == BinOpKind::Add => {
-            match int_literal(right) {
-                Some(past) => (left, past),
-                None => return false,
-            }
+    let check_pair = |found: &'tcx Expr<'tcx>, past: Past| -> bool {
+        let Some(search) = search_of(
+            tcx,
+            typeck,
+            found,
+            0,
+            models,
+            &|inner_typeck, expr, place| length_at_least(tcx, inner_typeck, expr, place, 1, models),
+        ) else {
+            return false;
+        };
+        let Found::Index(bound) = search.found else {
+            return false;
+        };
+        if search.place != *place {
+            return false;
         }
-        _ => (cut, 0),
+        let past_ok = match past {
+            Past::Bytes(0) => true,
+            Past::Bytes(n) => {
+                bound == Bound::Below
+                    && matches!(
+                        search.pattern,
+                        Some(SearchPattern::Literal { len, ascii })
+                            if n == len || (ascii && n < len)
+                    )
+            }
+            Past::PlaceLen(ref pat_place) => {
+                bound == Bound::Below
+                    && matches!(&search.pattern, Some(SearchPattern::Place(p)) if p == pat_place)
+                    && (frozen(tcx, typeck, pat_place)
+                        || same_search_pass(tcx, &search, site.hir_id)
+                            && unchanged_between(tcx, typeck, pat_place, search.expr.span, site))
+            }
+            Past::ConstLen(did) => {
+                bound == Bound::Below
+                    && matches!(search.pattern, Some(SearchPattern::Const(d)) if d == did)
+            }
+        };
+        past_ok
+            && (frozen(tcx, typeck, place)
+                || same_search_pass(tcx, &search, site.hir_id)
+                    && unchanged_between(tcx, typeck, place, search.expr.span, site))
     };
-    let Some(search) = search_of(
-        tcx,
-        typeck,
-        found,
-        0,
-        models,
-        &|inner_typeck, expr, place| length_at_least(tcx, inner_typeck, expr, place, 1, models),
-    ) else {
-        return false;
-    };
-    let Found::Index(bound) = search.found else {
-        return false;
-    };
-    search.place == *place
-        && (past == 0 || bound == Bound::Below && search.pattern.is_some_and(|len| past <= len))
-        && (frozen(tcx, typeck, place)
-            || same_loop(tcx, search.expr.hir_id, site.hir_id)
-                && unchanged_between(tcx, typeck, place, search.expr.span, site))
+    match cut.kind {
+        ExprKind::Binary(op, left, right) if op.node == BinOpKind::Add => {
+            if let Some(past) = past_of(tcx, typeck, right, 0, models)
+                && check_pair(left, past)
+            {
+                return true;
+            }
+            past_of(tcx, typeck, left, 0, models).is_some_and(|past| check_pair(right, past))
+        }
+        _ => check_pair(cut, Past::Bytes(0)),
+    }
 }
 
 /// The boundary expressions of a range or single index expression, without allocating.
@@ -396,11 +485,52 @@ pub fn unwrap_proven<'tcx>(
     })
 }
 
+/// Non-removing end lookups: `Some` iff the collection is non-empty, both before and after.
 const ENDS: &[&str] = &[
     "core::slice::first",
     "core::slice::last",
     "core::slice::first_mut",
     "core::slice::last_mut",
+    "alloc::collections::VecDeque::front",
+    "alloc::collections::VecDeque::back",
+    "alloc::collections::VecDeque::front_mut",
+    "alloc::collections::VecDeque::back_mut",
+    "alloc::collections::BTreeMap::first_key_value",
+    "alloc::collections::BTreeMap::last_key_value",
+    "alloc::collections::BTreeSet::first",
+    "alloc::collections::BTreeSet::last",
+];
+
+/// Removing end lookups: `Some` iff the collection was non-empty *before* the call (so they prove
+/// `.unwrap()` when emptiness was checked beforehand, but do not prove non-emptiness afterwards).
+const POP_ENDS: &[&str] = &[
+    "alloc::vec::Vec::pop",
+    "alloc::collections::VecDeque::pop_front",
+    "alloc::collections::VecDeque::pop_back",
+    "alloc::collections::BTreeMap::pop_first",
+    "alloc::collections::BTreeMap::pop_last",
+    "alloc::collections::BTreeSet::pop_first",
+    "alloc::collections::BTreeSet::pop_last",
+];
+
+/// Iterators that yield one item per element of the receiver collection (matching its `len()`).
+const COUNTED_ITERS: &[&str] = &[
+    "core::slice::iter",
+    "core::slice::iter_mut",
+    "alloc::collections::VecDeque::iter",
+    "alloc::collections::VecDeque::iter_mut",
+    "std::collections::HashSet::iter",
+    "alloc::collections::BTreeSet::iter",
+    "std::collections::HashMap::iter",
+    "std::collections::HashMap::iter_mut",
+    "std::collections::HashMap::keys",
+    "std::collections::HashMap::values",
+    "std::collections::HashMap::values_mut",
+    "alloc::collections::BTreeMap::iter",
+    "alloc::collections::BTreeMap::iter_mut",
+    "alloc::collections::BTreeMap::keys",
+    "alloc::collections::BTreeMap::values",
+    "alloc::collections::BTreeMap::values_mut",
 ];
 
 /// `Option` methods that return `None` when the option is `None`.
@@ -451,7 +581,7 @@ const ONE_FOR_ONE: &[&str] = &[
     "core::iter::Iterator::rev",
 ];
 
-/// The sequence and the length at which `option` is `Some`: `v.first()`, `v.last()`,
+/// The sequence and the length at which `option` is `Some`: `v.first()`, `v.last()`, `v.pop()`,
 /// `v.get(i)`, or `v.iter().max()` and the like, also after `map` or `copied`.
 fn element_need<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -462,6 +592,9 @@ fn element_need<'tcx>(
     if let Some(Fact::AtMostLen(need, place)) = element_of(tcx, typeck, option, models) {
         return Some((place, need));
     }
+    if let Some(place) = pop_end_of(tcx, typeck, option) {
+        return Some((place, Term::constant(1)));
+    }
     let ExprKind::MethodCall(_, iter, _, _) = option.kind else {
         return None;
     };
@@ -471,8 +604,43 @@ fn element_need<'tcx>(
     Some((counted(tcx, typeck, iter)?, Term::constant(1)))
 }
 
-/// The sequence that `iter` yields one item for each element of: `v.iter()`, also after
-/// [`ONE_FOR_ONE`] adapters.
+fn pop_end_of<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    mut expr: &'tcx Expr<'tcx>,
+) -> Option<Place> {
+    while let ExprKind::MethodCall(_, receiver, _, _) = expr.kind
+        && calls(tcx, typeck, expr, SOME_ONLY_IF_SOME)
+    {
+        expr = receiver;
+    }
+    let ExprKind::MethodCall(_, receiver, [], _) = expr.kind else {
+        return None;
+    };
+    calls(tcx, typeck, expr, POP_ENDS).then(|| seen(tcx, typeck, receiver))?
+}
+
+fn is_known_len_collection<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    match ty.peel_refs().kind() {
+        ty::Slice(_) | ty::Array(..) => true,
+        ty::Adt(adt, _) => {
+            tcx.get_diagnostic_name(adt.did()).is_some_and(|name| {
+                matches!(
+                    name.as_str(),
+                    "Vec" | "VecDeque" | "HashSet" | "BTreeSet" | "HashMap" | "BTreeMap"
+                )
+            }) || (crate::paths::is_std_crate(tcx, adt.did().krate)
+                && matches!(
+                    tcx.item_name(adt.did()).as_str(),
+                    "Vec" | "VecDeque" | "HashSet" | "BTreeSet" | "HashMap" | "BTreeMap"
+                ))
+        }
+        _ => false,
+    }
+}
+
+/// The sequence that `iter` yields one item for each element of: `v.iter()`, `v.into_iter()`,
+/// also after [`ONE_FOR_ONE`] adapters.
 fn counted<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
@@ -486,7 +654,10 @@ fn counted<'tcx>(
     let ExprKind::MethodCall(_, sequence, [], _) = iter.kind else {
         return None;
     };
-    calls(tcx, typeck, iter, ITERS).then_some(())?;
+    let ok = calls(tcx, typeck, iter, COUNTED_ITERS)
+        || (calls(tcx, typeck, iter, &["core::iter::IntoIterator::into_iter"])
+            && is_known_len_collection(tcx, typeck.expr_ty(sequence)));
+    ok.then_some(())?;
     seen(tcx, typeck, sequence)
 }
 
@@ -610,6 +781,7 @@ fn index_needs<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     index: &'tcx Expr<'tcx>,
+    site_facts: &mut SiteFacts<'tcx>,
     models: &ActiveModels,
 ) -> Option<Term> {
     let term = |expr: &'tcx Expr<'tcx>| term_of(tcx, typeck, expr, 0, models);
@@ -620,18 +792,79 @@ fn index_needs<'tcx>(
         Some(Range::ToInclusive(end)) => term(end)?.plus(1),
         Some(Range::Between(start, end)) => {
             let (start, end) = (term(start)?, term(end)?);
-            ordered(tcx, typeck, &start, &end).then_some(end)
+            ordered_at(tcx, typeck, &start, &end, site_facts, models).then_some(end)
         }
         Some(Range::BetweenInclusive(start, end)) => {
             let (start, end) = (term(start)?, term(end)?.plus(1)?);
-            ordered(tcx, typeck, &start, &end).then_some(end)
+            ordered_at(tcx, typeck, &start, &end, site_facts, models).then_some(end)
         }
         None => term(index)?.plus(1),
     }
 }
 
-/// `start <= end` whatever the values: both are one place or both constant, or the end is a
-/// counter that never goes below the start.
+/// Whether `start <= end` holds for a `str` range `start..end`, using literal `0 <= usize`,
+/// `end == place.len()`, or term/dominating ordering facts.
+fn range_ordered<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    place: &Place,
+    start: &'tcx Expr<'tcx>,
+    end: &'tcx Expr<'tcx>,
+    site_facts: &mut SiteFacts<'tcx>,
+    models: &ActiveModels,
+) -> bool {
+    if int_literal(start) == Some(0) && matches!(typeck.expr_ty(end).kind(), ty::Uint(_)) {
+        return true;
+    }
+    if length_of(tcx, typeck, end, models).as_ref() == Some(place) {
+        return true;
+    }
+    let (Some(start), Some(end)) = (
+        term_of(tcx, typeck, start, 0, models),
+        term_of(tcx, typeck, end, 0, models),
+    ) else {
+        return false;
+    };
+    ordered_at(tcx, typeck, &start, &end, site_facts, models)
+}
+
+/// `start <= end` either unconditionally or by a dominating comparison at `site_facts.site`.
+fn ordered_at<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    start: &Term,
+    end: &Term,
+    site_facts: &mut SiteFacts<'tcx>,
+    models: &ActiveModels,
+) -> bool {
+    if ordered(tcx, typeck, start, end) {
+        return true;
+    }
+    let Some(need_diff) = end.offset.checked_sub(start.offset) else {
+        return false;
+    };
+    let site = site_facts.site;
+    site_facts.get(tcx, typeck, models).iter().any(|proven| {
+        matches!(
+            &proven.fact,
+            Fact::AtMost(a, b)
+                if a.base == start.base
+                    && b.base == end.base
+                    && b.offset
+                        .checked_sub(a.offset)
+                        .is_some_and(|fact_diff| fact_diff <= need_diff)
+        ) && match &start.base {
+            Base::Var(place) => still(tcx, typeck, place, proven.check, proven.in_closure, site),
+            _ => true,
+        } && match &end.base {
+            Base::Var(place) => still(tcx, typeck, place, proven.check, proven.in_closure, site),
+            _ => true,
+        }
+    })
+}
+
+/// `start <= end` whatever the values: both are one place or both constant, `0 <= unsigned`,
+/// or the end is a counter that never goes below the start.
 fn ordered<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
@@ -640,9 +873,18 @@ fn ordered<'tcx>(
 ) -> bool {
     match (&start.base, &end.base) {
         (one, other) if one == other => start.offset <= end.offset,
-        (Base::Zero, Base::Var(counter)) => least_value(tcx, typeck, counter)
-            .and_then(|least| least.checked_add(end.offset))
-            .is_some_and(|bound| start.offset <= bound),
+        (Base::Zero, Base::Var(counter)) => {
+            (start.offset == 0
+                && end.offset >= 0
+                && counter.fields.is_empty()
+                && typeck
+                    .node_type_opt(counter.local)
+                    .is_some_and(|ty| matches!(ty.kind(), ty::Uint(_))))
+                || least_value(tcx, typeck, counter)
+                    .and_then(|least| least.checked_add(end.offset))
+                    .is_some_and(|bound| start.offset <= bound)
+        }
+        (Base::Zero, Base::Len(_)) => start.offset <= end.offset && end.offset >= 0,
         _ => false,
     }
 }
@@ -1566,12 +1808,18 @@ fn compared<'tcx>(
         }
     }
     let mut emit_pair = |small: Term, big: Term| {
-        if let Base::Len(place) = big.base
+        if let Base::Len(place) = big.base {
+            if !matches!(small.base, Base::Len(_))
+                && (op != BinOpKind::Ne || small.base == Base::Zero)
+                && let Some(bound) = small.minus(big.offset)
+            {
+                sink.push(check, Fact::AtMostLen(bound, place));
+            }
+        } else if op != BinOpKind::Ne
             && !matches!(small.base, Base::Len(_))
-            && (op != BinOpKind::Ne || small.base == Base::Zero)
-            && let Some(bound) = small.minus(big.offset)
+            && small.base != big.base
         {
-            sink.push(check, Fact::AtMostLen(bound, place));
+            sink.push(check, Fact::AtMost(small, big));
         }
     };
     // As `small + 1 <= big` or `small <= big`.
@@ -1852,4 +2100,8 @@ const IS_EMPTY: &[&str] = &[
     "alloc::collections::VecDeque::is_empty",
     "core::str::is_empty",
     "alloc::string::String::is_empty",
+    "std::collections::HashSet::is_empty",
+    "alloc::collections::BTreeSet::is_empty",
+    "std::collections::HashMap::is_empty",
+    "alloc::collections::BTreeMap::is_empty",
 ];

@@ -377,6 +377,17 @@ pub fn resolve_workspace_impl<'tcx>(
         return None;
     }
     let args = typeck.node_args_opt(args_hir_id)?;
+    resolve_workspace_trait_method(tcx, keys, def_id, args)
+}
+
+/// Resolves a trait method `def_id` with explicit `args` to a concrete workspace impl method
+/// when monomorphizable.
+pub fn resolve_workspace_trait_method<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    keys: &KeyBuilder<'_, 'tcx>,
+    def_id: DefId,
+    args: GenericArgs<'tcx>,
+) -> Option<DefId> {
     if !may_resolve_in_workspace(tcx, keys, def_id, args) {
         return None;
     }

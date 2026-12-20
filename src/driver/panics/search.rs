@@ -9,13 +9,13 @@ use rustc_hir::def_id::DefId;
 use rustc_hir::{
     BinOpKind, BindingMode, ByRef, Expr, ExprKind, HirId, Mutability, Node, PatKind, QPath,
 };
-use rustc_middle::ty::{TyCtxt, TypeckResults};
+use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 
 use korsai::models::schema::ActiveModels;
 
 use super::places::{
     ITERS, Place, calls, enumerated_receiver, int_literal, is_ok_or, length_of, pattern_init,
-    peel_try_desugar, plain_immutable_binding, same_loop, seen, unchanged_between,
+    peel_try_desugar, plain_immutable_binding, repeating_scope, same_loop, seen, unchanged_between,
 };
 use crate::paths;
 
@@ -44,19 +44,37 @@ pub(crate) enum Found {
     Result(Bound, Option<Bound>),
 }
 
+/// What pattern a `str::find` or `str::rfind` searched for, so cutting past the match
+/// (`pos + pat.len()`) stays within bounds and on a character boundary.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum SearchPattern {
+    /// A literal `char` or `&str`: `past == len` always falls on a character boundary (even for
+    /// non-ASCII), while `0 < past < len` falls on one only when `ascii` is true.
+    Literal { len: u128, ascii: bool },
+    /// A local or field `str`/`String` passed to `find`/`rfind`.
+    Place(Place),
+    /// A `const` `&str` passed to `find`/`rfind`.
+    Const(DefId),
+}
+
 /// A search, the place it searched and what it returns.
 pub(crate) struct Search<'tcx> {
     pub(crate) expr: &'tcx Expr<'tcx>,
     pub(crate) place: Place,
     pub(crate) found: Found,
-    /// The length of the ASCII text that a `str` search looked for, which the match starts.
-    pub(crate) pattern: Option<u128>,
+    /// The pattern that a `str` `find`/`rfind` looked for, which the match starts.
+    pub(crate) pattern: Option<SearchPattern>,
+    /// When the index was bound as the parameter of an immediately-invoked `Option`/`Result`
+    /// combinator closure (`is_some_and`, `map`, ...), the `HirId` of that closure.
+    pub(crate) via_closure: Option<HirId>,
 }
 
 /// Library searches over a slice or a `VecDeque`, and what each returns.
 const SEARCHES: &[(&str, Found)] = &[
     ("core::str::find", Found::Option(Bound::Below)),
     ("core::str::rfind", Found::Option(Bound::Below)),
+    ("core::str::floor_char_boundary", Found::Index(Bound::UpTo)),
+    ("core::str::ceil_char_boundary", Found::Index(Bound::UpTo)),
     ("core::slice::partition_point", Found::Index(Bound::UpTo)),
     (
         "core::slice::binary_search",
@@ -119,6 +137,18 @@ const ITEM_SELECTORS: &[&str] = &[
 /// the search, to `Some`, `Ok` or `Err` of it, or to a local that holds the search; or the
 /// expression `place.len() - place.len() % n`. A change through a function that reaches the
 /// place by another path, such as a raw pointer or another reference to it, is not seen.
+/// Whether `site` runs in the same loop/closure pass as `search`, allowing an immediately-invoked
+/// `Option`/`Result` combinator closure that bound the search result.
+pub(crate) fn same_search_pass(tcx: TyCtxt<'_>, search: &Search<'_>, site: HirId) -> bool {
+    match search.via_closure {
+        Some(closure) => {
+            repeating_scope(tcx, site) == Some(closure)
+                && same_loop(tcx, search.expr.hir_id, closure)
+        }
+        None => same_loop(tcx, search.expr.hir_id, site),
+    }
+}
+
 pub(crate) fn searched_index<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
@@ -128,7 +158,7 @@ pub(crate) fn searched_index<'tcx>(
     models: &ActiveModels,
     non_empty: NonEmptyCheck<'_, 'tcx>,
 ) -> bool {
-    let Some(place) = Place::of(receiver) else {
+    let Some(place) = seen(tcx, typeck, receiver) else {
         return false;
     };
     let Some(search) = search_of(tcx, typeck, index, 0, models, non_empty) else {
@@ -139,7 +169,7 @@ pub(crate) fn searched_index<'tcx>(
     };
     bound <= needed
         && search.place == place
-        && same_loop(tcx, search.expr.hir_id, receiver.hir_id)
+        && same_search_pass(tcx, &search, receiver.hir_id)
         && unchanged_between(tcx, typeck, &place, search.expr.span, receiver)
 }
 
@@ -190,6 +220,7 @@ fn enumerated_search<'tcx>(
         place: Place::of(searched)?,
         found: Found::OptionFirst(Bound::Below),
         pattern: None,
+        via_closure: None,
     })
 }
 
@@ -232,6 +263,7 @@ fn option_combinator_search<'tcx>(
             place: left.place,
             found,
             pattern: None,
+            via_closure: None,
         });
     }
     if paths::matches(tcx, def_id, &["core::option::Option::and_then"]) {
@@ -243,6 +275,7 @@ fn option_combinator_search<'tcx>(
                 place: inner.place,
                 found: inner.found,
                 pattern: None,
+                via_closure: None,
             });
         }
         return None;
@@ -258,6 +291,7 @@ fn option_combinator_search<'tcx>(
                 place: search.place,
                 found: Found::Option(bound),
                 pattern: None,
+                via_closure: None,
             });
         }
     }
@@ -331,6 +365,7 @@ fn mapped_search<'tcx>(
     }
     Some(Search {
         found: Found::Index(Bound::UpTo),
+        pattern: None,
         ..search
     })
 }
@@ -366,6 +401,7 @@ fn counted_search<'tcx>(
         place: Place::of(searched)?,
         found: Found::Index(Bound::UpTo),
         pattern: None,
+        via_closure: None,
     })
 }
 
@@ -452,6 +488,7 @@ pub(crate) fn search_of<'tcx>(
                     place: Place::of(searched)?,
                     found: Found::Option(Bound::Below),
                     pattern: None,
+                    via_closure: None,
                 });
             }
             if let Some(search) = helper_search(tcx, def_id, expr, hops, models, non_empty) {
@@ -481,6 +518,7 @@ pub(crate) fn search_of<'tcx>(
                     place,
                     found: Found::Index(Bound::UpTo),
                     pattern: None,
+                    via_closure: None,
                 })
         }
         _ => None,
@@ -547,6 +585,7 @@ fn helper_search<'tcx>(
         place,
         found: inner.found,
         pattern: None,
+        via_closure: None,
     })
 }
 
@@ -576,14 +615,16 @@ fn library_search<'tcx>(
     }
     let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
     let &(_, found) = paths::lookup(tcx, def_id, SEARCHES, |(path, _)| path)?;
+    let is_str_find = paths::matches(tcx, def_id, &["core::str::find", "core::str::rfind"]);
     Some(Search {
         expr,
         place: seen(tcx, typeck, receiver)?,
         found,
         pattern: match args {
-            [pattern] => ascii_text_len(pattern),
+            [pattern] if is_str_find => search_pattern(tcx, typeck, pattern),
             _ => None,
         },
+        via_closure: None,
     })
 }
 
@@ -615,6 +656,48 @@ fn or_length<'tcx>(
     None
 }
 
+/// Whether `ty` is `str` or `String` behind any references.
+fn is_str_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    match ty.peel_refs().kind() {
+        ty::Str => true,
+        ty::Adt(adt, _) => tcx.is_lang_item(adt.did(), LangItem::String),
+        _ => false,
+    }
+}
+
+/// The pattern passed to `str::find` or `str::rfind`, for proving `pos + pat.len()` cuts.
+fn search_pattern<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    mut expr: &'tcx Expr<'tcx>,
+) -> Option<SearchPattern> {
+    while let ExprKind::DropTemps(inner) | ExprKind::AddrOf(_, _, inner) = expr.kind {
+        expr = inner;
+    }
+    if let ExprKind::Lit(lit) = expr.kind {
+        return match lit.node {
+            LitKind::Char(ch) => Some(SearchPattern::Literal {
+                len: u128::try_from(ch.len_utf8()).ok()?,
+                ascii: ch.is_ascii(),
+            }),
+            LitKind::Str(text, _) => Some(SearchPattern::Literal {
+                len: u128::try_from(text.as_str().len()).ok()?,
+                ascii: text.as_str().is_ascii(),
+            }),
+            _ => None,
+        };
+    }
+    if typeck.hir_owner != expr.hir_id.owner || !is_str_ty(tcx, typeck.expr_ty_adjusted(expr)) {
+        return None;
+    }
+    if let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind
+        && let Res::Def(DefKind::Const | DefKind::AssocConst, did) = path.res
+    {
+        return Some(SearchPattern::Const(did));
+    }
+    seen(tcx, typeck, expr).map(SearchPattern::Place)
+}
+
 /// The length in bytes of an ASCII character or string literal.
 pub(crate) fn ascii_text_len(expr: &Expr<'_>) -> Option<u128> {
     let ExprKind::Lit(lit) = expr.kind else {
@@ -639,6 +722,123 @@ enum UnwrapShape {
     TupleFirstInVariant(DefId),
 }
 
+/// Option combinators whose single closure argument runs only when the receiver is `Some(v)`.
+const OPTION_SOME_CLOSURES: &[&str] = &[
+    "core::option::Option::is_some_and",
+    "core::option::Option::is_none_or",
+    "core::option::Option::map",
+    "core::option::Option::and_then",
+    "core::option::Option::filter",
+    "core::option::Option::inspect",
+];
+
+/// Option combinators whose second argument is a closure running only on `Some(v)`.
+const OPTION_SECOND_CLOSURES: &[&str] = &[
+    "core::option::Option::map_or",
+    "core::option::Option::map_or_else",
+];
+
+/// Result combinators whose single closure argument runs only when the receiver is `Ok(v)`.
+const RESULT_OK_CLOSURES: &[&str] = &[
+    "core::result::Result::is_ok_and",
+    "core::result::Result::map",
+    "core::result::Result::and_then",
+    "core::result::Result::inspect",
+];
+
+/// Result combinators whose second argument is a closure running only on `Ok(v)`.
+const RESULT_SECOND_CLOSURES: &[&str] = &[
+    "core::result::Result::map_or",
+    "core::result::Result::map_or_else",
+];
+
+/// The search an immediately-invoked `Option`/`Result` combinator closure parameter holds
+/// (`after.find(...).is_some_and(|pos| ...)`, `after.find(...).map(|pos| ...)`).
+fn closure_param_search<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    local: HirId,
+    hops: usize,
+    models: &ActiveModels,
+    non_empty: NonEmptyCheck<'_, 'tcx>,
+) -> Option<Search<'tcx>> {
+    let mut pattern = plain_immutable_binding(tcx, local)?;
+    let mut tuple_first = false;
+    if let Node::Pat(outer) = tcx.parent_hir_node(pattern.hir_id)
+        && let PatKind::Tuple(items, dots) = outer.kind
+        && dots.as_opt_usize().is_none()
+        && items
+            .first()
+            .is_some_and(|first| first.hir_id == pattern.hir_id)
+    {
+        tuple_first = true;
+        pattern = outer;
+    }
+    if let Node::Pat(outer) = tcx.parent_hir_node(pattern.hir_id)
+        && let PatKind::Ref(..) = outer.kind
+    {
+        pattern = outer;
+    }
+    let Node::Param(param) = tcx.parent_hir_node(pattern.hir_id) else {
+        return None;
+    };
+    let Node::Expr(
+        closure @ Expr {
+            kind: ExprKind::Closure(inner),
+            ..
+        },
+    ) = tcx.parent_hir_node(param.hir_id)
+    else {
+        return None;
+    };
+    if tcx.hir_body(inner.body).params.first()?.hir_id != param.hir_id {
+        return None;
+    }
+    let Node::Expr(
+        call @ Expr {
+            kind: ExprKind::MethodCall(_, receiver, args, _),
+            ..
+        },
+    ) = tcx.parent_hir_node(closure.hir_id)
+    else {
+        return None;
+    };
+    if typeck.hir_owner != call.hir_id.owner {
+        return None;
+    }
+    let is_option = match args {
+        [only] if only.hir_id == closure.hir_id => {
+            if calls(tcx, typeck, call, OPTION_SOME_CLOSURES) {
+                true
+            } else if calls(tcx, typeck, call, RESULT_OK_CLOSURES) {
+                false
+            } else {
+                return None;
+            }
+        }
+        [_, second] if second.hir_id == closure.hir_id => {
+            if calls(tcx, typeck, call, OPTION_SECOND_CLOSURES) {
+                true
+            } else if calls(tcx, typeck, call, RESULT_SECOND_CLOSURES) {
+                false
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    let mut search = search_of(tcx, typeck, receiver, hops, models, non_empty)?;
+    let ((true, false, Found::Option(bound))
+    | (true, true, Found::OptionFirst(bound))
+    | (false, false, Found::Result(bound, _))) = (is_option, tuple_first, search.found)
+    else {
+        return None;
+    };
+    search.found = Found::Index(bound);
+    search.via_closure = Some(closure.hir_id);
+    Some(search)
+}
+
 /// The search an immutable local holds, after the `Some`, `Ok` or `Err` its pattern takes
 /// apart. In a `match` on a tuple, the pattern at one position takes apart the element at
 /// that position.
@@ -650,6 +850,9 @@ fn binding_search<'tcx>(
     models: &ActiveModels,
     non_empty: NonEmptyCheck<'_, 'tcx>,
 ) -> Option<Search<'tcx>> {
+    if let Some(search) = closure_param_search(tcx, typeck, local, hops, models, non_empty) {
+        return Some(search);
+    }
     let mut pattern = plain_immutable_binding(tcx, local)?;
     let shape = if let Node::Pat(outer) = tcx.parent_hir_node(pattern.hir_id)
         && let PatKind::Tuple(items, dots) = outer.kind

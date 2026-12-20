@@ -101,6 +101,7 @@ define_flags! {
         const STRINGLY_ERROR = 1 << 9;
         const FROM_MACRO = 1 << 10;
         const CLI_DTO = 1 << 11;
+        const DOC_HIDDEN = 1 << 12;
     }
 }
 
@@ -392,6 +393,7 @@ mod tests {
             ItemFlags::STRINGLY_ERROR,
             ItemFlags::FROM_MACRO,
             ItemFlags::CLI_DTO,
+            ItemFlags::DOC_HIDDEN,
         ];
         let mut combined = ItemFlags::EMPTY;
         for flag in all {
@@ -401,8 +403,8 @@ mod tests {
             assert_eq!(ItemFlags::from_bits(flag.bits()), Some(flag));
         }
         assert_eq!(ItemFlags::from_bits(combined.bits()), Some(combined));
-        assert_eq!(combined.bits(), (1 << 12) - 1);
-        assert_eq!(ItemFlags::from_bits(1 << 12), None);
+        assert_eq!(combined.bits(), (1 << 13) - 1);
+        assert_eq!(ItemFlags::from_bits(1 << 13), None);
         assert_eq!(ItemFlags::from_bits(u16::MAX), None);
 
         combined.set(ItemFlags::EXPORTED, false);

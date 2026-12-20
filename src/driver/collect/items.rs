@@ -740,6 +740,25 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         let mut flags = ItemFlags::EMPTY;
         flags.set(ItemFlags::EXPORTED, written.exported);
         flags.set(ItemFlags::FROM_MACRO, written.from_macro);
+        let doc_hidden =
+            std::iter::successors(Some(local_did.to_def_id()), |&did| self.tcx.opt_parent(did))
+                .any(|did| {
+                    self.tcx.is_doc_hidden(did)
+                        || matches!(self.tcx.def_kind(did), DefKind::Impl { of_trait: false })
+                            && matches!(
+                                self.tcx
+                                    .type_of(did)
+                                    .instantiate_identity()
+                                    .skip_normalization()
+                                    .kind(),
+                                ty::Adt(adt, _)
+                                    if std::iter::successors(Some(adt.did()), |&d| {
+                                        self.tcx.opt_parent(d)
+                                    })
+                                    .any(|d| self.tcx.is_doc_hidden(d))
+                            )
+                });
+        flags.set(ItemFlags::DOC_HIDDEN, doc_hidden);
         RawItem {
             visibility,
             vis_scope,

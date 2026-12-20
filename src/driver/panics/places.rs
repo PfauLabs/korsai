@@ -327,6 +327,10 @@ const STD_LENS: &[&str] = &[
     "alloc::string::String::len",
     "alloc::vec::Vec::len",
     "alloc::collections::VecDeque::len",
+    "std::collections::HashSet::len",
+    "alloc::collections::BTreeSet::len",
+    "std::collections::HashMap::len",
+    "alloc::collections::BTreeMap::len",
 ];
 
 /// The methods of a `VecDeque` that borrow it mutably and keep the number of its elements.
@@ -481,7 +485,7 @@ fn wrapped_field<'tcx>(
 
 /// The innermost loop or closure around a node, which may run it again after the place
 /// changed.
-fn repeating_scope(tcx: TyCtxt<'_>, hir_id: HirId) -> Option<HirId> {
+pub(crate) fn repeating_scope(tcx: TyCtxt<'_>, hir_id: HirId) -> Option<HirId> {
     tcx.hir_parent_iter(hir_id).find_map(|(id, node)| {
         matches!(
             node,

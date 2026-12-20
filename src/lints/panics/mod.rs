@@ -233,6 +233,7 @@ fn reach_from_public_api(
         });
         if item.in_lib
             && item.flags.contains(ItemFlags::EXPORTED)
+            && !item.flags.contains(ItemFlags::DOC_HIDDEN)
             && !skip_package
             && is_production_fn(program, id)
         {

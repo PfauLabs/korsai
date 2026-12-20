@@ -1,7 +1,8 @@
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::{Expr, ExprKind, HirId, Node};
-use rustc_span::Span;
+use rustc_middle::ty::{self, GenericArg, Ty, TyCtxt, TypeckResults};
+use rustc_span::{Span, sym};
 
 use korsai::wire::{
     CrateFacts, RawDispatch, RawMacroBody, RawPanicSite, WireAccess, WirePanicKind, WireSpan,
@@ -10,7 +11,7 @@ use korsai::wire::{
 use crate::panics::bounds::Bounds;
 use crate::panics::{self, Bound};
 use crate::walk::{Call, Collector, Cx, Reference};
-use crate::{errors, hir_util};
+use crate::{errors, hir_util, paths};
 
 /// Places in production code that panic, and calls of trait methods that run a workspace
 /// implementation: with the references, they are the call graph from public functions to
@@ -64,6 +65,123 @@ impl Panics {
         {
             self.dispatches.push(RawDispatch { holder, callee });
         }
+    }
+
+    /// When a call sorts a slice (`sort`, `sort_unstable`, `sort_by_key`, `sort_unstable_by_key`,
+    /// `sort_by_cached_key`), wires the caller to workspace `Ord`/`PartialOrd` impls of the
+    /// element or key type so panics inside custom comparators remain reachable.
+    fn dispatch_slice_sort<'tcx>(
+        &mut self,
+        cx: &Cx<'_, 'tcx>,
+        call: &Call<'tcx>,
+        typeck: &TypeckResults<'tcx>,
+        args_at: HirId,
+    ) {
+        const ELEM_SORTS: &[&str] = &[
+            "alloc::slice::sort",
+            "core::slice::sort",
+            "core::slice::sort_unstable",
+            "alloc::slice::sort_unstable",
+        ];
+        const KEY_SORTS: &[&str] = &[
+            "alloc::slice::sort_by_key",
+            "core::slice::sort_by_key",
+            "core::slice::sort_unstable_by_key",
+            "alloc::slice::sort_unstable_by_key",
+            "alloc::slice::sort_by_cached_key",
+            "core::slice::sort_by_cached_key",
+        ];
+        let arg_idx = if paths::matches(cx.tcx, call.def_id, ELEM_SORTS) {
+            0
+        } else if paths::matches(cx.tcx, call.def_id, KEY_SORTS) {
+            1
+        } else {
+            return;
+        };
+        let target = typeck
+            .node_args_opt(args_at)
+            .and_then(|args| args.get(arg_idx))
+            .and_then(GenericArg::as_type)
+            .or_else(|| {
+                (arg_idx == 0)
+                    .then(|| {
+                        call.receiver.and_then(|ty| match ty.peel_refs().kind() {
+                            ty::Slice(elem) => Some(elem),
+                            _ => None,
+                        })
+                    })
+                    .flatten()
+            });
+        let Some(target) = target else {
+            return;
+        };
+        let mut types = Vec::new();
+        collect_ord_targets(cx.tcx, target, &mut types);
+        if types.is_empty() {
+            return;
+        }
+        let ord_cmp = cx
+            .tcx
+            .get_diagnostic_item(sym::Ord)
+            .and_then(|trait_did| trait_method_by_name(cx.tcx, trait_did, "cmp"));
+        let partial_ord = cx.tcx.lang_items().partial_ord_trait();
+        let partial_cmp = partial_ord
+            .and_then(|trait_did| trait_method_by_name(cx.tcx, trait_did, "partial_cmp"));
+        let partial_lt =
+            partial_ord.and_then(|trait_did| trait_method_by_name(cx.tcx, trait_did, "lt"));
+        for ty in types {
+            if let Some(cmp_did) = ord_cmp {
+                let args = cx.tcx.mk_args(&[ty.into()]);
+                if let Some(callee) =
+                    hir_util::resolve_workspace_trait_method(cx.tcx, cx.keys, cmp_did, args)
+                {
+                    self.dispatch(cx, callee);
+                }
+            }
+            for method_did in [partial_cmp, partial_lt].into_iter().flatten() {
+                let args = cx.tcx.mk_args(&[ty.into(), ty.into()]);
+                if let Some(callee) =
+                    hir_util::resolve_workspace_trait_method(cx.tcx, cx.keys, method_did, args)
+                {
+                    self.dispatch(cx, callee);
+                }
+            }
+        }
+    }
+}
+
+fn trait_method_by_name(tcx: TyCtxt<'_>, trait_did: DefId, name: &str) -> Option<DefId> {
+    tcx.associated_items(trait_did)
+        .in_definition_order()
+        .find(|item| item.name().as_str() == name)
+        .map(|item| item.def_id)
+}
+
+fn collect_ord_targets<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, out: &mut Vec<Ty<'tcx>>) {
+    let ty = ty.peel_refs();
+    match ty.kind() {
+        ty::Tuple(elems) => {
+            for elem in elems {
+                collect_ord_targets(tcx, elem, out);
+            }
+        }
+        ty::Slice(elem) | ty::Array(elem, _) => collect_ord_targets(tcx, elem, out),
+        ty::Adt(adt, args) => {
+            let is_std_wrapper = adt.is_box()
+                || paths::is_std_crate(tcx, adt.did().krate)
+                    && matches!(
+                        tcx.item_name(adt.did()).as_str(),
+                        "Option" | "Result" | "Reverse" | "Vec" | "VecDeque" | "Rc" | "Arc"
+                    );
+            if is_std_wrapper {
+                for arg in args.types() {
+                    collect_ord_targets(tcx, arg, out);
+                }
+            } else {
+                out.push(ty);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -137,11 +255,13 @@ impl<'tcx> Collector<'tcx> for Panics {
             ExprKind::Call(callee, _) => callee.hir_id,
             _ => call.expr.hir_id,
         };
-        if let Some(typeck) = cx.scope.typeck_of(args_at)
-            && let Some(callee) =
+        if let Some(typeck) = cx.scope.typeck_of(args_at) {
+            if let Some(callee) =
                 hir_util::resolve_workspace_impl(cx.tcx, cx.keys, typeck, call.def_id, args_at)
-        {
-            self.dispatch(cx, callee);
+            {
+                self.dispatch(cx, callee);
+            }
+            self.dispatch_slice_sort(cx, call, typeck, args_at);
         }
     }
 

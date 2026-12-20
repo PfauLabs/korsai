@@ -8164,3 +8164,684 @@ fn audit_b4_fn8_constant_struct_and_json_stubs() {
     );
 }
 
+// === Audit Batch 5 ===
+
+const AUDIT_BATCH_5_CLOCK_APP_SRC: &str = r#"use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MyInstant(Instant);
+
+impl MyInstant {
+    pub fn now() -> Self {
+        Self(Instant::now())
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    pub fn saturating_duration_since(&self, earlier: Self) -> Duration {
+        self.0.saturating_duration_since(earlier.0)
+    }
+
+    pub fn checked_add(&self, d: Duration) -> Option<Self> {
+        self.0.checked_add(d).map(Self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MyInstant;
+    use std::time::Duration;
+    use test_macro::custom_test;
+
+    fn ready() -> bool {
+        true
+    }
+
+    // ---- positive cases (must NOT be flagged) ----
+
+    #[test]
+    fn ok_wrapper_instant_elapsed_poll() {
+        let start = MyInstant::now();
+        loop {
+            if ready() {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                panic!("timed out");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ok_wrapper_instant_now_while_poll() {
+        let start = MyInstant::now();
+        let deadline = start.checked_add(Duration::from_secs(5)).unwrap_or(start);
+        while !ready() && MyInstant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ok_wrapper_saturating_duration_since_poll() {
+        let start = MyInstant::now();
+        loop {
+            if ready() {
+                break;
+            }
+            if MyInstant::now().saturating_duration_since(start) > Duration::from_secs(5) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ok_counter_bounded_loop_panic() {
+        let mut attempts = 0usize;
+        loop {
+            if ready() {
+                break;
+            }
+            attempts += 1;
+            if attempts >= 10 {
+                panic!("timed out");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ok_counter_bounded_while_conjunct() {
+        let mut attempts = 0usize;
+        while !ready() && attempts < 10 {
+            attempts += 1;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ok_counter_bounded_while_inner_break() {
+        let mut attempts = 0usize;
+        while attempts < 10 {
+            if ready() {
+                break;
+            }
+            attempts = attempts + 1;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[custom_test]
+    #[ignore]
+    fn ok_custom_macro_ignore_below() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    #[ignore = "slow"]
+    #[custom_test]
+    fn ok_custom_macro_ignore_above() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // ---- negative cases (MUST be flagged) ----
+
+    #[test]
+    fn bad_pure_counter_while_delay() {
+        let mut i = 0usize;
+        while i < 5 {
+            i += 1;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn bad_pure_counter_loop_delay() {
+        let mut i = 0usize;
+        loop {
+            i += 1;
+            if i >= 5 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn bad_unbounded_counter_never_checked() {
+        let mut i = 0usize;
+        loop {
+            if ready() {
+                break;
+            }
+            i += 1;
+            let _ = i;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    // Mentioning #[ignore] in a comment must not hide a real test.
+    #[custom_test]
+    fn bad_custom_macro_not_ignored() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+"#;
+
+const AUDIT_BATCH_5_PANIC_PROOFS_SRC: &str = r#"// ---- FP-13(a): floor_char_boundary / ceil_char_boundary ----
+
+pub fn ok_floor_prefix(s: &str, n: usize) -> &str {
+    let safe_pos = s.floor_char_boundary(n);
+    &s[..safe_pos]
+}
+
+pub fn ok_floor_inline(s: &str, n: usize) -> &str {
+    &s[..s.floor_char_boundary(n)]
+}
+
+pub fn ok_ceil_suffix(s: &str, n: usize) -> &str {
+    let safe_pos = s.ceil_char_boundary(n);
+    &s[safe_pos..]
+}
+
+pub fn ok_floor_range_ordered(s: &str, a: usize, b: usize) -> Option<&str> {
+    let start = s.floor_char_boundary(a);
+    let end = s.ceil_char_boundary(b);
+    if start <= end {
+        Some(&s[start..end])
+    } else {
+        None
+    }
+}
+
+pub fn ok_floor_from_zero(s: &str, n: usize) -> &str {
+    &s[0..s.floor_char_boundary(n)]
+}
+
+pub fn bad_floor_range_unordered(s: &str, a: usize, b: usize) -> &str {
+    let start = s.floor_char_boundary(a);
+    let end = s.ceil_char_boundary(b);
+    &s[start..end]
+}
+
+pub fn bad_floor_other_string<'a>(s: &'a str, other: &str, n: usize) -> &'a str {
+    let pos = other.floor_char_boundary(n);
+    &s[..pos]
+}
+
+// ---- FP-13(b): searched_cut with str::len and non-ASCII exact length ----
+
+pub fn ok_find_plus_lit_len(s: &str) -> Option<&str> {
+    let start = s.find(" [env: ")?;
+    Some(&s[start + " [env: ".len()..])
+}
+
+pub fn ok_find_plus_pat_len<'a>(s: &'a str, pat: &str) -> Option<&'a str> {
+    let start = s.find(pat)?;
+    Some(&s[start + pat.len()..])
+}
+
+pub fn ok_find_non_ascii_exact_len(s: &str) -> Option<&str> {
+    let start = s.find("—")?;
+    Some(&s[start + "—".len()..])
+}
+
+pub fn ok_find_non_ascii_exact_bytes(s: &str) -> Option<&str> {
+    let start = s.find("—")?;
+    Some(&s[start + 3..])
+}
+
+pub fn bad_find_non_ascii_partial_bytes(s: &str) -> Option<&str> {
+    let start = s.find("—")?;
+    Some(&s[start + 1..])
+}
+
+pub fn bad_find_plus_other_pat_len<'a>(s: &'a str, pat: &str, other: &str) -> Option<&'a str> {
+    let start = s.find(pat)?;
+    Some(&s[start + other.len()..])
+}
+
+// ---- FP-13(c): Option::is_some_and / Option::map + as_bytes ----
+
+pub fn ok_is_some_and_as_bytes(after: &str) -> bool {
+    after.find("foo").is_some_and(|pos| after.as_bytes()[pos] == b'f')
+}
+
+pub fn ok_map_slice_and_bytes(after: &str) -> Option<(&str, u8)> {
+    after.find("foo").map(|pos| (&after[pos..], after.as_bytes()[pos]))
+}
+
+pub fn bad_is_some_and_plus_one(after: &str) -> bool {
+    after.find("foo").is_some_and(|pos| after.as_bytes()[pos + 1] == b'o')
+}
+
+pub fn bad_is_some_and_mutated(mut after: String) -> bool {
+    after.find("foo").is_some_and(|pos| {
+        after.clear();
+        after.as_bytes()[pos] == b'f'
+    })
+}
+
+// ---- FP-13(d): #[doc(hidden)] ----
+
+#[doc(hidden)]
+pub fn ok_doc_hidden_fn() {
+    panic!("macro support");
+}
+
+#[doc(hidden)]
+pub mod __private {
+    pub fn ok_hidden_mod_fn() {
+        panic!("private macro helper");
+    }
+
+    pub fn called_by_public_api() {
+        panic!("reached from real pub");
+    }
+}
+
+#[doc(hidden)]
+pub struct HiddenHelper;
+
+impl HiddenHelper {
+    pub fn ok_hidden_type_method(&self) {
+        panic!("hidden type");
+    }
+}
+
+pub fn bad_pub_reaches_doc_hidden() {
+    __private::called_by_public_api();
+}
+"#;
+
+const AUDIT_BATCH_5_LOOKUP_PROOFS_SRC: &str = r"use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
+// ---- positive cases (must NOT be flagged) ----
+
+pub fn ok_vec_pop_after_is_empty(mut v: Vec<i32>) -> i32 {
+    if !v.is_empty() {
+        v.pop().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_vec_pop_in_while(mut v: Vec<i32>) -> i32 {
+    let mut sum = 0;
+    while !v.is_empty() {
+        sum += v.pop().unwrap();
+    }
+    sum
+}
+
+pub fn ok_vec_deque_ends(mut d: VecDeque<i32>) -> (i32, i32, i32, i32) {
+    if d.is_empty() {
+        return (0, 0, 0, 0);
+    }
+    let a = *d.front().unwrap();
+    let b = *d.back().unwrap();
+    *d.front_mut().unwrap() += 1;
+    *d.back_mut().unwrap() += 1;
+    let c = d.pop_front().unwrap();
+    (a, b, c, 0)
+}
+
+pub fn ok_vec_deque_pop_back(mut d: VecDeque<i32>) -> i32 {
+    if !d.is_empty() {
+        d.pop_back().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_vec_into_iter_next(v: Vec<i32>) -> i32 {
+    if v.len() == 1 {
+        v.into_iter().next().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_deque_iter_next(d: &VecDeque<i32>) -> i32 {
+    if !d.is_empty() {
+        *d.iter().next().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_hash_set_iter_next(s: &HashSet<i32>) -> i32 {
+    if !s.is_empty() {
+        *s.iter().next().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_btree_set_iter_next(s: &BTreeSet<i32>) -> i32 {
+    if s.len() == 1 {
+        *s.iter().next().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_hash_map_iter_next(m: &HashMap<i32, i32>) -> i32 {
+    if !m.is_empty() {
+        *m.iter().next().unwrap().0
+    } else {
+        0
+    }
+}
+
+pub fn ok_btree_map_iter_next(m: &BTreeMap<i32, i32>) -> i32 {
+    if m.len() == 1 {
+        *m.iter().next().unwrap().0
+    } else {
+        0
+    }
+}
+
+// ---- negative cases (MUST be flagged) ----
+
+pub fn bad_unchecked_pop(mut v: Vec<i32>) -> i32 {
+    v.pop().unwrap()
+}
+
+pub fn bad_double_pop_after_single_check(mut v: Vec<i32>) -> i32 {
+    if !v.is_empty() {
+        let _ = v.pop().unwrap();
+        v.pop().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn bad_pop_after_pop_is_some(mut v: Vec<i32>) -> i32 {
+    if v.pop().is_some() {
+        v.pop().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn bad_unchecked_set_iter(s: &HashSet<i32>) -> i32 {
+    *s.iter().next().unwrap()
+}
+";
+
+const AUDIT_BATCH_5_TL_SORT_SRC: &str = r#"use std::cell::Cell;
+use std::cmp::{Ordering, Reverse};
+
+// ---- FN-6a(a): std::thread_local! ----
+
+thread_local! {
+    static SAFE_TL: Cell<u32> = Cell::new(42);
+    static SAFE_CONST_TL: Cell<u32> = const { Cell::new(7) };
+    static DIRECT_PANIC_TL: Cell<u32> = Cell::new(std::env::var("KORSAI_TL").unwrap().len() as u32);
+    static HELPER_PANIC_TL: Cell<u32> = Cell::new(tl_helper_panic());
+    static PRIVATE_PANIC_TL: Cell<u32> = Cell::new(private_tl_panic());
+}
+
+fn tl_helper_panic() -> u32 {
+    panic!("thread_local helper boom")
+}
+
+fn private_tl_panic() -> u32 {
+    panic!("private thread_local boom")
+}
+
+#[allow(dead_code)]
+fn unused_private_caller() -> u32 {
+    PRIVATE_PANIC_TL.with(Cell::get)
+}
+
+pub fn ok_use_safe_thread_locals() -> u32 {
+    SAFE_TL.with(Cell::get) + SAFE_CONST_TL.with(Cell::get)
+}
+
+pub fn bad_use_direct_panic_tl() -> u32 {
+    DIRECT_PANIC_TL.with(Cell::get)
+}
+
+pub fn bad_use_helper_panic_tl() -> u32 {
+    HELPER_PANIC_TL.with(Cell::get)
+}
+
+// ---- FN-6a(b): slice::sort* -> workspace Ord / PartialOrd ----
+
+#[derive(PartialEq)]
+struct PanicOrd(f64);
+
+impl Eq for PanicOrd {}
+
+impl PartialOrd for PanicOrd {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PanicOrd {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.partial_cmp(&other.0).unwrap()
+    }
+}
+
+#[derive(PartialEq)]
+struct PanicKey(f64);
+
+impl Eq for PanicKey {}
+
+impl PartialOrd for PanicKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PanicKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.partial_cmp(&other.0).unwrap()
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct SafeDerived(u32);
+
+pub fn bad_sort_calls_ord(raw: &[f64]) {
+    let mut items: Vec<PanicOrd> = raw.iter().copied().map(PanicOrd).collect();
+    items.sort();
+}
+
+pub fn bad_sort_unstable_by_key_calls_ord(items: &mut [(u32, f64)]) {
+    items.sort_unstable_by_key(|x| Reverse(PanicKey(x.1)));
+}
+
+pub fn ok_sort_derived(items: &mut [SafeDerived]) {
+    items.sort();
+    items.sort_unstable();
+}
+"#;
+
+#[test]
+fn audit_batch_5_time_in_test_wrappers_counters_and_macro_ignore() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    for entry in fs::read_dir(&src).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            fs::remove_dir_all(entry.path()).unwrap();
+        } else {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"test-macro\", \"app\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    for pkg in ["test-macro", "app"] {
+        fs::create_dir_all(root.join(pkg).join("src")).unwrap();
+    }
+    fs::write(
+        root.join("test-macro/Cargo.toml"),
+        "[package]\nname = \"test-macro\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
+    )
+    .unwrap();
+    // A custom `#[test]` proc-macro that strips `#[ignore]` before emitting `#[test]`,
+    // matching how `nu_test_support::prelude::test` consumes `#[ignore]`.
+    fs::write(
+        root.join("test-macro/src/lib.rs"),
+        r##"
+use proc_macro::TokenStream;
+
+#[proc_macro_attribute]
+pub fn custom_test(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let text = item.to_string();
+    let stripped = text
+        .replace("#[ignore = \"slow\"]", "")
+        .replace("#[ignore]", "");
+    let mut out = "#[test]\n".to_owned();
+    out.push_str(&stripped);
+    out.parse().unwrap()
+}
+"##,
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dev-dependencies]\ntest-macro = { path = \"../test-macro\" }\n",
+    )
+    .unwrap();
+    fs::write(root.join("app/src/lib.rs"), AUDIT_BATCH_5_CLOCK_APP_SRC).unwrap();
+
+    let found: BTreeSet<String> = reports(root, "time-in-test")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "app::tests::bad_custom_macro_not_ignored".to_owned(),
+            "app::tests::bad_pure_counter_loop_delay".to_owned(),
+            "app::tests::bad_pure_counter_while_delay".to_owned(),
+            "app::tests::bad_unbounded_counter_never_checked".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_5_panic_proofs_and_doc_hidden() {
+    let root = workspace("clean", None);
+    fs::write(root.join("src/lib.rs"), AUDIT_BATCH_5_PANIC_PROOFS_SRC).unwrap();
+
+    let panic_keys: BTreeSet<String> = reports(root.clone(), "panic-reachable-from-pub")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        panic_keys,
+        BTreeSet::from([
+            "clean::__private::called_by_public_api".to_owned(),
+            "clean::bad_find_non_ascii_partial_bytes".to_owned(),
+            "clean::bad_find_plus_other_pat_len".to_owned(),
+            "clean::bad_floor_other_string".to_owned(),
+            "clean::bad_floor_range_unordered".to_owned(),
+            "clean::bad_is_some_and_mutated".to_owned(),
+            "clean::bad_is_some_and_plus_one".to_owned(),
+        ])
+    );
+
+    // Guardrail: `#[doc(hidden)]` must NOT clear `ItemFlags::EXPORTED`, so `unwired-code`
+    // must not falsely report doc-hidden public items.
+    let unwired_keys: BTreeSet<String> = reports(root, "unwired-code")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(unwired_keys, BTreeSet::new());
+}
+
+#[test]
+fn audit_batch_5_unwrap_on_lookup_proof_consistency() {
+    let root = workspace("clean", None);
+    fs::write(root.join("src/lib.rs"), AUDIT_BATCH_5_LOOKUP_PROOFS_SRC).unwrap();
+
+    let found: BTreeSet<String> = reports(root, "unwrap-on-lookup")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "clean::bad_double_pop_after_single_check".to_owned(),
+            "clean::bad_pop_after_pop_is_some".to_owned(),
+            "clean::bad_unchecked_pop".to_owned(),
+            "clean::bad_unchecked_set_iter".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_5_thread_local_and_slice_sort_dispatch() {
+    let root = workspace("clean", None);
+    fs::write(root.join("src/lib.rs"), AUDIT_BATCH_5_TL_SORT_SRC).unwrap();
+
+    let found = reports(root.clone(), "panic-reachable-from-pub");
+    let panic_keys: BTreeSet<String> = found.iter().map(|d| d.key.clone()).collect();
+    assert_eq!(
+        panic_keys,
+        BTreeSet::from([
+            "clean::<PanicKey as Ord>::cmp".to_owned(),
+            "clean::<PanicOrd as Ord>::cmp".to_owned(),
+            "clean::DIRECT_PANIC_TL".to_owned(),
+            "clean::tl_helper_panic".to_owned(),
+        ])
+    );
+    assert!(
+        report(&found, "clean::<PanicOrd as Ord>::cmp")
+            .evidence
+            .iter()
+            .any(|e| e.contains("clean::bad_sort_calls_ord")),
+        "{:?}",
+        report(&found, "clean::<PanicOrd as Ord>::cmp").evidence
+    );
+    assert!(
+        report(&found, "clean::<PanicKey as Ord>::cmp")
+            .evidence
+            .iter()
+            .any(|e| e.contains("clean::bad_sort_unstable_by_key_calls_ord")),
+        "{:?}",
+        report(&found, "clean::<PanicKey as Ord>::cmp").evidence
+    );
+    assert!(
+        report(&found, "clean::DIRECT_PANIC_TL")
+            .evidence
+            .iter()
+            .any(|e| e.contains("clean::bad_use_direct_panic_tl")),
+        "{:?}",
+        report(&found, "clean::DIRECT_PANIC_TL").evidence
+    );
+    assert!(
+        report(&found, "clean::tl_helper_panic")
+            .evidence
+            .iter()
+            .any(|e| e.contains("clean::bad_use_helper_panic_tl")),
+        "{:?}",
+        report(&found, "clean::tl_helper_panic").evidence
+    );
+
+    // Ensure `thread_local!` does not introduce synthetic helper `unwired-code` FPs.
+    let unwired_keys: BTreeSet<String> = reports(root, "unwired-code")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert!(
+        !unwired_keys.iter().any(|k| {
+            k.contains("__rust_std_internal")
+                || k.contains("SAFE_TL")
+                || k.contains("SAFE_CONST_TL")
+        }),
+        "unexpected unwired-code findings from thread_local!: {unwired_keys:?}"
+    );
+}
