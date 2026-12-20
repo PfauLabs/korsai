@@ -220,10 +220,10 @@ pub struct CanonicalKey {
     pub name: String,
 }
 
+/// The workspace members that `korsai-driver` extracts. Each path is relative to the workspace
+/// root, so that the plan is the same in every checkout of the workspace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspacePlan {
-    pub workspace_root: String,
-    pub facts_dir: String,
     pub packages: Vec<PackageInfo>,
     pub targets: Vec<TargetInfo>,
 }

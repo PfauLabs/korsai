@@ -191,23 +191,12 @@ pub(super) fn load(
     let dependencies = collect_dependencies(&ws_members, &dev_only_packages);
 
     let target_dir = workspace_root.join(TARGET_DIR);
-    let config_hash = fingerprint(configuration);
-    let facts_dir = target_dir.join("facts").join(format!("{config_hash:016x}"));
-    fs::create_dir_all(&facts_dir).map_err(|e| {
-        Error::io(
-            format!("failed to create facts dir `{}`", facts_dir.display()),
-            e,
-        )
-    })?;
+    fs::create_dir_all(&target_dir)
+        .map_err(|e| Error::io(format!("failed to create `{}`", target_dir.display()), e))?;
     mark_cache_dir(&target_dir);
 
-    let plan = WorkspacePlan {
-        workspace_root: path_string(&workspace_root)?,
-        facts_dir: path_string(&facts_dir)?,
-        packages,
-        targets,
-    };
-    let plan_path = facts_dir.join("plan.json");
+    let plan = WorkspacePlan { packages, targets };
+    let plan_path = target_dir.join("plan.json");
     let plan_bytes = serde_json::to_vec(&plan)
         .map_err(|e| Error::json("failed to serialize workspace plan", e))?;
     fs::write(&plan_path, &plan_bytes)
@@ -250,14 +239,14 @@ pub(super) fn load(
         configuration,
     };
 
-    let mut found = check.facts(&plan, &members, &facts_dir)?;
+    let mut found = check.facts(&plan, &members)?;
     if !found.stale.is_empty() {
         // A fresh unit without valid facts (deleted facts dir, facts from another
         // wire version): drop its outputs so Cargo runs the driver on it again.
         for unit in &found.stale {
             unit.invalidate(&check.target_dir)?;
         }
-        found = check.facts(&plan, &members, &facts_dir)?;
+        found = check.facts(&plan, &members)?;
         if let Some(unit) = found.stale.first() {
             return Err(Error::cargo(format!(
                 "korsai-driver wrote no valid facts for `{}` ({}); please report this at {BUG_REPORT_URL}",
@@ -265,7 +254,6 @@ pub(super) fn load(
             )));
         }
     }
-    found.prune(&facts_dir);
     Ok(LoadedWorkspace {
         crates: found.crates,
         failure: found.failure,
@@ -490,7 +478,7 @@ fn collect_workspace_targets(
 
         packages.push(PackageInfo {
             package: package_name.clone(),
-            manifest_dir: path_string(&manifest_dir)?,
+            manifest_dir: plan_path(workspace_root, &manifest_dir)?,
             lib_crate,
             publishable_lib,
         });
@@ -498,7 +486,7 @@ fn collect_workspace_targets(
         for (kind, target) in own {
             let src_path = canonical(Path::new(&target.src_path))?;
             targets.push(TargetInfo {
-                src_path: path_string(&src_path)?,
+                src_path: plan_path(workspace_root, &src_path)?,
                 package: package_name.clone(),
                 crate_name: normalize_crate_name(&target.name),
                 role: target_role(&target.kind),
@@ -667,26 +655,15 @@ fn canonical(path: &Path) -> Result<PathBuf, Error> {
     crate::wire::canonicalize(path).map_err(|e| Error::io(format!("`{}`", path.display()), e))
 }
 
+/// `path` relative to the workspace root, or whole when it is outside it.
+fn plan_path(workspace_root: &Path, path: &Path) -> Result<String, Error> {
+    path_string(path.strip_prefix(workspace_root).unwrap_or(path))
+}
+
 fn path_string(path: &Path) -> Result<String, Error> {
     path.to_str()
         .map(str::to_owned)
         .ok_or_else(|| Error::cargo(format!("`{}` is not valid UTF-8", path.display())))
-}
-
-/// Names the facts directory of one build configuration, the same for every korsai build.
-fn fingerprint(configuration: &Configuration) -> u64 {
-    let mut hash = match &configuration.target {
-        Some(target) => StableHash::new().bytes(&[1]).field(target.as_bytes()),
-        None => StableHash::new().bytes(&[0]),
-    };
-    hash = hash.bytes(&[
-        u8::from(configuration.all_features),
-        u8::from(configuration.no_default_features),
-    ]);
-    for feature in &configuration.features {
-        hash = hash.field(feature.as_bytes());
-    }
-    hash.finish()
 }
 
 fn is_lib(kinds: &[String]) -> bool {

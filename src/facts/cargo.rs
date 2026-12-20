@@ -46,17 +46,17 @@ impl CargoCheck<'_> {
         &self,
         plan: &WorkspacePlan,
         members: &HashMap<String, String>,
-        facts_dir: &Path,
     ) -> Result<Facts, Error> {
         let build = self.run()?;
         let units = build.units(
             plan,
             members,
+            &self.workspace_root,
             &self.target_dir,
             self.configuration.target.as_deref(),
         )?;
         if build.success {
-            return Ok(read_facts(units, facts_dir, None));
+            return Ok(read_facts(units, None));
         }
         if units.is_empty() || build.errors.iter().any(|e| e.missing_std.is_some()) {
             return Err(Error::cargo(build.failure(members, self.configuration)));
@@ -65,7 +65,7 @@ impl CargoCheck<'_> {
             packages: build.failed_packages(),
             errors: build.errors(members),
         };
-        Ok(read_facts(units, facts_dir, Some(failure)))
+        Ok(read_facts(units, Some(failure)))
     }
 
     fn command(&self) -> Command {
@@ -118,8 +118,9 @@ impl CargoCheck<'_> {
             cmd.arg("--exclude").arg(package);
         }
 
+        // The caller's `RUSTC_WRAPPER` stays: a compile cache keys each unit on the
+        // `RUSTC` below, so it can serve the dependency units (docs/build-cache.md).
         cmd.env("RUSTC", &self.rustc_bin)
-            .env("RUSTC_WRAPPER", "")
             .env("RUSTC_WORKSPACE_WRAPPER", &self.driver_bin)
             .env("KORSAI_PLAN", &self.plan_path)
             .env("KORSAI_PLAN_HASH", &self.plan_hash)
@@ -430,14 +431,14 @@ impl Build {
         &self,
         plan: &WorkspacePlan,
         members: &HashMap<String, String>,
+        ws_root: &Path,
         target_dir: &Path,
         requested_target: Option<&str>,
     ) -> Result<Vec<Unit>, Error> {
-        let ws_root = Path::new(&plan.workspace_root);
-        let mut targets_by_src: HashMap<(&str, &Path), Vec<&TargetInfo>> = HashMap::new();
+        let mut targets_by_src: HashMap<(&str, PathBuf), Vec<&TargetInfo>> = HashMap::new();
         for target in &plan.targets {
             targets_by_src
-                .entry((target.package.as_str(), Path::new(&target.src_path)))
+                .entry((target.package.as_str(), ws_root.join(&target.src_path)))
                 .or_default()
                 .push(target);
         }
@@ -450,7 +451,7 @@ impl Build {
                 continue;
             };
             let crate_name = normalize_crate_name(&artifact.target.name);
-            let Some(candidates) = targets_by_src.get(&(package.as_str(), src.as_path())) else {
+            let Some(candidates) = targets_by_src.get(&(package.as_str(), src.clone())) else {
                 continue;
             };
             let Some(&target) = candidates
@@ -501,7 +502,7 @@ pub(super) struct Unit {
     pub(super) target_src: String,
     pub(super) crate_name: String,
     test: bool,
-    facts_file: String,
+    facts_file: PathBuf,
     filenames: Vec<PathBuf>,
     rank: UnitRank,
 }
@@ -563,7 +564,7 @@ fn unit_rank(artifact: &Artifact, target_dir: &Path, requested_target: Option<&s
 /// The facts file the driver wrote for the unit that produced `artifact`, see
 /// [`facts_file_name`]: `libapp-1a2b3c4d5e6f7a8b.rmeta` ends with its
 /// `-C extra-filename`, a build script (`build_script_build`) has none.
-fn facts_file(crate_name: &str, artifact: &Path) -> Option<String> {
+fn facts_file(crate_name: &str, artifact: &Path) -> Option<PathBuf> {
     let out_dir = artifact.parent()?;
     let stem = artifact.file_name()?.to_str()?.split('.').next()?;
     let plain = normalize_crate_name(stem) == crate_name
@@ -578,7 +579,7 @@ fn facts_file(crate_name: &str, artifact: &Path) -> Option<String> {
             .filter(|suffix| suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
             .unwrap_or("")
     };
-    Some(facts_file_name(crate_name, out_dir, extra))
+    Some(out_dir.join(facts_file_name(crate_name, extra)))
 }
 
 pub(super) struct Facts {
@@ -586,7 +587,6 @@ pub(super) struct Facts {
     pub(super) stale: Vec<Unit>,
     /// Set when `cargo check` failed for some units: the facts are of the others.
     pub(super) failure: Option<BuildFailure>,
-    files: HashSet<String>,
 }
 
 /// A `cargo check` that failed for some packages and compiled others.
@@ -598,32 +598,8 @@ pub struct BuildFailure {
     pub errors: String,
 }
 
-impl Facts {
-    /// Deletes facts files that belong to no unit of this run, such as those of
-    /// units whose features changed or of an older korsai.
-    pub(super) fn prune(&self, facts_dir: &Path) {
-        let Ok(entries) = fs::read_dir(facts_dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            let is_json = path.extension().is_some_and(|ext| ext == "json");
-            if !is_json || name == "plan.json" || self.files.contains(name) {
-                continue;
-            }
-            if let Err(error) = fs::remove_file(&path) {
-                eprintln!("korsai: failed to remove stale facts `{name}`: {error}");
-            }
-        }
-    }
-}
-
-fn read_facts(units: Vec<Unit>, facts_dir: &Path, failure: Option<BuildFailure>) -> Facts {
-    let files = units.iter().map(|unit| unit.facts_file.clone()).collect();
-    let loaded = crate::parallel_map(&units, |unit| read_unit_facts(unit, facts_dir));
+fn read_facts(units: Vec<Unit>, failure: Option<BuildFailure>) -> Facts {
+    let loaded = crate::parallel_map(&units, read_unit_facts);
     let mut crates = Vec::new();
     let mut stale = Vec::new();
     for (unit, maybe_facts) in units.into_iter().zip(loaded) {
@@ -636,15 +612,14 @@ fn read_facts(units: Vec<Unit>, facts_dir: &Path, failure: Option<BuildFailure>)
         crates,
         stale,
         failure,
-        files,
     }
 }
 
 /// Reads a unit's facts, or `None` when they are missing, unreadable, from
 /// another wire version or about another target: Cargo considered the unit
 /// fresh, but korsai has nothing it can trust for it.
-fn read_unit_facts(unit: &Unit, facts_dir: &Path) -> Option<CrateFacts> {
-    let bytes = fs::read(facts_dir.join(&unit.facts_file)).ok()?;
+fn read_unit_facts(unit: &Unit) -> Option<CrateFacts> {
+    let bytes = fs::read(&unit.facts_file).ok()?;
     let facts: CrateFacts = serde_json::from_slice(&bytes).ok()?;
     (facts.wire_version == WIRE_VERSION
         && facts.package == unit.package
@@ -809,10 +784,14 @@ pub(super) fn toml_string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::path::Path;
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
 
-    use super::{Build, CompileError, RustcDiagnostic, cargo_errors, facts_file, missing_std};
+    use super::{
+        Build, CargoCheck, CompileError, RustcDiagnostic, cargo_errors, facts_file, missing_std,
+    };
     use crate::BUG_REPORT_URL;
+    use crate::config::Configuration;
     use crate::wire::facts_file_name;
 
     fn can_not_find_std(note: &str) -> RustcDiagnostic {
@@ -855,25 +834,25 @@ mod tests {
         let dir = Path::new("/tmp/target/korsai/debug");
         assert_eq!(
             facts_file("tool_dead", &dir.join("tool-dead")),
-            Some(facts_file_name("tool_dead", dir, ""))
+            Some(dir.join(facts_file_name("tool_dead", "")))
         );
         assert_eq!(
             facts_file("app_01", &dir.join("app-01.exe")),
-            Some(facts_file_name("app_01", dir, ""))
+            Some(dir.join(facts_file_name("app_01", "")))
         );
         assert_eq!(
             facts_file("build_script_build", &dir.join("build_script_build")),
-            Some(facts_file_name("build_script_build", dir, ""))
+            Some(dir.join(facts_file_name("build_script_build", "")))
         );
 
         let deps = dir.join("deps");
         assert_eq!(
             facts_file("tool_dead", &deps.join("tool_dead-1a2b3c4d5e6f7a8b")),
-            Some(facts_file_name("tool_dead", &deps, "1a2b3c4d5e6f7a8b"))
+            Some(deps.join(facts_file_name("tool_dead", "1a2b3c4d5e6f7a8b")))
         );
         assert_eq!(
             facts_file("app_01", &deps.join("libapp_01-1a2b3c4d5e6f7a8b.rmeta")),
-            Some(facts_file_name("app_01", &deps, "1a2b3c4d5e6f7a8b"))
+            Some(deps.join(facts_file_name("app_01", "1a2b3c4d5e6f7a8b")))
         );
     }
 
@@ -968,6 +947,33 @@ mod tests {
         assert_eq!(
             member_json_crash.crashed_crate(&members),
             Some("ws_crate".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_check_keeps_the_wrapper_of_the_caller() {
+        let configuration = Configuration::default();
+        let check = CargoCheck {
+            sysroot: PathBuf::from("/sysroot"),
+            cargo_bin: PathBuf::from("/sysroot/bin/cargo"),
+            rustc_bin: PathBuf::from("/sysroot/bin/rustc"),
+            driver_bin: PathBuf::from("/sysroot/bin/korsai-driver"),
+            workspace_root: PathBuf::from("/ws"),
+            target_dir: PathBuf::from("/ws/target/korsai"),
+            plan_path: PathBuf::from("/ws/target/korsai/plan.json"),
+            plan_hash: String::new(),
+            models_path: PathBuf::from("/ws/target/korsai/models.json"),
+            models_hash: String::new(),
+            driver_stamp: String::new(),
+            lockfile: PathBuf::from("/ws/Cargo.lock"),
+            configuration: &configuration,
+        };
+        let command = check.command();
+        let set: Vec<&OsStr> = command.get_envs().map(|(name, _)| name).collect();
+        assert!(!set.contains(&OsStr::new("RUSTC_WRAPPER")), "{set:?}");
+        assert!(
+            set.contains(&OsStr::new("RUSTC_WORKSPACE_WRAPPER")),
+            "{set:?}"
         );
     }
 }

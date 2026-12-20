@@ -29,20 +29,18 @@ fn without_verbatim_prefix(path: &str) -> Option<String> {
     drive.then(|| rest.to_owned())
 }
 
-/// The facts file of one Cargo unit. The driver reads `out_dir` and
-/// `extra_filename` (without its leading `-`, empty when absent) from rustc's
-/// `--out-dir` and `-C extra-filename`; `korsai` reads them back from the
-/// unit's artifact path, `<out_dir>/<name>[-<extra_filename>].<ext>`. Together
-/// they are unique per unit, also for one target compiled for the host and for
-/// `--target`, or with other features as a build-dependency.
+/// The facts file of one Cargo unit, which sits next to the unit's metadata in its output
+/// directory: `libapp-1a2b3c4d5e6f7a8b.rmeta` gets `libapp-1a2b3c4d5e6f7a8b.korsai.json`. The
+/// driver reads `extra_filename` (without its leading `-`, empty when absent) from rustc's
+/// `-C extra-filename`; `korsai` reads it back from the unit's artifact path. The name holds
+/// no part of the workspace path, so a unit has the same facts in every checkout.
 #[must_use]
-pub fn facts_file_name(crate_name: &str, out_dir: &Path, extra_filename: &str) -> String {
-    let mut hash = StableHash::new();
-    for component in out_dir.components() {
-        hash = hash.field(component.as_os_str().as_encoded_bytes());
+pub fn facts_file_name(crate_name: &str, extra_filename: &str) -> String {
+    if extra_filename.is_empty() {
+        format!("lib{crate_name}.korsai.json")
+    } else {
+        format!("lib{crate_name}-{extra_filename}.korsai.json")
     }
-    let hash = hash.field(extra_filename.as_bytes());
-    format!("{crate_name}-{:016x}.json", hash.finish())
 }
 
 /// 64-bit FNV-1a. Unlike `DefaultHasher`, whose algorithm may change between Rust releases, it

@@ -62,11 +62,12 @@ struct DefaultCallbacks;
 impl Callbacks for DefaultCallbacks {}
 
 struct ExtractCallbacks {
+    root: PathBuf,
     plan: WorkspacePlan,
     models: ActiveModels,
     target: TargetInfo,
     is_test_harness: bool,
-    facts_file: String,
+    facts_file: PathBuf,
 }
 
 impl Callbacks for ExtractCallbacks {
@@ -77,13 +78,14 @@ impl Callbacks for ExtractCallbacks {
     fn after_analysis(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
         let mut facts = extract::extract(
             tcx,
+            &self.root,
             &self.plan,
             &self.models,
             &self.target,
             self.is_test_harness,
         );
         facts.wire_version = WIRE_VERSION;
-        if let Err(error) = write_facts(&self.plan.facts_dir, &self.facts_file, &facts) {
+        if let Err(error) = write_facts(&self.facts_file, &facts) {
             // Failing the unit keeps Cargo from recording it as fresh, so the
             // next run extracts it again instead of trusting a missing file.
             tcx.dcx().fatal(format!("korsai-driver: {error}"));
@@ -189,27 +191,34 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
     let Some(source_path) = find_source_arg(args) else {
         return Ok(None);
     };
-    let Some(canonical_src) = korsai::wire::canonicalize(Path::new(&source_path))
+    // Cargo runs rustc for a workspace member in the workspace root, and the plan names each
+    // target relative to it, so that the plan is the same in every checkout of the workspace.
+    let Some(root) = std::env::current_dir()
         .ok()
-        .and_then(|p| p.to_str().map(str::to_owned))
+        .and_then(|dir| korsai::wire::canonicalize(&dir).ok())
     else {
         return Ok(None);
     };
+    let Some(canonical_src) = korsai::wire::canonicalize(&root.join(&source_path)).ok() else {
+        return Ok(None);
+    };
+    let is_source = |t: &&TargetInfo| root.join(&t.src_path) == canonical_src;
 
     let target = plan
         .targets
         .iter()
+        .filter(is_source)
         .find(|t| {
-            t.src_path == canonical_src
-                && crate_name
-                    .as_deref()
-                    .is_none_or(|name| name == t.crate_name)
+            crate_name
+                .as_deref()
+                .is_none_or(|name| name == t.crate_name)
         })
-        .or_else(|| plan.targets.iter().find(|t| t.src_path == canonical_src))
+        .or_else(|| plan.targets.iter().find(is_source))
         .cloned();
 
     Ok(target.map(|target| ExtractCallbacks {
-        facts_file: facts_file_name(args, &target),
+        facts_file: facts_file_path(args, &target),
+        root,
         plan,
         models,
         target,
@@ -272,14 +281,13 @@ fn find_source_arg(args: &[String]) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn facts_file_name(args: &[String], target: &TargetInfo) -> String {
+fn facts_file_path(args: &[String], target: &TargetInfo) -> PathBuf {
     let out_dir = flag_value(args, "--out-dir").unwrap_or_default();
     let extra = codegen_option(args, "extra-filename").unwrap_or_default();
-    korsai::wire::facts_file_name(
+    Path::new(&out_dir).join(korsai::wire::facts_file_name(
         &target.crate_name,
-        Path::new(&out_dir),
         extra.trim_start_matches('-'),
-    )
+    ))
 }
 
 fn codegen_option(args: &[String], key: &str) -> Option<String> {
@@ -300,13 +308,10 @@ fn codegen_option(args: &[String], key: &str) -> Option<String> {
     None
 }
 
-fn write_facts(
-    facts_dir: &str,
-    facts_file: &str,
-    facts: &korsai::wire::CrateFacts,
-) -> Result<(), String> {
-    let path = Path::new(facts_dir).join(facts_file);
-    let tmp = Path::new(facts_dir).join(format!(".{facts_file}-{}.tmp", std::process::id()));
+fn write_facts(path: &Path, facts: &korsai::wire::CrateFacts) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
     let write_result = (|| -> Result<(), String> {
         let file = fs::File::create(&tmp)
             .map_err(|e| format!("failed to create `{}`: {e}", tmp.display()))?;
@@ -317,7 +322,7 @@ fn write_facts(
             .flush()
             .map_err(|e| format!("failed to write `{}`: {e}", tmp.display()))?;
         drop(writer);
-        fs::rename(&tmp, &path).map_err(|e| {
+        fs::rename(&tmp, path).map_err(|e| {
             format!(
                 "failed to rename `{}` to `{}`: {e}",
                 tmp.display(),
