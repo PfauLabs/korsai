@@ -489,6 +489,7 @@ impl Merger {
                     unused: raw.unused.clone(),
                     marker: raw.marker.clone(),
                     trait_impl: raw.trait_impl,
+                    from_string: raw.from_string,
                 });
             }
         }

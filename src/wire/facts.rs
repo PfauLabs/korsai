@@ -584,6 +584,7 @@ pub struct RawTraitInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct RawTraitImpl {
     pub impl_key: CanonicalKey,
     pub trait_key: CanonicalKey,
@@ -593,6 +594,9 @@ pub struct RawTraitImpl {
     /// The self type, references peeled, when it is a workspace struct, enum or union.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_key: Option<CanonicalKey>,
+    /// Whether this `impl` or an enclosing module carries a target/feature `#[cfg(...)]` gate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cfg_gated: bool,
 }
 
 /// A `pub` name in one package for a definition of another workspace package.
@@ -726,6 +730,9 @@ pub struct RawStubFn {
     pub marker: String,
     /// Implements a trait method.
     pub trait_impl: bool,
+    /// Whether `marker` came from a placeholder string in the return value rather than a comment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_string: bool,
 }
 
 /// A named field of a struct or enum variant that a derived `serde::Deserialize` or clap

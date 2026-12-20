@@ -134,6 +134,8 @@ define_flags! {
         const JUSTIFIED = 1 << 2;
         /// The owner is reachable from the crate's public API.
         const EXPORTED = 1 << 3;
+        /// Initialized with a non-default value in a production struct literal.
+        const INITIALIZED = 1 << 4;
     }
 }
 

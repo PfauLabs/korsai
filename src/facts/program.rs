@@ -306,6 +306,7 @@ pub struct TraitInfo {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct TraitImpl {
     pub trait_item: ItemId,
     /// The `impl` item itself, when its block was recorded.
@@ -315,6 +316,7 @@ pub struct TraitImpl {
     pub self_key: Option<ItemId>,
     pub is_blanket: bool,
     pub test: bool,
+    pub cfg_gated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -452,6 +454,7 @@ pub struct StubFn {
     pub unused: Vec<String>,
     pub marker: String,
     pub trait_impl: bool,
+    pub from_string: bool,
 }
 
 #[derive(Debug)]

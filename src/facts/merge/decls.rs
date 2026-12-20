@@ -76,6 +76,7 @@ impl Merger {
                     self_key: raw.self_key.as_ref().and_then(|key| self.item_id(key)),
                     is_blanket: raw.is_blanket,
                     test,
+                    cfg_gated: raw.cfg_gated,
                 });
             }
         }
@@ -128,6 +129,11 @@ impl Merger {
             for raw in &krate.config_fields {
                 fields
                     .entry(raw.field.clone())
+                    .and_modify(|existing| {
+                        existing.raw.flags |= raw.flags;
+                        existing.public_api |= raw.flags.contains(ConfigFieldFlags::EXPORTED)
+                            && registry.contains(&raw.owner.package);
+                    })
                     .or_insert_with(|| ConfigField {
                         public_api: raw.flags.contains(ConfigFieldFlags::EXPORTED)
                             && registry.contains(&raw.owner.package),

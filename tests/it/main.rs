@@ -7120,7 +7120,6 @@ mod tests {
     );
 }
 
-<<<<<<< HEAD
 // === Audit Batch 1 ===
 
 #[test]
@@ -7233,7 +7232,83 @@ fn audit_batch_2_error_source_erasure_precision() {
             "audit2_source_erasure::pos_io_new_other_bare str::parse",
             "audit2_source_erasure::pos_io_other_bare str::parse",
             "audit2_source_erasure::pos_io_other_bare_format str::parse",
-=======
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_silent_error_fp_and_fn_fixes() {
+    let found = reports(workspace("audit2_silent_error", None), "silent-error");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "app::pos_err_arm_returns_ok_not_propagating",
+            "app::pos_group_broken_by_blank_line",
+            "app::pos_let_ok_else_bare_return",
+            "app::pos_let_ok_else_continue",
+            "app::pos_let_ok_else_return_empty",
+            "app::pos_let_ok_else_return_ok",
+            "app::pos_match_bare_return",
+            "app::pos_match_expr_default",
+            "app::pos_match_expr_vec_new",
+            "app::pos_non_unit_recv_discarded",
+            "app::pos_returns_err_after_intervening_ok",
+            "app::pos_trailing_catchall_after_fallback_err",
+            "app::pos_unwrap_or_else_return_value",
+            "app::pos_write_file_ok",
+            "app::pos_writeln_file_discarded",
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_stringly_matched_error_params_and_helpers() {
+    let found = reports(
+        workspace("audit2_stringly_matched", None),
+        "stringly-matched-error",
+    );
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "audit2_stringly_matched::AppError",
+            "audit2_stringly_matched::BoxedErr",
+            "audit2_stringly_matched::SharedErr",
+            "audit2_stringly_matched::fetch",
+            "audit2_stringly_matched::fetch_two",
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_stringly_error_from_str_and_try_from() {
+    let found = reports(workspace("audit2_stringly_error", None), "stringly-error");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "audit2_stringly_error::<PublicCode as TryFrom<u32>>::try_from",
+            "audit2_stringly_error::<PublicCow as FromStr>::from_str",
+            "audit2_stringly_error::<PublicId as FromStr>::from_str",
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_log_and_swallow_benign_output_main_effect() {
+    let found = reports(workspace("audit2_log_swallow", None), "log-and-swallow");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "audit2_log_swallow::pos_followed_by_fmt_write std::fs::read_to_string",
+            "audit2_log_swallow::pos_followed_by_stderr_write_all std::fs::remove_file",
+            "audit2_log_swallow::pos_followed_by_stdout_writeln std::fs::write",
+        ])
+    );
+}
+
 // === Audit Batch 3 ===
 
 fn scratch_workspace(tag: &str) -> PathBuf {
@@ -7918,83 +7993,11 @@ fn detached_fallible_task_gpui_detach_and_normal_err_guardrail() {
             "app::bad_detach_mixed_normal_and_io".to_owned(),
             "app::bad_detach_scheduler_task".to_owned(),
             "app::bad_detach_spawn_in_fallible".to_owned(),
->>>>>>> 1212b13 (fix: async blocking precision, std I/O handles, and gpui/tokio task models (audit batch 3))
         ])
     );
 }
 
 #[test]
-<<<<<<< HEAD
-fn audit_batch_2_silent_error_fp_and_fn_fixes() {
-    let found = reports(workspace("audit2_silent_error", None), "silent-error");
-    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
-    assert_eq!(
-        keys,
-        BTreeSet::from([
-            "app::pos_err_arm_returns_ok_not_propagating",
-            "app::pos_group_broken_by_blank_line",
-            "app::pos_let_ok_else_bare_return",
-            "app::pos_let_ok_else_continue",
-            "app::pos_let_ok_else_return_empty",
-            "app::pos_let_ok_else_return_ok",
-            "app::pos_match_bare_return",
-            "app::pos_match_expr_default",
-            "app::pos_match_expr_vec_new",
-            "app::pos_non_unit_recv_discarded",
-            "app::pos_returns_err_after_intervening_ok",
-            "app::pos_trailing_catchall_after_fallback_err",
-            "app::pos_unwrap_or_else_return_value",
-            "app::pos_write_file_ok",
-            "app::pos_writeln_file_discarded",
-        ])
-    );
-}
-
-#[test]
-fn audit_batch_2_stringly_matched_error_params_and_helpers() {
-    let found = reports(
-        workspace("audit2_stringly_matched", None),
-        "stringly-matched-error",
-    );
-    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
-    assert_eq!(
-        keys,
-        BTreeSet::from([
-            "audit2_stringly_matched::AppError",
-            "audit2_stringly_matched::BoxedErr",
-            "audit2_stringly_matched::SharedErr",
-            "audit2_stringly_matched::fetch",
-            "audit2_stringly_matched::fetch_two",
-        ])
-    );
-}
-
-#[test]
-fn audit_batch_2_stringly_error_from_str_and_try_from() {
-    let found = reports(workspace("audit2_stringly_error", None), "stringly-error");
-    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
-    assert_eq!(
-        keys,
-        BTreeSet::from([
-            "audit2_stringly_error::<PublicCode as TryFrom<u32>>::try_from",
-            "audit2_stringly_error::<PublicCow as FromStr>::from_str",
-            "audit2_stringly_error::<PublicId as FromStr>::from_str",
-        ])
-    );
-}
-
-#[test]
-fn audit_batch_2_log_and_swallow_benign_output_main_effect() {
-    let found = reports(workspace("audit2_log_swallow", None), "log-and-swallow");
-    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
-    assert_eq!(
-        keys,
-        BTreeSet::from([
-            "audit2_log_swallow::pos_followed_by_fmt_write std::fs::read_to_string",
-            "audit2_log_swallow::pos_followed_by_stderr_write_all std::fs::remove_file",
-            "audit2_log_swallow::pos_followed_by_stdout_writeln std::fs::write",
-        ])
-=======
 fn held_across_await_catches_tokio_watch_ref() {
     let root = scratch_workspace("tokio-watch-ref");
     write_ws_file(
@@ -8066,6 +8069,98 @@ pub async fn ok_watch_ref_dropped(rx: &Receiver<u32>) -> u32 {
     assert_eq!(
         found,
         BTreeSet::from(["app::bad_watch_ref_held:tokio::sync::watch::Ref".to_owned()])
->>>>>>> 1212b13 (fix: async blocking precision, std I/O handles, and gpui/tokio task models (audit batch 3))
     );
 }
+
+// === Audit Batch 4 ===
+
+#[test]
+fn audit_b4_fp5_clap_parse_flags_and_initialized_serialize_outputs() {
+    let found = only(
+        "audit_b4_config_fields",
+        None,
+        korsai::Lint::InertConfigField,
+    );
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "inert-config-field b4_config::Cli::truly_inert_flag".to_owned(),
+            "inert-config-field b4_config::DeserOnlyConfig::deser_only_unused".to_owned(),
+            "inert-config-field b4_config::LockConfig::unused_default".to_owned(),
+            "inert-config-field b4_config::LockConfig::unused_opt".to_owned(),
+            "inert-config-field b4_config::RoundTripConfig::dead_roundtrip".to_owned(),
+            "inert-config-field b4_config::VcsEntry::unused_vcs_field".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_b4_fp7_dyn_unit_structs_and_cfg_gated_single_impls() {
+    let found = only("audit_b4_traits", None, korsai::Lint::SingleImplTrait);
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "single-impl-trait b4_traits::BadSingleDyn".to_owned(),
+            "single-impl-trait b4_traits::PlainSingle".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_b4_fp15b_and_fn10a_generics_parens_and_own_trait_impls() {
+    let found = only_found(
+        "audit_b4_generics",
+        None,
+        korsai::Lint::SingleInstantiationGeneric,
+    );
+    assert_eq!(
+        keyed(&found),
+        BTreeSet::from([
+            "single-instantiation-generic b4_generics::LayeredMap<K>".to_owned(),
+            "single-instantiation-generic b4_generics::LayeredMap<V>".to_owned(),
+            "single-instantiation-generic b4_generics::MultiMap<V>".to_owned(),
+            "single-instantiation-generic b4_generics::take_stream<R>".to_owned(),
+        ])
+    );
+    let stream_diag = found
+        .iter()
+        .find(|d| d.key == "b4_generics::take_stream<R>")
+        .expect("expected single-instantiation-generic finding for take_stream<R>");
+    assert!(
+        stream_diag.message.contains("&mut (dyn ") && stream_diag.message.contains(" + "),
+        "expected parenthesized multi-bound dyn ref in message, got: {}",
+        stream_diag.message
+    );
+    assert!(
+        stream_diag.fix.contains("&mut (dyn "),
+        "expected parenthesized multi-bound dyn ref in fix, got: {}",
+        stream_diag.fix
+    );
+}
+
+#[test]
+fn audit_b4_fn8_constant_struct_and_json_stubs() {
+    let found = only_found("audit_b4_stubs", None, korsai::Lint::FakeImplementation);
+    assert_eq!(
+        keyed(&found),
+        BTreeSet::from([
+            "fake-implementation b4_stubs::Client::build_receipt".to_owned(),
+            "fake-implementation b4_stubs::Client::fetch_profile".to_owned(),
+            "fake-implementation b4_stubs::Client::query_metrics".to_owned(),
+            "fake-implementation b4_stubs::Client::sync_remote".to_owned(),
+        ])
+    );
+    let from_string = found
+        .iter()
+        .find(|d| d.key == "b4_stubs::Client::sync_remote")
+        .expect("expected finding for sync_remote");
+    assert!(
+        from_string
+            .evidence
+            .iter()
+            .any(|e| e.contains("return value calls it a placeholder")),
+        "expected return-value marker evidence, got: {:?}",
+        from_string.evidence
+    );
+}
+

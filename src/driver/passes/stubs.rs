@@ -5,11 +5,12 @@
 use rustc_ast::LitKind;
 use rustc_ast::attr::data_structures::CfgEntry;
 use rustc_attr_ir::{Attribute, AttributeKind, LangItem};
-use rustc_hir::def::{CtorOf, DefKind, Res};
+use rustc_hir::def::{CtorKind, CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
+use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
     self as hir, ClosureKind, CoroutineDesugaring, CoroutineKind, CoroutineSource, Expr, ExprKind,
-    LocalSource, PatKind, QPath, StmtKind,
+    LocalSource, PatKind, QPath, StmtKind, StructTailExpr, UnOp,
 };
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{Span, sym};
@@ -42,6 +43,15 @@ const MARKERS: [&[&str]; 19] = [
     &["dummy"],
     &["fake"],
     &["faked"],
+];
+
+/// Unambiguous placeholder phrases inside returned constant strings (whole words,
+/// case-insensitive). Intentionally narrow — excludes loose phrases like `"for now"`.
+const STRING_MARKERS: [&[&str]; 4] = [
+    &["not", "implemented"],
+    &["not", "yet", "implemented"],
+    &["not", "wired"],
+    &["unimplemented"],
 ];
 
 /// "In production" marks a placeholder only next to one of these ("in production this
@@ -120,15 +130,20 @@ fn stub(
         return None;
     };
 
-    // Only a placeholder comment tells an unfinished body from a constant that is the right
-    // answer (vtable slots, protocol methods, platform fallbacks): without one, no finding.
+    // Only a placeholder comment (or an unambiguous placeholder string inside a constant return)
+    // tells an unfinished body from a constant that is the right answer (vtable slots, protocol
+    // methods, platform fallbacks): without one, no finding.
     let hir_id = tcx.local_def_id_to_hir_id(owner);
-    let marker = comments_around(tcx, tcx.hir_span_with_body(hir_id))
-        .into_iter()
-        .find(|line| is_placeholder_comment(line))?
-        .chars()
-        .take(100)
-        .collect();
+    let (marker, from_string) = if let Some(comment) =
+        comments_around(tcx, tcx.hir_span_with_body(hir_id))
+            .into_iter()
+            .find(|line| is_placeholder_comment(line))
+    {
+        (comment.chars().take(100).collect(), false)
+    } else {
+        let text = placeholder_string_in_expr(value)?;
+        (text.chars().take(100).collect(), true)
+    };
     let source_map = tcx.sess.source_map();
     let returns = source_map
         .span_to_snippet(value.span.source_callsite())
@@ -153,6 +168,7 @@ fn stub(
         unused,
         marker,
         trait_impl,
+        from_string,
     })
 }
 
@@ -260,17 +276,18 @@ fn is_local_path(expr: &Expr<'_>) -> bool {
     }
 }
 
-/// Where a constant stands: on its own, or inside `Ok(..)`.
+/// Where a constant stands: on its own, inside `Ok(..)`, or inside a struct field / JSON value.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Within {
     Bare,
     Ok,
+    Field,
 }
 
 /// `Ok(())`, `Ok(x)` and bare `x` for `x` one of `Default::default()` (or `T::default()`),
 /// `Vec::new()`, `vec![]`, `String::new()`, an empty `HashMap`, `BTreeMap`, `HashSet` or
-/// `BTreeSet`, `Some(T::default())`, `None`, `true`, `false`, `0`, `0.0`, `json!({})` or
-/// `serde_json::Value::Null`; and bare `""`.
+/// `BTreeSet`, `Some(T::default())`, `None`, `true`, `false`, `0`, `0.0`, `json!({...})`,
+/// `json!([...])`, `serde_json::Value::Null`, or a pure constant struct literal; and bare `""`.
 fn is_constant<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
@@ -278,54 +295,391 @@ fn is_constant<'tcx>(
     within: Within,
 ) -> bool {
     let in_ok = within == Within::Ok;
+    let in_field = within == Within::Field;
     match expr.kind {
         ExprKind::Lit(lit) => match lit.node {
             LitKind::Bool(_) => true,
-            LitKind::Int(value, _) => value.get() == 0,
-            LitKind::Float(value, _) => value.as_str().replace('_', "").parse::<f64>() == Ok(0.0),
-            LitKind::Str(text, _) => !in_ok && text.is_empty(),
+            LitKind::Int(value, _) => in_field || value.get() == 0,
+            LitKind::Float(value, _) => {
+                in_field || value.as_str().replace('_', "").parse::<f64>() == Ok(0.0)
+            }
+            LitKind::Str(text, _) => in_field || (!in_ok && text.is_empty()),
+            LitKind::Char(_) | LitKind::Byte(_) | LitKind::ByteStr(..) => in_field,
             _ => false,
         },
-        ExprKind::Tup([]) => in_ok,
-        ExprKind::Path(ref qpath) => ctor_of(typeck, qpath, expr.hir_id).is_some_and(|ctor| {
-            tcx.is_lang_item(tcx.parent(ctor), LangItem::OptionNone)
-                || is_json_value(tcx, ctor, "Null")
-        }),
-        ExprKind::Call(callee, args) => {
-            let ExprKind::Path(ref qpath) = callee.kind else {
-                return false;
-            };
-            match args {
-                [] => typeck
-                    .qpath_res(qpath, callee.hir_id)
-                    .opt_def_id()
-                    .is_some_and(|did| is_empty_constructor(tcx, did)),
-                [inner] => {
-                    let Some(ctor) = ctor_of(typeck, qpath, callee.hir_id) else {
-                        return false;
-                    };
-                    let variant = tcx.parent(ctor);
-                    if tcx.is_lang_item(variant, LangItem::ResultOk) {
-                        !in_ok && is_constant(tcx, typeck, inner, Within::Ok)
-                    } else if tcx.is_lang_item(variant, LangItem::OptionSome)
-                        || is_json_value(tcx, ctor, "Object")
-                    {
-                        // `Some(T::default())`, `json!({})`: an empty value, never a literal.
-                        matches!(inner.kind, ExprKind::Call(_, []))
-                            && is_constant(tcx, typeck, inner, within)
-                    } else {
-                        false
-                    }
-                }
-                _ => false,
-            }
+        ExprKind::Unary(UnOp::Neg, inner) if in_field => {
+            matches!(
+                inner.kind,
+                ExprKind::Lit(lit) if matches!(lit.node, LitKind::Int(..) | LitKind::Float(..))
+            )
         }
+        ExprKind::AddrOf(_, _, inner) if in_field => is_constant(tcx, typeck, inner, Within::Field),
+        ExprKind::Tup([]) => in_ok || in_field,
+        ExprKind::Tup(parts) | ExprKind::Array(parts) if in_field => parts
+            .iter()
+            .all(|part| is_constant(tcx, typeck, part, Within::Field)),
+        ExprKind::Repeat(elem, _) if in_field => is_constant(tcx, typeck, elem, Within::Field),
+        ExprKind::Path(ref qpath) => match typeck.qpath_res(qpath, expr.hir_id) {
+            Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) => {
+                tcx.is_lang_item(tcx.parent(ctor), LangItem::OptionNone)
+                    || is_json_value(tcx, ctor, "Null")
+                    || in_field
+            }
+            Res::Def(DefKind::Ctor(CtorOf::Struct, CtorKind::Const), _) => in_field,
+            _ => false,
+        },
+        ExprKind::Struct(_, fields, tail) => {
+            let tail_ok = match tail {
+                StructTailExpr::None | StructTailExpr::DefaultFields(_) => true,
+                StructTailExpr::Base(base) => is_constant(tcx, typeck, base, Within::Field),
+                StructTailExpr::NoneWithError(_) => false,
+            };
+            tail_ok
+                && fields
+                    .iter()
+                    .all(|field| is_constant(tcx, typeck, field.expr, Within::Field))
+        }
+        ExprKind::MethodCall(seg, recv, [], _)
+            if in_field && matches!(seg.ident.as_str(), "into" | "to_string" | "to_owned") =>
+        {
+            is_constant(tcx, typeck, recv, Within::Field)
+        }
+        ExprKind::Call(callee, args) => is_constant_call(tcx, typeck, expr, callee, args, within),
         ExprKind::Block(block, None) if block.stmts.is_empty() => block
             .expr
             .is_some_and(|inner| is_constant(tcx, typeck, inner, within)),
         ExprKind::DropTemps(inner) => is_constant(tcx, typeck, inner, within),
         _ => false,
     }
+}
+
+fn is_constant_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    callee: &'tcx Expr<'tcx>,
+    args: &'tcx [Expr<'tcx>],
+    within: Within,
+) -> bool {
+    let in_ok = within == Within::Ok;
+    let in_field = within == Within::Field;
+    let ExprKind::Path(ref qpath) = callee.kind else {
+        return false;
+    };
+    if in_field && let Some(elems) = unwrap_vec_elements(tcx, typeck, expr) {
+        return elems
+            .iter()
+            .all(|elem| is_constant(tcx, typeck, elem, Within::Field));
+    }
+    match args {
+        [] => typeck
+            .qpath_res(qpath, callee.hir_id)
+            .opt_def_id()
+            .is_some_and(|did| is_empty_constructor(tcx, did)),
+        [inner] => {
+            if let Some(ctor) = ctor_of(typeck, qpath, callee.hir_id) {
+                let variant = tcx.parent(ctor);
+                if tcx.is_lang_item(variant, LangItem::ResultOk) {
+                    !in_ok && is_constant(tcx, typeck, inner, Within::Ok)
+                } else if tcx.is_lang_item(variant, LangItem::OptionSome) {
+                    if in_field {
+                        is_constant(tcx, typeck, inner, Within::Field)
+                    } else {
+                        // `Some(T::default())` or `Some(Struct { .. })` / `Some(json!({..}))`
+                        (matches!(inner.kind, ExprKind::Call(_, []) | ExprKind::Struct(..))
+                            || is_json_value_call(tcx, typeck, inner))
+                            && is_constant(tcx, typeck, inner, within)
+                    }
+                } else if is_json_value(tcx, ctor, "Object") {
+                    is_constant_json_object(tcx, typeck, inner)
+                } else if is_json_value(tcx, ctor, "Array") {
+                    is_constant_json_array(tcx, typeck, inner)
+                } else {
+                    in_field
+                        && is_json_value(tcx, ctor, "Bool")
+                        && matches!(inner.kind, ExprKind::Lit(lit) if matches!(lit.node, LitKind::Bool(_)))
+                }
+            } else if in_field {
+                let res = typeck.qpath_res(qpath, callee.hir_id);
+                let is_struct_ctor = matches!(res, Res::Def(DefKind::Ctor(CtorOf::Struct, _), _));
+                let is_from = res
+                    .opt_def_id()
+                    .is_some_and(|did| is_from_constructor(tcx, did));
+                (is_struct_ctor || is_from) && is_constant(tcx, typeck, inner, Within::Field)
+            } else {
+                false
+            }
+        }
+        [elem, count] if in_field => {
+            typeck
+                .qpath_res(qpath, callee.hir_id)
+                .opt_def_id()
+                .is_some_and(|did| {
+                    tcx.item_name(did).as_str() == "from_elem"
+                        && crate::paths::is_std_crate(tcx, did.krate)
+                })
+                && is_constant(tcx, typeck, elem, Within::Field)
+                && is_constant(tcx, typeck, count, Within::Field)
+        }
+        _ if in_field => {
+            matches!(
+                typeck.qpath_res(qpath, callee.hir_id),
+                Res::Def(DefKind::Ctor(CtorOf::Struct, _), _)
+            ) && args
+                .iter()
+                .all(|arg| is_constant(tcx, typeck, arg, Within::Field))
+        }
+        _ => false,
+    }
+}
+
+fn peel_block<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
+    loop {
+        match expr.kind {
+            ExprKind::DropTemps(inner) => expr = inner,
+            ExprKind::Block(block, None) if block.stmts.is_empty() => {
+                let Some(tail) = block.expr else {
+                    return expr;
+                };
+                expr = tail;
+            }
+            _ => return expr,
+        }
+    }
+}
+
+fn is_json_value_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> bool {
+    let expr = peel_block(expr);
+    let ExprKind::Call(callee, [_]) = expr.kind else {
+        return false;
+    };
+    let ExprKind::Path(ref qpath) = callee.kind else {
+        return false;
+    };
+    ctor_of(typeck, qpath, callee.hir_id)
+        .is_some_and(|ctor| is_json_value(tcx, ctor, "Object") || is_json_value(tcx, ctor, "Array"))
+}
+
+fn is_map_new<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> bool {
+    let expr = peel_block(expr);
+    let ExprKind::Call(callee, []) = expr.kind else {
+        return false;
+    };
+    let ExprKind::Path(ref qpath) = callee.kind else {
+        return false;
+    };
+    typeck
+        .qpath_res(qpath, callee.hir_id)
+        .opt_def_id()
+        .is_some_and(|did| is_empty_constructor(tcx, did))
+}
+
+/// Recognizes both `serde_json::Map::new()` (`json!({})`) and the block expansion of
+/// `serde_json::json!({ "k": v, ... })` when every key and value is constant.
+fn is_constant_json_object<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> bool {
+    if is_map_new(tcx, typeck, expr) {
+        return true;
+    }
+    let ExprKind::Block(block, None) = expr.kind else {
+        return false;
+    };
+    let Some((first, rest)) = block.stmts.split_first() else {
+        return false;
+    };
+    let StmtKind::Let(init_local) = first.kind else {
+        return false;
+    };
+    let PatKind::Binding(_, object_id, _, None) = init_local.pat.kind else {
+        return false;
+    };
+    if !init_local
+        .init
+        .is_some_and(|init| is_map_new(tcx, typeck, init))
+    {
+        return false;
+    }
+    let Some(tail) = block.expr else {
+        return false;
+    };
+    if !matches!(
+        tail.kind,
+        ExprKind::Path(QPath::Resolved(None, path)) if path.res == Res::Local(object_id)
+    ) {
+        return false;
+    }
+    rest.iter().all(|stmt| {
+        let insert = match stmt.kind {
+            StmtKind::Let(local) if matches!(local.pat.kind, PatKind::Wild) => local.init,
+            StmtKind::Semi(expr) | StmtKind::Expr(expr) => Some(expr),
+            _ => None,
+        };
+        let Some(insert) = insert.map(peel_block) else {
+            return false;
+        };
+        let ExprKind::MethodCall(seg, recv, [key_expr, val_expr], _) = insert.kind else {
+            return false;
+        };
+        seg.ident.as_str() == "insert"
+            && matches!(
+                recv.kind,
+                ExprKind::Path(QPath::Resolved(None, path)) if path.res == Res::Local(object_id)
+            )
+            && is_constant(tcx, typeck, key_expr, Within::Field)
+            && is_constant_json_value(tcx, typeck, val_expr)
+    })
+}
+
+fn is_constant_json_array<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> bool {
+    let expr = peel_block(expr);
+    if let ExprKind::Call(callee, []) = expr.kind
+        && let ExprKind::Path(ref qpath) = callee.kind
+        && typeck
+            .qpath_res(qpath, callee.hir_id)
+            .opt_def_id()
+            .is_some_and(|did| is_empty_constructor(tcx, did))
+    {
+        return true;
+    }
+    unwrap_vec_elements(tcx, typeck, expr).is_some_and(|elems| {
+        elems
+            .iter()
+            .all(|elem| is_constant_json_value(tcx, typeck, elem))
+    })
+}
+
+/// Recognizes a constant `serde_json::Value` produced inside a `json!(...)` macro expansion.
+fn is_constant_json_value<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> bool {
+    let expr = peel_block(expr);
+    // `serde_json::to_value(&<const>).unwrap()` emitted by `json_internal!($other:expr)`
+    if let ExprKind::MethodCall(seg, recv, [], _) = expr.kind
+        && seg.ident.as_str() == "unwrap"
+        && let ExprKind::Call(callee, [arg]) = peel_block(recv).kind
+        && let ExprKind::Path(ref qpath) = callee.kind
+        && typeck
+            .qpath_res(qpath, callee.hir_id)
+            .opt_def_id()
+            .is_some_and(|did| {
+                tcx.crate_name(did.krate).as_str() == "serde_json"
+                    && tcx.item_name(did).as_str() == "to_value"
+            })
+    {
+        let inner = match arg.kind {
+            ExprKind::AddrOf(_, _, inner) => inner,
+            _ => arg,
+        };
+        return is_constant(tcx, typeck, inner, Within::Field);
+    }
+    is_constant(tcx, typeck, expr, Within::Field)
+}
+
+fn unwrap_vec_elements<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<&'tcx [Expr<'tcx>]> {
+    let expr = peel_block(expr);
+    let ExprKind::Call(callee, [boxed]) = expr.kind else {
+        return None;
+    };
+    let ExprKind::Path(ref qpath) = callee.kind else {
+        return None;
+    };
+    let did = typeck.qpath_res(qpath, callee.hir_id).opt_def_id()?;
+    let name = tcx.item_name(did);
+    if !matches!(
+        name.as_str(),
+        "into_vec" | "box_assume_init_into_vec_unsafe"
+    ) || !crate::paths::is_std_crate(tcx, did.krate)
+    {
+        return None;
+    }
+    let inner = match peel_block(boxed).kind {
+        // `#[rustc_box] Box::new([..])`, `box_new([..])`, or `write_box_via_move(Box::new_uninit(), [..])`
+        ExprKind::Call(_, [arg] | [_, arg]) => peel_block(arg),
+        _ => peel_block(boxed),
+    };
+    match inner.kind {
+        ExprKind::Array(elems) => Some(elems),
+        _ => None,
+    }
+}
+
+/// `From::from` (e.g. `String::from("...")`, `PathBuf::from("...")`) and `Cow::Borrowed`.
+fn is_from_constructor(tcx: TyCtxt<'_>, did: DefId) -> bool {
+    let trait_did = tcx.trait_of_assoc(did).or_else(|| {
+        tcx.trait_item_of(did)
+            .and_then(|item| tcx.trait_of_assoc(item))
+    });
+    if trait_did.is_some_and(|trait_did| tcx.is_diagnostic_item(sym::From, trait_did)) {
+        return true;
+    }
+    crate::paths::is_std_crate(tcx, did.krate) && tcx.item_name(did).as_str() == "Borrowed"
+}
+
+fn placeholder_string_in_expr<'tcx>(expr: &'tcx Expr<'tcx>) -> Option<String> {
+    struct Finder {
+        found: Option<String>,
+    }
+    impl<'tcx> Visitor<'tcx> for Finder {
+        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+            if self.found.is_some() {
+                return;
+            }
+            if let ExprKind::Lit(lit) = expr.kind
+                && let LitKind::Str(sym, _) = lit.node
+            {
+                let text = sym.as_str();
+                if is_placeholder_string(text) {
+                    self.found = Some(text.to_owned());
+                    return;
+                }
+            }
+            intravisit::walk_expr(self, expr);
+        }
+    }
+    let mut finder = Finder { found: None };
+    finder.visit_expr(expr);
+    finder.found
+}
+
+fn is_placeholder_string(text: &str) -> bool {
+    let words = extract_words(text);
+    STRING_MARKERS
+        .iter()
+        .any(|phrase| words.windows(phrase.len()).any(|window| window == *phrase))
+}
+
+fn extract_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(is_word_char) {
+        let word_len = rest[start..]
+            .find(|ch: char| !is_word_char(ch))
+            .unwrap_or(rest.len() - start);
+        words.push(rest[start..start + word_len].to_lowercase());
+        rest = &rest[start + word_len..];
+    }
+    words
 }
 
 fn ctor_of(typeck: &TypeckResults<'_>, qpath: &QPath<'_>, hir_id: hir::HirId) -> Option<DefId> {

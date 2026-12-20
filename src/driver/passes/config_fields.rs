@@ -5,14 +5,15 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use rustc_ast::tokenstream::TokenTree;
-use rustc_attr_ir::{AttrArgs, Attribute, AttributeKind};
-use rustc_hir::def::{CtorKind, DefKind, Res};
+use rustc_ast::token::{LitKind as TokenLitKind, TokenKind};
+use rustc_ast::tokenstream::{TokenStream, TokenTree};
+use rustc_attr_ir::{AttrArgs, Attribute, AttributeKind, LangItem};
+use rustc_hir::def::{CtorKind, CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{Expr, ExprKind, ItemKind, Node, Param, Pat, PatKind};
+use rustc_hir::{Expr, ExprField, ExprKind, ItemKind, Node, Param, Pat, PatKind, QPath};
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
-use rustc_span::{ExpnKind, MacroKind, Span};
+use rustc_span::{ExpnKind, MacroKind, Span, sym};
 
 use korsai::models::schema::ActiveModels;
 use korsai::wire::{
@@ -45,6 +46,7 @@ pub fn extract<'tcx>(
         production,
         reads: BTreeMap::new(),
         uses: BTreeSet::new(),
+        initialized: BTreeSet::new(),
         callee_has_config_bound: HashMap::new(),
     };
     for owner in tcx.hir_body_owners() {
@@ -57,6 +59,13 @@ pub fn extract<'tcx>(
             typeck: tcx.typeck(owner),
         };
         walker.visit_body(body);
+    }
+    if production {
+        for field in &mut facts.config_fields {
+            if state.initialized.contains(&field.field) {
+                field.flags.set(ConfigFieldFlags::INITIALIZED, true);
+            }
+        }
     }
     facts.field_reads = state
         .reads
@@ -219,7 +228,12 @@ fn config_fields(
             } else {
                 tcx.item_name(adt_did).to_string()
             };
-            for field in &variant.fields {
+            let sibling_clap_refs = if source == ConfigSource::Clap {
+                collect_sibling_clap_refs(tcx, variant)
+            } else {
+                HashMap::new()
+            };
+            for (field_idx, field) in variant.fields.iter().enumerate() {
                 let Some(field_local) = field.did.as_local() else {
                     continue;
                 };
@@ -235,14 +249,24 @@ fn config_fields(
                     .type_of(field.did)
                     .instantiate_identity()
                     .skip_normalization();
+                let clap_parse_flag = source == ConfigSource::Clap
+                    && (ty.is_unit()
+                        || is_clap_parse_time_flag(attrs)
+                        || is_referenced_by_sibling_clap(
+                            &sibling_clap_refs,
+                            field_idx,
+                            def.ident.as_str(),
+                            attrs,
+                        ));
                 let mut flags = ConfigFieldFlags::EMPTY;
                 flags.set(
                     ConfigFieldFlags::SKIPPED,
-                    helper_flag(
-                        attrs,
-                        &["serde", "arg", "clap"],
-                        &["skip", "skip_deserializing"],
-                    ),
+                    clap_parse_flag
+                        || helper_flag(
+                            attrs,
+                            &["serde", "arg", "clap"],
+                            &["skip", "skip_deserializing"],
+                        ),
                 );
                 flags.set(
                     ConfigFieldFlags::FLATTEN,
@@ -290,6 +314,158 @@ fn helper_flag(attrs: &[Attribute], helpers: &[&str], flags: &[&str]) -> bool {
     })
 }
 
+/// Clap `#[arg(...)]` / `#[clap(...)]` keys that declare parse-time relationships with other
+/// flags (`overrides_with`, `conflicts_with`, `requires*`, `group`): the field takes effect
+/// during argument parsing even when production code never reads it directly.
+const CLAP_PARSE_TIME_KEYS: [&str; 8] = [
+    "overrides_with",
+    "overrides_with_all",
+    "conflicts_with",
+    "conflicts_with_all",
+    "requires",
+    "requires_if",
+    "requires_ifs",
+    "group",
+];
+
+fn is_clap_parse_time_flag(attrs: &[Attribute]) -> bool {
+    clap_attr_entries(attrs).any(|(key, _)| CLAP_PARSE_TIME_KEYS.contains(&key.as_str()))
+}
+
+fn is_clap_ref_key(key: &str) -> bool {
+    matches!(key, "default_value_if" | "default_value_ifs" | "requires")
+        || key.starts_with("required_unless_present")
+        || key.starts_with("requires_if")
+        || key.starts_with("overrides_with")
+        || key.starts_with("conflicts_with")
+}
+
+/// Collects string literals referenced by clap dependency/override attributes across all fields
+/// of a variant, mapping each referenced field name/id to the field indices that reference it.
+fn collect_sibling_clap_refs(
+    tcx: TyCtxt<'_>,
+    variant: &ty::VariantDef,
+) -> HashMap<String, Vec<usize>> {
+    let mut refs: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, field) in variant.fields.iter().enumerate() {
+        let Some(field_local) = field.did.as_local() else {
+            continue;
+        };
+        let Node::Field(def) = tcx.hir_node_by_def_id(field_local) else {
+            continue;
+        };
+        for (key, rest) in clap_attr_entries(tcx.hir_attrs(def.hir_id)) {
+            if !is_clap_ref_key(&key) {
+                continue;
+            }
+            let mut lits = Vec::new();
+            collect_string_literals(&rest, &mut lits);
+            for lit in lits {
+                refs.entry(lit).or_default().push(idx);
+            }
+        }
+    }
+    refs
+}
+
+fn is_referenced_by_sibling_clap(
+    refs: &HashMap<String, Vec<usize>>,
+    field_idx: usize,
+    field_name: &str,
+    attrs: &[Attribute],
+) -> bool {
+    let by_other = |name: &str| {
+        refs.get(name)
+            .is_some_and(|referrers| referrers.iter().any(|&other| other != field_idx))
+    };
+    if by_other(field_name) {
+        return true;
+    }
+    for (key, rest) in clap_attr_entries(attrs) {
+        if key == "id" {
+            let mut ids = Vec::new();
+            collect_string_literals(&rest, &mut ids);
+            if ids.iter().any(|id| by_other(id)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Yields `(key_ident, rest_of_entry_tokens)` for every comma-separated item in `#[arg(...)]`
+/// and `#[clap(...)]` derive-helper attributes.
+fn clap_attr_entries(attrs: &[Attribute]) -> impl Iterator<Item = (String, Vec<TokenTree>)> + '_ {
+    attrs
+        .iter()
+        .filter_map(|attr| {
+            let Attribute::DeriveHelper(item) = attr else {
+                return None;
+            };
+            let AttrArgs::Delimited(args) = &item.args else {
+                return None;
+            };
+            matches!(&*item.path.segments, [helper] if matches!(helper.as_str(), "arg" | "clap"))
+                .then_some(&args.tokens)
+        })
+        .flat_map(|tokens| {
+            let mut entries = Vec::new();
+            let mut current: Vec<TokenTree> = Vec::new();
+            for tree in tokens.iter() {
+                if matches!(tree, TokenTree::Token(tok, _) if tok.kind == TokenKind::Comma) {
+                    push_attr_entry(&mut current, &mut entries);
+                } else {
+                    current.push(tree.clone());
+                }
+            }
+            push_attr_entry(&mut current, &mut entries);
+            entries
+        })
+}
+
+fn push_attr_entry(current: &mut Vec<TokenTree>, entries: &mut Vec<(String, Vec<TokenTree>)>) {
+    let mut iter = std::mem::take(current).into_iter();
+    if let Some(TokenTree::Token(tok, _)) = iter.next()
+        && let Some((ident, _)) = tok.ident()
+    {
+        entries.push((ident.as_str().to_owned(), iter.collect()));
+    }
+}
+
+fn collect_string_literals(trees: &[TokenTree], out: &mut Vec<String>) {
+    for tree in trees {
+        match tree {
+            TokenTree::Token(tok, _) => {
+                if let TokenKind::Literal(lit) = tok.kind
+                    && matches!(lit.kind, TokenLitKind::Str | TokenLitKind::StrRaw(_))
+                {
+                    out.push(lit.symbol.as_str().to_owned());
+                }
+            }
+            TokenTree::Delimited(_, _, _, stream) => {
+                collect_stream_string_literals(stream, out);
+            }
+        }
+    }
+}
+
+fn collect_stream_string_literals(stream: &TokenStream, out: &mut Vec<String>) {
+    for tree in stream.iter() {
+        match tree {
+            TokenTree::Token(tok, _) => {
+                if let TokenKind::Literal(lit) = tok.kind
+                    && matches!(lit.kind, TokenLitKind::Str | TokenLitKind::StrRaw(_))
+                {
+                    out.push(lit.symbol.as_str().to_owned());
+                }
+            }
+            TokenTree::Delimited(_, _, _, inner) => {
+                collect_stream_string_literals(inner, out);
+            }
+        }
+    }
+}
+
 /// Workspace structs and enums named anywhere in `ty`.
 fn workspace_types(keys: &KeyBuilder<'_, '_>, ty: Ty<'_>) -> Vec<CanonicalKey> {
     let mut found = BTreeSet::new();
@@ -312,6 +488,7 @@ struct State<'a, 'tcx> {
     production: bool,
     reads: BTreeMap<CanonicalKey, (String, u32, u32)>,
     uses: BTreeSet<RawConfigUse>,
+    initialized: BTreeSet<CanonicalKey>,
     callee_has_config_bound: HashMap<DefId, bool>,
 }
 
@@ -472,6 +649,48 @@ impl<'tcx> BodyWalker<'_, '_, 'tcx> {
         }
     }
 
+    /// Records non-default field initializations in a production struct literal.
+    fn struct_init(
+        &mut self,
+        expr: &'tcx Expr<'tcx>,
+        qpath: &'tcx QPath<'tcx>,
+        fields: &'tcx [ExprField<'tcx>],
+    ) {
+        if is_derive_span(expr.span) {
+            return;
+        }
+        let Some(ty) = self.typeck.expr_ty_opt(expr) else {
+            return;
+        };
+        let ty::Adt(adt, _) = ty.kind() else {
+            return;
+        };
+        let res = self.typeck.qpath_res(qpath, expr.hir_id);
+        if !matches!(
+            res,
+            Res::Def(
+                DefKind::Struct | DefKind::Variant | DefKind::TyAlias | DefKind::Union,
+                _
+            ) | Res::SelfTyAlias { .. }
+        ) {
+            return;
+        }
+        let variant = adt.variant_of_res(res);
+        for field in fields {
+            if is_derive_span(field.span)
+                || is_none_or_default(self.state.tcx, self.typeck, field.expr)
+            {
+                continue;
+            }
+            let index = self.typeck.field_index(field.hir_id);
+            if let Some(def) = variant.fields.get(index)
+                && let Some(key) = self.state.keys.key_for_def(def.did)
+            {
+                self.state.initialized.insert(key);
+            }
+        }
+    }
+
     /// Records the types a handler parameter such as `Json<GlobalSettings>` or
     /// `Parameters<PulseArgs>` makes its framework deserialize.
     fn extractor(&mut self, param: &'tcx Param<'tcx>) {
@@ -512,6 +731,9 @@ impl<'tcx> Visitor<'tcx> for BodyWalker<'_, '_, 'tcx> {
                 self.projection(expr, base);
             }
             if self.state.production {
+                if let ExprKind::Struct(qpath, fields, _) = &expr.kind {
+                    self.struct_init(expr, qpath, fields);
+                }
                 self.call(expr);
             }
         }
@@ -523,5 +745,46 @@ impl<'tcx> Visitor<'tcx> for BodyWalker<'_, '_, 'tcx> {
             self.pattern(pat);
         }
         intravisit::walk_pat(self, pat);
+    }
+}
+
+/// Whether `expr` is `None` or `Default::default()` / `T::default()`.
+fn is_none_or_default<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    mut expr: &'tcx Expr<'tcx>,
+) -> bool {
+    loop {
+        match expr.kind {
+            ExprKind::DropTemps(inner) => expr = inner,
+            ExprKind::Block(block, None) if block.stmts.is_empty() => {
+                let Some(tail) = block.expr else {
+                    return false;
+                };
+                expr = tail;
+            }
+            ExprKind::Path(ref qpath) => {
+                return matches!(
+                    typeck.qpath_res(qpath, expr.hir_id),
+                    Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor)
+                        if tcx.is_lang_item(tcx.parent(ctor), LangItem::OptionNone)
+                );
+            }
+            ExprKind::Call(callee, []) => {
+                let ExprKind::Path(ref qpath) = callee.kind else {
+                    return false;
+                };
+                let Some(did) = typeck.qpath_res(qpath, callee.hir_id).opt_def_id() else {
+                    return false;
+                };
+                let trait_did = tcx.trait_of_assoc(did).or_else(|| {
+                    tcx.trait_item_of(did)
+                        .and_then(|item| tcx.trait_of_assoc(item))
+                });
+                return trait_did
+                    .is_some_and(|trait_did| tcx.is_diagnostic_item(sym::Default, trait_did));
+            }
+            _ => return false,
+        }
     }
 }

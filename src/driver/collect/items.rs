@@ -132,8 +132,8 @@ impl<'tcx> Collector<'tcx> for Definitions<'_> {
 }
 
 impl Definitions<'_> {
-    fn trait_impl(&mut self, cx: &Cx<'_, '_>, impl_did: LocalDefId) {
-        let impl_did = impl_did.to_def_id();
+    fn trait_impl(&mut self, cx: &Cx<'_, '_>, local_impl_did: LocalDefId) {
+        let impl_did = local_impl_did.to_def_id();
         let Some(trait_ref) = cx.tcx.impl_opt_trait_ref(impl_did) else {
             return;
         };
@@ -157,6 +157,7 @@ impl Definitions<'_> {
                 ty::Adt(adt, _) => cx.keys.key_for_def(adt.did()),
                 _ => None,
             },
+            cfg_gated: scan::has_cfg_gate(cx.tcx, local_impl_did),
         });
     }
 

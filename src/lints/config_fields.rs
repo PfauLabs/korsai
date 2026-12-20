@@ -18,11 +18,22 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let nesting = build_nesting(program);
     let loaded = reached(&nesting, configs(program));
     let written = reached(&nesting, outputs(program, &nesting));
+    let serialized = reached(
+        &nesting,
+        program
+            .config_uses
+            .iter()
+            .filter(|config_use| config_use.output)
+            .map(|config_use| &config_use.owner)
+            .collect(),
+    );
     let mut diagnostics = Vec::new();
     for config in &program.config_fields {
         let raw = &config.raw;
         if !loaded.contains(&raw.owner)
             || written.contains(&raw.owner)
+            || (serialized.contains(&raw.owner)
+                && raw.flags.contains(ConfigFieldFlags::INITIALIZED))
             || raw.flags.intersects(
                 ConfigFieldFlags::SKIPPED | ConfigFieldFlags::FLATTEN | ConfigFieldFlags::JUSTIFIED,
             )

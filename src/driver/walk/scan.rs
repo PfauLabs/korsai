@@ -41,6 +41,45 @@ pub fn hir_cfg_gate(tcx: TyCtxt<'_>, hir_id: hir::HirId) -> (bool, Vec<String>) 
     (debug_only, features.into_iter().collect())
 }
 
+/// Whether `local_did` or any enclosing module carries a target or feature `#[cfg(...)]` gate.
+pub fn has_cfg_gate(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
+    std::iter::successors(Some(local_did), |&local| tcx.opt_local_parent(local)).any(|local| {
+        tcx.hir_attrs(tcx.local_def_id_to_hir_id(local))
+            .iter()
+            .any(|attr| match attr {
+                Attribute::Parsed(AttributeKind::CfgTrace(entries)) => entries
+                    .iter()
+                    .any(|(entry, _)| names_target_or_feature(entry)),
+                _ => false,
+            })
+    })
+}
+
+fn names_target_or_feature(entry: &CfgEntry) -> bool {
+    const GATES: [&str; 12] = [
+        "unix",
+        "windows",
+        "target_os",
+        "target_arch",
+        "target_family",
+        "target_env",
+        "target_abi",
+        "target_endian",
+        "target_pointer_width",
+        "target_vendor",
+        "target_feature",
+        "feature",
+    ];
+    match entry {
+        CfgEntry::All(entries, _) | CfgEntry::Any(entries, _) => {
+            entries.iter().any(names_target_or_feature)
+        }
+        CfgEntry::Not(inner, _) => names_target_or_feature(inner),
+        CfgEntry::NameValue { name, .. } => GATES.contains(&name.as_str()),
+        CfgEntry::Bool(..) | CfgEntry::Version(..) => false,
+    }
+}
+
 /// The features that make `entry` true in a build without `cfg(test)`; `None` when nothing does.
 fn required_features(entry: &CfgEntry) -> Option<BTreeSet<String>> {
     match entry {
