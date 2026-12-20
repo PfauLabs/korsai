@@ -18,6 +18,7 @@ use crate::errors;
 use crate::files::{FilePathCache, one_based, span_end};
 use crate::hir_util;
 use crate::keys::KeyBuilder;
+use crate::paths;
 use crate::types;
 
 const SPAWNERS: [&str; 3] = ["spawn", "spawn_local", "spawn_blocking"];
@@ -92,7 +93,7 @@ impl<'tcx> Finder<'_, 'tcx> {
             ExprKind::Call(callee, args) => (self.callee(callee), args),
             ExprKind::MethodCall(_, receiver, args, _) => {
                 let callee = self.typeck.type_dependent_def_id(expr.hir_id);
-                if let Some(detach) = callee.filter(|&did| is_detach(self.tcx, did)) {
+                if let Some(detach) = callee.filter(|&did| is_detach(self.tcx, did, self.models)) {
                     self.record_detach(expr, detach, receiver);
                     return;
                 }
@@ -112,7 +113,7 @@ impl<'tcx> Finder<'_, 'tcx> {
         self.record(expr.span, callee, output, dropped, args);
     }
 
-    /// `smol::spawn(fut).detach()`: an `async_task::Task` detached on purpose.
+    /// `smol::spawn(fut).detach()` / `cx.spawn(fut).detach()`: a task detached on purpose.
     fn record_detach(&mut self, expr: &'tcx Expr<'tcx>, detach: DefId, receiver: &'tcx Expr<'tcx>) {
         let ty::Adt(_, generics) = self.typeck.expr_ty(receiver).kind() else {
             return;
@@ -120,10 +121,11 @@ impl<'tcx> Finder<'_, 'tcx> {
         let Some(output) = generics.types().next() else {
             return;
         };
-        let (spawner, args) = match receiver.kind {
+        let source = immutable_let_init(self.tcx, receiver).unwrap_or(receiver);
+        let (spawner, args) = match source.kind {
             ExprKind::Call(callee, args) => (self.callee(callee), args),
             ExprKind::MethodCall(_, _, args, _) => {
-                (self.typeck.type_dependent_def_id(receiver.hir_id), args)
+                (self.typeck.type_dependent_def_id(source.hir_id), args)
             }
             _ => (None, &[][..]),
         };
@@ -144,8 +146,14 @@ impl<'tcx> Finder<'_, 'tcx> {
         dropped: String,
         args: &'tcx [Expr<'tcx>],
     ) {
-        let task = args.first();
+        let task = args
+            .iter()
+            .find(|arg| matches!(arg.kind, ExprKind::Closure(_)))
+            .or_else(|| args.first());
         let option_failure = if is_fallible(self.tcx, output, self.models) {
+            if task.is_some_and(|task| self.only_normal_err_sources(task)) {
+                return;
+            }
             None
         } else if is_option(self.tcx, output) {
             // An `Option` output is a failure only when the task bails out with `?` on one.
@@ -164,6 +172,29 @@ impl<'tcx> Finder<'_, 'tcx> {
             runs: task.and_then(|task| self.runs(task)),
             option_failure,
         });
+    }
+
+    /// Whether an inline task body's `Result` errors come solely from `models.silent_error.normal_err`
+    /// calls (such as `gpui::WeakEntity::update` / `AsyncWindowContext::update`).
+    fn only_normal_err_sources(&self, task: &'tcx Expr<'tcx>) -> bool {
+        if self.models.silent_error.normal_err.is_empty() {
+            return false;
+        }
+        let Some(body) = task_result_body(self.tcx, task) else {
+            return false;
+        };
+        let mut checker = NormalErrCheck {
+            tcx: self.tcx,
+            typeck: self.typeck,
+            models: self.models,
+            saw_normal_err: false,
+            saw_other_err: false,
+        };
+        checker.check_exit_expr(body);
+        if !checker.saw_other_err {
+            checker.visit_expr(body);
+        }
+        checker.saw_normal_err && !checker.saw_other_err
     }
 
     fn callee(&self, callee: &'tcx Expr<'tcx>) -> Option<DefId> {
@@ -262,12 +293,196 @@ fn is_spawner(tcx: TyCtxt<'_>, did: DefId, models: &ActiveModels) -> bool {
         && SPAWNERS.contains(&tcx.item_name(did).as_str())
 }
 
-/// `async_task::Task::detach` (what `smol::spawn` and `async_executor` return).
-fn is_detach(tcx: TyCtxt<'_>, did: DefId) -> bool {
-    tcx.crate_name(did.krate).as_str() == "async_task"
+/// Unwraps a spawned closure, `async` block, `async ||` closure, or `|cx| async move { .. }`
+/// to the body expression that produces the task's output.
+fn task_result_body<'tcx>(tcx: TyCtxt<'tcx>, task: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+    let ExprKind::Closure(mut closure) = task.kind else {
+        return None;
+    };
+    for _ in 0..3 {
+        let val = tcx.hir_body(closure.body).value;
+        match closure.kind {
+            hir::ClosureKind::Coroutine(_) => return Some(val),
+            hir::ClosureKind::CoroutineClosure(_) => {
+                let tail = match val.kind {
+                    ExprKind::Block(block, _) => block.expr?,
+                    _ => val,
+                };
+                let ExprKind::Closure(inner) = tail.kind else {
+                    return None;
+                };
+                closure = inner;
+            }
+            hir::ClosureKind::Closure => {
+                let tail = match val.kind {
+                    ExprKind::Block(block, _) => block.expr,
+                    _ => Some(val),
+                };
+                if let Some(tail) = tail
+                    && let ExprKind::Closure(inner) = tail.kind
+                    && hir_util::is_async_closure(inner.kind)
+                {
+                    closure = inner;
+                } else {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
+struct NormalErrCheck<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    models: &'a ActiveModels,
+    saw_normal_err: bool,
+    saw_other_err: bool,
+}
+
+impl<'tcx> NormalErrCheck<'_, 'tcx> {
+    fn check_exit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        if self.saw_other_err {
+            return;
+        }
+        match expr.kind {
+            ExprKind::DropTemps(inner) => self.check_exit_expr(inner),
+            ExprKind::Block(block, _) => {
+                if let Some(tail) = block.expr {
+                    self.check_exit_expr(tail);
+                }
+            }
+            ExprKind::If(_, then, Some(else_)) => {
+                self.check_exit_expr(then);
+                self.check_exit_expr(else_);
+            }
+            ExprKind::Match(_, arms, MatchSource::Normal) => {
+                for arm in arms {
+                    self.check_exit_expr(arm.body);
+                }
+            }
+            _ => {
+                if self
+                    .typeck
+                    .node_type_opt(expr.hir_id)
+                    .is_some_and(|ty| matches!(ty.kind(), ty::Never))
+                {
+                    return;
+                }
+                if is_ok_expr(self.tcx, self.typeck, expr) {
+                    return;
+                }
+                if is_normal_err_expr(self.tcx, self.typeck, expr, self.models) {
+                    self.saw_normal_err = true;
+                } else {
+                    self.saw_other_err = true;
+                }
+            }
+        }
+    }
+}
+
+impl<'tcx> Visitor<'tcx> for NormalErrCheck<'_, 'tcx> {
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        if self.saw_other_err {
+            return;
+        }
+        match expr.kind {
+            // Nested closures and async blocks have their own `?` and `return` targets.
+            ExprKind::Closure(_) | ExprKind::Ret(None) => return,
+            ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
+                if let ExprKind::Call(_, [tried]) = scrutinee.kind {
+                    if is_normal_err_expr(self.tcx, self.typeck, tried, self.models) {
+                        self.saw_normal_err = true;
+                    } else {
+                        self.saw_other_err = true;
+                        return;
+                    }
+                    self.visit_expr(tried);
+                    return;
+                }
+                self.saw_other_err = true;
+                return;
+            }
+            ExprKind::Ret(Some(val)) => {
+                self.check_exit_expr(val);
+                self.visit_expr(val);
+                return;
+            }
+            _ => {}
+        }
+        intravisit::walk_expr(self, expr);
+    }
+}
+
+fn is_ok_expr(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, expr: &Expr<'_>) -> bool {
+    let expr = hir_util::peel_await_and_drop(expr);
+    if hir_util::is_lang_ctor(tcx, typeck, expr, LangItem::ResultOk) {
+        return true;
+    }
+    let ExprKind::Call(callee, _) = expr.kind else {
+        return false;
+    };
+    paths::fn_def(typeck, callee).is_some_and(|did| {
+        tcx.item_name(did).as_str() == "Ok"
+            && matches!(tcx.crate_name(did.krate).as_str(), "anyhow" | "eyre")
+    })
+}
+
+fn is_normal_err_expr<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
+) -> bool {
+    let mut expr = hir_util::peel_await_and_drop(expr);
+    for _ in 0..4 {
+        if let ExprKind::MethodCall(seg, receiver, ..) = expr.kind
+            && matches!(seg.ident.as_str(), "map" | "inspect")
+        {
+            expr = hir_util::peel_await_and_drop(receiver);
+        } else {
+            break;
+        }
+    }
+    hir_util::call_def_id(typeck, expr).is_some_and(|did| {
+        paths::lookup_call(
+            tcx,
+            Some(typeck),
+            did,
+            expr,
+            &models.silent_error.normal_err,
+        )
+        .is_some()
+    })
+}
+
+/// The initializer of an immutable `let name = init;` binding when `expr` names `name`.
+fn immutable_let_init<'tcx>(tcx: TyCtxt<'tcx>, expr: &Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+    let binding = let_local(tcx, expr)?;
+    let Node::Pat(pat) = tcx.hir_node(binding) else {
+        return None;
+    };
+    if !matches!(
+        pat.kind,
+        PatKind::Binding(hir::BindingMode(hir::ByRef::No, hir::Mutability::Not), ..)
+    ) {
+        return None;
+    }
+    let Node::LetStmt(local) = tcx.parent_hir_node(binding) else {
+        return None;
+    };
+    local.init
+}
+
+/// `async_task::Task::detach` (what `smol::spawn` and `async_executor` return), or any
+/// modeled detach method (`gpui::Task::detach`, ...).
+fn is_detach(tcx: TyCtxt<'_>, did: DefId, models: &ActiveModels) -> bool {
+    (tcx.crate_name(did.krate).as_str() == "async_task"
         && tcx.item_name(did).as_str() == "detach"
         && hir_util::inherent_impl_adt(tcx, did)
-            .is_some_and(|adt| tcx.item_name(adt).as_str() == "Task")
+            .is_some_and(|adt| tcx.item_name(adt).as_str() == "Task"))
+        || paths::lookup_set(tcx, did, &models.tasks.detach_methods).is_some()
 }
 
 fn is_join_handle(tcx: TyCtxt<'_>, adt: DefId, models: &ActiveModels) -> bool {

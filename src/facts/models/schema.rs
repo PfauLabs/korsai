@@ -102,6 +102,8 @@ pub struct BlockingModel {
 pub struct TasksModel {
     /// Crates whose `spawn`/`spawn_local`/`spawn_blocking` return a `JoinHandle`.
     pub spawner_crates: BTreeSet<String>,
+    /// Task methods whose call explicitly detaches a task (`gpui::Task::detach`, ...).
+    pub detach_methods: BTreeSet<String>,
 }
 
 /// Model rules for `inert-config-field` and CLI DTO detection.
@@ -175,7 +177,10 @@ impl_rule_section!(SilentErrorModel {
     error_containers,
 });
 impl_rule_section!(BlockingModel { calls, offload });
-impl_rule_section!(TasksModel { spawner_crates });
+impl_rule_section!(TasksModel {
+    spawner_crates,
+    detach_methods,
+});
 impl_rule_section!(ConfigModel {
     cli_traits,
     extractors,

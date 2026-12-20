@@ -78,6 +78,9 @@ locks = [
     "tokio::sync::RwLock::write",
 ]
 
+[crates.held_across_await]
+types = ["tokio::sync::watch::Ref"]
+
 [[crates]]
 name = "tokio-util"
 version = ">=0.6, <1.0"

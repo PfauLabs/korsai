@@ -1,6 +1,33 @@
-[crate]
+[[crates]]
 name = "rayon"
 version = ">=1.0, <2.0"
 
-[blocking]
-offload = ["rayon::spawn"]
+[crates.blocking]
+offload = [
+    "rayon::spawn",
+    "rayon::spawn_fifo",
+    "rayon::spawn_broadcast",
+    "rayon::ThreadPool::spawn",
+    "rayon::ThreadPool::spawn_fifo",
+    "rayon::ThreadPool::spawn_broadcast",
+    "rayon::Scope::spawn",
+    "rayon::Scope::spawn_fifo",
+    "rayon::ScopeFifo::spawn_fifo",
+]
+
+[[crates]]
+name = "rayon-core"
+version = ">=1.0, <2.0"
+
+[crates.blocking]
+offload = [
+    "rayon_core::spawn",
+    "rayon_core::spawn_fifo",
+    "rayon_core::spawn_broadcast",
+    "rayon_core::ThreadPool::spawn",
+    "rayon_core::ThreadPool::spawn_fifo",
+    "rayon_core::ThreadPool::spawn_broadcast",
+    "rayon_core::Scope::spawn",
+    "rayon_core::Scope::spawn_fifo",
+    "rayon_core::ScopeFifo::spawn_fifo",
+]

@@ -347,6 +347,13 @@ fn concrete_self_ty<'tcx>(
         {
             return Some(self_ty);
         }
+        if let ExprKind::Call(callee, _) = call.kind
+            && typeck.hir_owner == callee.hir_id.owner
+            && let ty::FnDef(_, args) = typeck.expr_ty(callee).kind()
+            && let Some(self_ty) = args.skip_binder().first().and_then(ty::GenericArg::as_type)
+        {
+            return Some(self_ty);
+        }
     }
     match call.kind {
         ExprKind::MethodCall(_, receiver, _, _) if typeck.hir_owner == receiver.hir_id.owner => {

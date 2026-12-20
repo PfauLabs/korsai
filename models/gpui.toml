@@ -23,3 +23,9 @@ offload = [
     "gpui::AppContext::background_spawn",
     "gpui::BackgroundExecutor::spawn",
 ]
+
+[tasks]
+detach_methods = [
+    "gpui::Task::detach",
+    "gpui_scheduler::Task::detach",
+]

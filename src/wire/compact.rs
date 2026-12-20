@@ -815,7 +815,8 @@ mod tests {
                 flags: RefFlags::TEST
                     | RefFlags::OFFLOADED
                     | RefFlags::FOREIGN_MACRO
-                    | RefFlags::DEBUG_ONLY,
+                    | RefFlags::DEBUG_ONLY
+                    | RefFlags::IN_ASYNC,
             },
             RawRef {
                 file: "src/net/mod.rs".to_owned(),

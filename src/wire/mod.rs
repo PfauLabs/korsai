@@ -115,6 +115,9 @@ define_flags! {
         /// Runs only with debug assertions on: under `#[cfg(debug_assertions)]`, in
         /// `if cfg!(debug_assertions)` or in a `debug_assert!`.
         const DEBUG_ONLY = 1 << 3;
+        /// Executed inside an `async fn`, `async` block, or `async` closure (as opposed to the
+        /// synchronous preamble of an `ASYNC_LIKE` function before its `async` block).
+        const IN_ASYNC = 1 << 4;
     }
 }
 
@@ -413,6 +416,7 @@ mod tests {
             RefFlags::OFFLOADED,
             RefFlags::FOREIGN_MACRO,
             RefFlags::DEBUG_ONLY,
+            RefFlags::IN_ASYNC,
         ];
         let mut combined = RefFlags::EMPTY;
         for flag in all {
@@ -420,8 +424,8 @@ mod tests {
             assert_eq!(RefFlags::from_bits(flag.bits()), Some(flag));
         }
         assert_eq!(RefFlags::from_bits(combined.bits()), Some(combined));
-        assert_eq!(combined.bits(), (1 << 4) - 1);
-        assert_eq!(RefFlags::from_bits(1 << 4), None);
+        assert_eq!(combined.bits(), (1 << 5) - 1);
+        assert_eq!(RefFlags::from_bits(1 << 5), None);
         assert_eq!(RefFlags::from_bits(u8::MAX), None);
         assert!(combined.intersects(RefFlags::TEST | RefFlags::FOREIGN_MACRO));
         combined.set(RefFlags::TEST, false);

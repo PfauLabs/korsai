@@ -7120,6 +7120,7 @@ mod tests {
     );
 }
 
+<<<<<<< HEAD
 // === Audit Batch 1 ===
 
 #[test]
@@ -7232,11 +7233,698 @@ fn audit_batch_2_error_source_erasure_precision() {
             "audit2_source_erasure::pos_io_new_other_bare str::parse",
             "audit2_source_erasure::pos_io_other_bare str::parse",
             "audit2_source_erasure::pos_io_other_bare_format str::parse",
+=======
+// === Audit Batch 3 ===
+
+fn scratch_workspace(tag: &str) -> PathBuf {
+    let at = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("audit-b3-{tag}-{}-{at}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn write_ws_file(root: &Path, rel: &str, content: &str) {
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+const RAYON_CORE_STUB_SRC: &str = r"
+pub mod spawn {
+    pub fn spawn<F: FnOnce() + Send + 'static>(f: F) { f(); }
+    pub fn spawn_fifo<F: FnOnce() + Send + 'static>(f: F) { f(); }
+}
+
+pub mod broadcast {
+    pub struct BroadcastContext;
+    pub fn spawn_broadcast<F: Fn(BroadcastContext) + Send + Sync + 'static>(f: F) {
+        f(BroadcastContext);
+    }
+}
+
+pub mod thread_pool {
+    use super::broadcast::BroadcastContext;
+
+    pub struct ThreadPool;
+
+    impl ThreadPool {
+        pub fn spawn<F: FnOnce() + Send + 'static>(&self, f: F) { f(); }
+        pub fn spawn_fifo<F: FnOnce() + Send + 'static>(&self, f: F) { f(); }
+        pub fn spawn_broadcast<F: Fn(BroadcastContext) + Send + Sync + 'static>(&self, f: F) {
+            f(BroadcastContext);
+        }
+        pub fn install<F: FnOnce() -> R + Send, R: Send>(&self, f: F) -> R { f() }
+    }
+}
+
+pub mod scope {
+    use std::marker::PhantomData;
+
+    pub struct Scope<'s>(PhantomData<&'s ()>);
+    impl<'s> Scope<'s> {
+        pub fn spawn<F: FnOnce(&Scope<'s>) + Send + 's>(&self, f: F) { f(self); }
+        pub fn spawn_fifo<F: FnOnce(&Scope<'s>) + Send + 's>(&self, f: F) { f(self); }
+    }
+
+    pub struct ScopeFifo<'s>(PhantomData<&'s ()>);
+    impl<'s> ScopeFifo<'s> {
+        pub fn spawn_fifo<F: FnOnce(&ScopeFifo<'s>) + Send + 's>(&self, f: F) { f(self); }
+    }
+
+    pub fn scope<'s, F: FnOnce(&Scope<'s>) -> R + Send, R: Send>(f: F) -> R {
+        f(&Scope(PhantomData))
+    }
+}
+
+pub mod join {
+    pub fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
+    where
+        A: FnOnce() -> RA + Send,
+        B: FnOnce() -> RB + Send,
+        RA: Send,
+        RB: Send,
+    {
+        (a(), b())
+    }
+}
+
+pub use broadcast::{BroadcastContext, spawn_broadcast};
+pub use join::join;
+pub use scope::{Scope, ScopeFifo, scope};
+pub use spawn::{spawn, spawn_fifo};
+pub use thread_pool::ThreadPool;
+";
+
+#[test]
+fn blocking_in_async_rayon_core_offload_and_blocking_calls() {
+    let root = scratch_workspace("rayon-core");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/rayon-core/Cargo.toml",
+        "[package]\nname = \"rayon-core\"\nversion = \"1.12.1\"\nedition = \"2024\"\n",
+    );
+    write_ws_file(&root, "stubs/rayon-core/src/lib.rs", RAYON_CORE_STUB_SRC);
+    write_ws_file(
+        &root,
+        "stubs/rayon/Cargo.toml",
+        "[package]\nname = \"rayon\"\nversion = \"1.10.0\"\nedition = \"2024\"\n\n[dependencies]\nrayon-core = { path = \"../rayon-core\" }\n",
+    );
+    write_ws_file(&root, "stubs/rayon/src/lib.rs", "pub use rayon_core::*;\n");
+    write_ws_file(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nrayon = { path = \"../stubs/rayon\" }\n",
+    );
+    write_ws_file(
+        &root,
+        "app/src/lib.rs",
+        r#"fn read_disk() -> usize {
+    std::fs::read("data").map_or(0, |v| v.len())
+}
+
+pub async fn ok_rayon_spawn() {
+    rayon::spawn(|| {
+        let _ = std::fs::read("a");
+        let _ = read_disk();
+    });
+}
+
+pub async fn ok_rayon_spawn_fifo() {
+    rayon::spawn_fifo(|| {
+        let _ = std::fs::read("a");
+    });
+}
+
+pub async fn ok_rayon_spawn_broadcast() {
+    rayon::spawn_broadcast(|_| {
+        let _ = std::fs::read("a");
+    });
+}
+
+pub async fn ok_pool_spawns(pool: &rayon::ThreadPool) {
+    pool.spawn(|| {
+        let _ = std::fs::read("a");
+    });
+    pool.spawn_fifo(|| {
+        let _ = std::fs::read("a");
+    });
+    pool.spawn_broadcast(|_| {
+        let _ = std::fs::read("a");
+    });
+}
+
+pub async fn ok_scope_spawns(s: &rayon::Scope<'_>, sf: &rayon::ScopeFifo<'_>) {
+    s.spawn(|_| {
+        let _ = std::fs::read("a");
+    });
+    s.spawn_fifo(|_| {
+        let _ = std::fs::read("a");
+    });
+    sf.spawn_fifo(|_| {
+        let _ = std::fs::read("a");
+    });
+}
+
+pub async fn bad_rayon_join() -> (usize, usize) {
+    rayon::join(read_disk, || 1)
+}
+
+pub async fn bad_rayon_scope() -> usize {
+    rayon::scope(|_| read_disk())
+}
+
+pub async fn bad_pool_install(pool: &rayon::ThreadPool) -> usize {
+    pool.install(|| std::fs::read("a").map_or(0, |v| v.len()))
+}
+"#,
+    );
+
+    let found: BTreeSet<String> = reports(root, "blocking-in-async")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "app::bad_pool_install".to_owned(),
+            "app::bad_rayon_join".to_owned(),
+            "app::bad_rayon_scope".to_owned(),
         ])
     );
 }
 
 #[test]
+fn blocking_in_async_ignores_async_like_sync_preamble() {
+    let root = scratch_workspace("async-preamble");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    );
+    write_ws_file(
+        &root,
+        "src/lib.rs",
+        r"use std::future::Future;
+use std::pin::Pin;
+
+fn sync_read_helper(path: &str) -> usize {
+    std::fs::read(path).map_or(0, |v| v.len())
+}
+
+// Negative: blocking work happens in the synchronous preamble before returning the future.
+pub fn ok_preamble_direct(path: &str) -> Pin<Box<dyn Future<Output = usize> + Send>> {
+    let len = std::fs::read(path).map_or(0, |v| v.len());
+    Box::pin(async move { len })
+}
+
+pub fn ok_preamble_transitive_boxed(path: &str) -> Pin<Box<dyn Future<Output = usize> + Send>> {
+    let len = sync_read_helper(path);
+    Box::pin(async move { len })
+}
+
+pub fn ok_preamble_transitive_impl_future(path: &str) -> impl Future<Output = usize> {
+    let len = sync_read_helper(path);
+    async move { len }
+}
+
+// Positive: blocking work runs inside the returned `async move` block.
+pub fn bad_boxed_body_transitive(path: String) -> Pin<Box<dyn Future<Output = usize> + Send>> {
+    Box::pin(async move { sync_read_helper(&path) })
+}
+
+pub fn bad_impl_future_body_transitive(path: String) -> impl Future<Output = usize> {
+    async move { sync_read_helper(&path) }
+}
+
+pub fn bad_preamble_plus_body(path: String) -> impl Future<Output = usize> {
+    let before = sync_read_helper(&path);
+    async move { before + sync_read_helper(&path) }
+}
+
+// Positive: an `async fn` calling `ok_preamble_transitive_impl_future` executes its sync
+// preamble on the async executor.
+pub async fn bad_async_caller_of_preamble(path: &str) -> usize {
+    ok_preamble_transitive_impl_future(path).await
+}
+",
+    );
+
+    let found: BTreeSet<String> = reports(root, "blocking-in-async")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "app::bad_async_caller_of_preamble".to_owned(),
+            "app::bad_boxed_body_transitive".to_owned(),
+            "app::bad_impl_future_body_transitive".to_owned(),
+            "app::bad_preamble_plus_body".to_owned(),
+        ])
+    );
+}
+
+const WALKDIR_STUB_SRC: &str = r"pub struct DirEntry;
+pub struct WalkDir;
+pub struct IntoIter;
+
+impl WalkDir {
+    pub fn new(_root: &str) -> Self { Self }
+}
+
+impl IntoIterator for WalkDir {
+    type Item = Result<DirEntry, ()>;
+    type IntoIter = IntoIter;
+
+    fn into_iter(self) -> IntoIter { IntoIter }
+}
+
+impl Iterator for IntoIter {
+    type Item = Result<DirEntry, ()>;
+
+    fn next(&mut self) -> Option<Self::Item> { None }
+}
+";
+
+const GLOBWALK_STUB_SRC: &str = r"pub struct GlobWalker;
+pub struct GlobWalkerBuilder;
+
+impl GlobWalkerBuilder {
+    pub fn from_patterns(_base: &str, _patterns: &[&str]) -> Self { Self }
+    pub fn build(self) -> Result<GlobWalker, ()> { Ok(GlobWalker) }
+}
+";
+
+const BLOCKING_IO_WALK_APP_SRC: &str = r#"use std::io::{BufRead as _, BufReader, BufWriter, Cursor, LineWriter, Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::process::{ChildStderr, ChildStdin, ChildStdout};
+use std::time::Duration;
+
+// Positive: blocking std::io handles (direct and buffered).
+pub async fn bad_stdin_read(stdin: &mut std::io::Stdin) -> usize {
+    let mut s = String::new();
+    stdin.read_to_string(&mut s).unwrap_or(0)
+}
+
+pub async fn bad_stdin_lock_read_line(lock: &mut std::io::StdinLock<'_>) -> usize {
+    let mut s = String::new();
+    lock.read_line(&mut s).unwrap_or(0)
+}
+
+pub async fn bad_child_stdin_write(stdin: &mut ChildStdin) {
+    let _ = stdin.write_all(b"cmd\n");
+}
+
+pub async fn bad_child_stdout_read(stdout: &mut ChildStdout) -> usize {
+    let mut s = String::new();
+    stdout.read_to_string(&mut s).unwrap_or(0)
+}
+
+pub async fn bad_child_stderr_read(stderr: &mut ChildStderr) -> usize {
+    let mut s = String::new();
+    stderr.read_to_string(&mut s).unwrap_or(0)
+}
+
+pub async fn bad_tcp_stream_read(stream: &mut TcpStream) -> usize {
+    let mut buf = [0u8; 8];
+    stream.read(&mut buf).unwrap_or(0)
+}
+
+pub async fn bad_buf_reader_tcp(reader: &mut BufReader<TcpStream>) -> usize {
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap_or(0)
+}
+
+pub async fn bad_buf_writer_child(writer: &mut BufWriter<ChildStdin>) {
+    let _ = writer.write_all(b"hi");
+}
+
+pub async fn bad_line_writer_tcp(writer: &mut LineWriter<TcpStream>) {
+    let _ = writer.write_all(b"hi\n");
+}
+
+pub async fn bad_tcp_connect_timeout(addr: SocketAddr) -> bool {
+    TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok()
+}
+
+pub async fn bad_tcp_listener_accept(listener: &TcpListener) -> bool {
+    listener.accept().is_ok()
+}
+
+pub async fn bad_walkdir_iter() -> usize {
+    walkdir::WalkDir::new(".").into_iter().count()
+}
+
+pub async fn bad_walkdir_for_loop() -> usize {
+    let mut n = 0;
+    for _ in walkdir::WalkDir::new(".") {
+        n += 1;
+    }
+    n
+}
+
+pub async fn bad_walkdir_next(iter: &mut walkdir::IntoIter) -> bool {
+    iter.next().is_some()
+}
+
+pub async fn bad_globwalk_build() -> bool {
+    globwalk::GlobWalkerBuilder::from_patterns(".", &["*.rs"])
+        .build()
+        .is_ok()
+}
+
+// Negative: in-memory I/O, stdout/stderr, and WalkDir::new constructed before offload.
+pub async fn ok_stdout_write() {
+    let _ = std::io::stdout().write_all(b"ok\n");
+}
+
+pub async fn ok_stderr_write() {
+    let _ = std::io::stderr().write_all(b"ok\n");
+}
+
+pub async fn ok_cursor_read(cursor: &mut Cursor<Vec<u8>>) -> usize {
+    let mut s = String::new();
+    cursor.read_to_string(&mut s).unwrap_or(0)
+}
+
+pub async fn ok_slice_read(mut slice: &[u8]) -> usize {
+    let mut s = String::new();
+    slice.read_to_string(&mut s).unwrap_or(0)
+}
+
+pub async fn ok_vec_write(buf: &mut Vec<u8>) {
+    let _ = buf.write_all(b"ok");
+}
+
+pub async fn ok_walkdir_new_before_offload() {
+    let walker = walkdir::WalkDir::new(".");
+    let _ = std::thread::spawn(move || walker.into_iter().count());
+}
+"#;
+
+#[test]
+fn blocking_in_async_catches_std_io_handles_net_and_walk_models() {
+    let root = scratch_workspace("blocking-io-walk");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/walkdir/Cargo.toml",
+        "[package]\nname = \"walkdir\"\nversion = \"2.5.0\"\nedition = \"2024\"\n",
+    );
+    write_ws_file(&root, "stubs/walkdir/src/lib.rs", WALKDIR_STUB_SRC);
+    write_ws_file(
+        &root,
+        "stubs/globwalk/Cargo.toml",
+        "[package]\nname = \"globwalk\"\nversion = \"0.9.1\"\nedition = \"2024\"\n",
+    );
+    write_ws_file(&root, "stubs/globwalk/src/lib.rs", GLOBWALK_STUB_SRC);
+    write_ws_file(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nwalkdir = { path = \"../stubs/walkdir\" }\nglobwalk = { path = \"../stubs/globwalk\" }\n",
+    );
+    let mut app_src = BLOCKING_IO_WALK_APP_SRC.to_owned();
+    if cfg!(unix) {
+        app_src.push_str(
+            "\npub async fn bad_unix_stream_read(stream: &mut std::os::unix::net::UnixStream) -> usize {\n    let mut buf = [0u8; 8];\n    stream.read(&mut buf).unwrap_or(0)\n}\n",
+        );
+    }
+    write_ws_file(&root, "app/src/lib.rs", &app_src);
+
+    let diags = reports(root, "blocking-in-async");
+    let found: BTreeSet<String> = diags.iter().map(|d| d.key.clone()).collect();
+    let mut expected = BTreeSet::from([
+        "app::bad_buf_reader_tcp".to_owned(),
+        "app::bad_buf_writer_child".to_owned(),
+        "app::bad_child_stderr_read".to_owned(),
+        "app::bad_child_stdin_write".to_owned(),
+        "app::bad_child_stdout_read".to_owned(),
+        "app::bad_globwalk_build".to_owned(),
+        "app::bad_line_writer_tcp".to_owned(),
+        "app::bad_stdin_lock_read_line".to_owned(),
+        "app::bad_stdin_read".to_owned(),
+        "app::bad_tcp_connect_timeout".to_owned(),
+        "app::bad_tcp_listener_accept".to_owned(),
+        "app::bad_tcp_stream_read".to_owned(),
+        "app::bad_walkdir_for_loop".to_owned(),
+        "app::bad_walkdir_iter".to_owned(),
+        "app::bad_walkdir_next".to_owned(),
+    ]);
+    if cfg!(unix) {
+        expected.insert("app::bad_unix_stream_read".to_owned());
+    }
+    assert_eq!(found, expected);
+    assert!(
+        report(&diags, "app::bad_tcp_stream_read")
+            .message
+            .contains("<std::net::TcpStream as std::io::Read>::read"),
+        "{}",
+        report(&diags, "app::bad_tcp_stream_read").message
+    );
+}
+
+const GPUI_SCHEDULER_STUB_SRC: &str = r"pub struct Task<R>(pub Option<R>);
+
+impl<R> Task<R> {
+    pub fn detach(self) {}
+}
+
+pub struct Scheduler;
+
+impl Scheduler {
+    pub fn spawn<R>(&self, _fut: impl core::future::Future<Output = R> + 'static) -> Task<R> {
+        Task(None)
+    }
+}
+";
+
+const GPUI_DETACH_STUB_SRC: &str = r#"#[derive(Debug)]
+pub struct Released;
+
+impl std::fmt::Display for Released {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("released")
+    }
+}
+
+impl std::error::Error for Released {}
+
+pub struct WeakEntity<T>(pub Option<T>);
+impl<T> WeakEntity<T> {
+    pub fn update<R>(&mut self, f: impl FnOnce(&mut T) -> R) -> Result<R, Released> {
+        self.0.as_mut().map(f).ok_or(Released)
+    }
+}
+
+pub struct AsyncWindowContext;
+impl AsyncWindowContext {
+    pub fn update<R>(&self, f: impl FnOnce(&mut u32) -> R) -> Result<R, Released> {
+        let mut v = 0;
+        Ok(f(&mut v))
+    }
+}
+
+pub struct Task<R>(pub Option<R>);
+impl<R> Task<R> {
+    pub fn detach(self) {}
+}
+
+pub struct Context;
+impl Context {
+    pub fn spawn<Fut, R>(&self, _f: impl FnOnce(WeakEntity<u32>, AsyncWindowContext) -> Fut) -> Task<R>
+    where
+        Fut: core::future::Future<Output = R> + 'static,
+    {
+        Task(None)
+    }
+
+    pub fn spawn_in<Fut, R>(
+        &self,
+        _window: u32,
+        _f: impl FnOnce(WeakEntity<u32>, AsyncWindowContext) -> Fut,
+    ) -> Task<R>
+    where
+        Fut: core::future::Future<Output = R> + 'static,
+    {
+        Task(None)
+    }
+}
+
+pub struct BackgroundExecutor;
+impl BackgroundExecutor {
+    pub fn spawn<R>(&self, _fut: impl core::future::Future<Output = R> + 'static) -> Task<R> {
+        Task(None)
+    }
+}
+"#;
+
+const GPUI_DETACH_APP_SRC: &str = r#"async fn fallible_job() -> std::io::Result<usize> {
+    Ok(std::fs::read("a")?.len())
+}
+
+// Positive: real fallible errors detached via gpui::Task::detach / gpui_scheduler::Task::detach.
+pub fn bad_detach_io(cx: &gpui::Context) {
+    cx.spawn(async move |_, _| -> std::io::Result<()> {
+        let _ = std::fs::read("a")?;
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn bad_detach_mixed_normal_and_io(cx: &gpui::Context) {
+    cx.spawn(async move |mut e, _| -> Result<(), Box<dyn std::error::Error>> {
+        let _ = std::fs::read("a")?;
+        e.update(|n| *n += 1)?;
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn bad_detach_double_try(cx: &gpui::Context) {
+    cx.spawn(async move |mut e, _| -> Result<(), Box<dyn std::error::Error>> {
+        let _ = e.update(|_| std::fs::read("a"))??;
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn bad_detach_explicit_err(cx: &gpui::Context) {
+    cx.spawn(async move |mut e, _| -> Result<(), &'static str> {
+        if e.update(|n| *n += 1).is_err() {
+            return Err("failed");
+        }
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn bad_detach_scheduler_task(sched: &gpui_scheduler::Scheduler) {
+    sched
+        .spawn(async move { std::fs::read("a") })
+        .detach();
+}
+
+pub fn bad_detach_fn_call(bg: &gpui::BackgroundExecutor) {
+    bg.spawn(fallible_job()).detach();
+}
+
+pub fn bad_detach_spawn_in_fallible(cx: &gpui::Context) {
+    cx.spawn_in(0, async move |_, _| std::fs::read("a")).detach();
+}
+
+// Negative: detached tasks whose Result errors come ONLY from gpui normal_err calls,
+// plus infallible unit tasks and kept tasks.
+pub fn ok_detach_only_weak_update_try(cx: &gpui::Context) {
+    cx.spawn(async move |mut e, _| -> Result<(), gpui::Released> {
+        e.update(|n| *n += 1)?;
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn ok_detach_only_weak_update_tail(cx: &gpui::Context) {
+    cx.spawn(async move |mut e, _| e.update(|n| *n += 1))
+        .detach();
+}
+
+pub fn ok_detach_closure_async_block_only_normal_err(cx: &gpui::Context) {
+    cx.spawn(|mut e, _| async move {
+        e.update(|n| *n += 1)?;
+        Ok::<(), gpui::Released>(())
+    })
+    .detach();
+}
+
+pub fn ok_detach_spawn_in_only_window_update(cx: &gpui::Context) {
+    cx.spawn_in(0, async move |_, win| -> Result<(), gpui::Released> {
+        win.update(|n| *n += 1)?;
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn ok_detach_let_bound_only_normal_err(cx: &gpui::Context) {
+    let task = cx.spawn(async move |mut e, _| -> Result<(), gpui::Released> {
+        e.update(|n| *n += 1)?;
+        Ok(())
+    });
+    task.detach();
+}
+
+pub fn ok_detach_unit(cx: &gpui::Context) {
+    cx.spawn(async move |_, _| {}).detach();
+}
+
+pub fn ok_kept_fallible(cx: &gpui::Context) -> gpui::Task<std::io::Result<Vec<u8>>> {
+    cx.spawn(async move |_, _| std::fs::read("a"))
+}
+"#;
+
+#[test]
+fn detached_fallible_task_gpui_detach_and_normal_err_guardrail() {
+    let root = scratch_workspace("gpui-detach");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/gpui-scheduler/Cargo.toml",
+        "[package]\nname = \"gpui-scheduler\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/gpui-scheduler/src/lib.rs",
+        GPUI_SCHEDULER_STUB_SRC,
+    );
+    write_ws_file(
+        &root,
+        "stubs/gpui/Cargo.toml",
+        "[package]\nname = \"gpui\"\nversion = \"0.3.0\"\nedition = \"2024\"\n\n[dependencies]\ngpui-scheduler = { path = \"../gpui-scheduler\" }\n",
+    );
+    write_ws_file(&root, "stubs/gpui/src/lib.rs", GPUI_DETACH_STUB_SRC);
+    write_ws_file(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ngpui = { path = \"../stubs/gpui\" }\ngpui-scheduler = { path = \"../stubs/gpui-scheduler\" }\n",
+    );
+    write_ws_file(&root, "app/src/lib.rs", GPUI_DETACH_APP_SRC);
+
+    let found: BTreeSet<String> = reports(root, "detached-fallible-task")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "app::bad_detach_double_try".to_owned(),
+            "app::bad_detach_explicit_err".to_owned(),
+            "app::bad_detach_fn_call".to_owned(),
+            "app::bad_detach_io".to_owned(),
+            "app::bad_detach_mixed_normal_and_io".to_owned(),
+            "app::bad_detach_scheduler_task".to_owned(),
+            "app::bad_detach_spawn_in_fallible".to_owned(),
+>>>>>>> 1212b13 (fix: async blocking precision, std I/O handles, and gpui/tokio task models (audit batch 3))
+        ])
+    );
+}
+
+#[test]
+<<<<<<< HEAD
 fn audit_batch_2_silent_error_fp_and_fn_fixes() {
     let found = reports(workspace("audit2_silent_error", None), "silent-error");
     let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
@@ -7306,5 +7994,78 @@ fn audit_batch_2_log_and_swallow_benign_output_main_effect() {
             "audit2_log_swallow::pos_followed_by_stderr_write_all std::fs::remove_file",
             "audit2_log_swallow::pos_followed_by_stdout_writeln std::fs::write",
         ])
+=======
+fn held_across_await_catches_tokio_watch_ref() {
+    let root = scratch_workspace("tokio-watch-ref");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/tokio/Cargo.toml",
+        "[package]\nname = \"tokio\"\nversion = \"1.40.0\"\nedition = \"2024\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/tokio/src/lib.rs",
+        r"pub mod sync {
+    pub mod watch {
+        use std::ops::Deref;
+
+        pub struct Receiver<T>(pub T);
+        pub struct Ref<'a, T>(&'a T);
+
+        impl<T> Receiver<T> {
+            pub fn borrow(&self) -> Ref<'_, T> {
+                Ref(&self.0)
+            }
+        }
+
+        impl<T> Deref for Ref<'_, T> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                self.0
+            }
+        }
+    }
+}
+",
+    );
+    write_ws_file(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ntokio = { path = \"../stubs/tokio\" }\n",
+    );
+    write_ws_file(
+        &root,
+        "app/src/lib.rs",
+        r"use tokio::sync::watch::Receiver;
+
+async fn yield_now() {}
+
+pub async fn bad_watch_ref_held(rx: &Receiver<u32>) -> u32 {
+    let r = rx.borrow();
+    yield_now().await;
+    *r
+}
+
+pub async fn ok_watch_ref_dropped(rx: &Receiver<u32>) -> u32 {
+    let val = *rx.borrow();
+    yield_now().await;
+    val
+}
+",
+    );
+
+    let found: BTreeSet<String> = reports(root, "held-across-await")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from(["app::bad_watch_ref_held:tokio::sync::watch::Ref".to_owned()])
+>>>>>>> 1212b13 (fix: async blocking precision, std I/O handles, and gpui/tokio task models (audit batch 3))
     );
 }

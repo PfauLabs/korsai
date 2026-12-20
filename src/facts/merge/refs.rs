@@ -20,6 +20,7 @@ type RefDedupKey = (
     WireAccess,
     Option<WireAccess>,
     bool,
+    bool,
 );
 
 #[derive(Default)]
@@ -122,6 +123,7 @@ impl Merger {
                 raw.access,
                 raw.result,
                 raw.flags.contains(RefFlags::FOREIGN_MACRO),
+                raw.flags.contains(RefFlags::IN_ASYNC),
             );
             if role == Role::Normal && krate.is_test_harness && accum.seen_prod.contains(&dedup_key)
             {

@@ -1,0 +1,9 @@
+[crate]
+name = "walkdir"
+version = "*"
+
+[blocking]
+calls = [
+    "walkdir::IntoIter::next",
+    "walkdir::WalkDir::into_iter",
+]

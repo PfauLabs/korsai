@@ -19,6 +19,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("eyre", include_str!("../../../models/eyre.toml")),
     ("flume", include_str!("../../../models/flume.toml")),
     ("futures", include_str!("../../../models/futures.toml")),
+    ("globwalk", include_str!("../../../models/globwalk.toml")),
     ("gpui", include_str!("../../../models/gpui.toml")),
     ("hmac", include_str!("../../../models/hmac.toml")),
     ("hyper", include_str!("../../../models/hyper.toml")),
@@ -63,4 +64,5 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ),
     ("ureq", include_str!("../../../models/ureq.toml")),
     ("url", include_str!("../../../models/url.toml")),
+    ("walkdir", include_str!("../../../models/walkdir.toml")),
 ];
