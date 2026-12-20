@@ -348,7 +348,7 @@ jobs:
             *-*) EXTRA_FLAGS+=(--prerelease) ;;
           esac
 
-          gh release create "v${VERSION}" release-assets/* install.sh \
+          gh release create "v${VERSION}" release-assets/* install.sh install.ps1 \
             --title "v${VERSION}" \
             --notes-file release-patch/release-notes.md \
             "${EXTRA_FLAGS[@]}"

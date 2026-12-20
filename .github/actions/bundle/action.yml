@@ -65,10 +65,17 @@ runs:
         BUNDLE: dist/korsai-${{ inputs.version }}-${{ inputs.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
       run: .github/scripts/smoke-bundle.sh "${BUNDLE}"
 
-    # install.sh is for macOS and Linux; Windows users unpack the .zip.
+    # install.sh is for macOS and Linux; install.ps1 is for Windows.
     - name: Install the bundle with install.sh from a local release mirror
       if: runner.os != 'Windows'
       shell: bash
       env:
         BUNDLE: dist/korsai-${{ inputs.version }}-${{ inputs.target }}.tar.gz
       run: .github/scripts/test-install.sh "${BUNDLE}"
+
+    - name: Install the bundle with install.ps1 from a local release mirror
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        BUNDLE: dist/korsai-${{ inputs.version }}-${{ inputs.target }}.zip
+      run: .github/scripts/test-install.ps1 $env:BUNDLE

@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Standalone Windows PowerShell installer (`install.ps1`), verifying SHA-256 checksums, checking the `.korsai-install` directory marker before replacing an existing install, and adding `bin\` to the user `PATH`.
+
 ## [0.12.1] - 2026-12-20
 
 ### Changed
