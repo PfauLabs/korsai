@@ -6988,8 +6988,8 @@ fn panic_reachable_reports_expanded_code_once() {
     fs::write(
         remapped.join(".cargo/config.toml"),
         format!(
-            "[build]\nrustflags = [\"--remap-path-prefix={}=/remapped\"]\n",
-            fs::canonicalize(&remapped).unwrap().display()
+            "[build]\nrustflags = ['--remap-path-prefix={}=/remapped']\n",
+            korsai::wire::canonicalize(&remapped).unwrap().display()
         ),
     )
     .unwrap();
