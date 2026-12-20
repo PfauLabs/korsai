@@ -14,7 +14,7 @@ atuin,gold,application,,https://github.com/atuinsh/atuin,v18.28.0,fb681dc1252676
 lemmy,gold,application,,https://github.com/LemmyNet/lemmy,0.19.22,12c347a8a1d9b18918d2fd960fdcfb94b0853e1b,,async (actix) server
 vector,gold,application,,https://github.com/vectordotdev/vector,v0.63.0,62db166791160b8fc567e127fc2bd4de55cfe665,,very large async workspace; needs protoc and system libraries
 StartripAI_claw_code,slop,application,,https://github.com/StartripAI/claw_code,HEAD,e78f1d9dc076ef487470d611223610f805a18d2a,,AI-generated; HEAD pinned 2026-12-13
-wulawulu_learn-claude-code-rs,slop,application,nightly,https://github.com/wulawulu/learn-claude-code-rs,HEAD,2981fc1b6ec3c45843d89412292b6b15505665e3,,AI-generated; HEAD pinned 2026-12-13
-srothgan_claude-code-rust,slop,application,,https://github.com/srothgan/claude-code-rust,HEAD,df807698a7357b882436cf9be44290493e320945,,AI-generated; HEAD pinned 2026-12-13
 ultraworkers_claw-code,slop,application,,https://github.com/ultraworkers/claw-code,HEAD,96f4e6c7cd96c935c08abc720fd373db16afe706,,AI-generated; HEAD pinned 2026-12-13
 2AMLogic_vibesql,slop,application,,https://github.com/2AMLogic/vibesql,HEAD,b2a3d37d0804f8e067ff50533e762706427a068a,,AI-generated; HEAD pinned 2026-12-13
+rokartur_rscode,slop,application,,https://github.com/rokartur/rscode,HEAD,514698a1ae2f02cf8dda7e6a852394c17303edc2,native,AI-generated VS Code rewrite in Rust (GPUI)
+horizon-rust_horizon,slop,application,,https://github.com/horizon-rust/horizon,HEAD,c2fa48c53ba54f2202b08cdba0fbcaf7ced29711,,AI-generated Minecraft rewrite in Rust
