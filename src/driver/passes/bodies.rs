@@ -55,10 +55,7 @@ pub fn collect<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>) -> Vec<RawB
             if index == 0
                 && let Some(tag) = abstract_self
             {
-                print.node(|print| {
-                    print.text("abstract_self");
-                    print.text(tag);
-                });
+                print.abstract_self_input(tag, input);
             } else {
                 print.visit_ty_unambig(input);
             }
@@ -211,6 +208,24 @@ impl<'a, 'tcx> Fingerprint<'a, 'tcx> {
 
     fn finish(&mut self) -> (u64, u64) {
         self.frames.pop().map_or((0, 0), Frame::finish)
+    }
+
+    /// Hash an unused `&self`/`&mut self`/`self` receiver abstractly in `exact` so identical
+    /// cross-crate trait impl methods match, while keeping concrete `Self` in `near` so distinct
+    /// impls that only share literal-erased structure (e.g. `Command::examples`) do not collide.
+    fn abstract_self_input(&mut self, tag: &str, input: &'tcx hir::Ty<'tcx>) {
+        let mut exact_only = Frame::new();
+        exact_only.exact = exact_only
+            .exact
+            .field(b"abstract_self")
+            .field(tag.as_bytes());
+        let (exact_h, _) = exact_only.finish();
+        self.frames.push(Frame::new());
+        self.visit_ty_unambig(input);
+        let (_, near_h) = self.frames.pop().map_or((0, 0), Frame::finish);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.children.push((exact_h, near_h));
+        }
     }
 
     fn node(&mut self, visit: impl FnOnce(&mut Self)) {

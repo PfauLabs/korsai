@@ -333,6 +333,7 @@ enum Likeness {
 /// and for large bodies also up to literal values and the order of commutative operands.
 pub fn bodies(program: &Program) -> Vec<Diagnostic> {
     let mut near: BTreeMap<u64, Vec<BodyHash>> = BTreeMap::new();
+    let mut eligible: Vec<BodyHash> = Vec::new();
     for body in &program.body_hashes {
         if body.size >= MIN_EXACT_SIZE
             && program
@@ -340,9 +341,11 @@ pub fn bodies(program: &Program) -> Vec<Diagnostic> {
                 .is_some_and(|item| handwritten(program, item))
         {
             near.entry(body.near).or_default().push(*body);
+            eligible.push(*body);
         }
     }
     let mut diagnostics = Vec::new();
+    let mut covered: HashSet<ItemId> = HashSet::new();
     for group in near.into_values() {
         if group.len() < 2 {
             continue;
@@ -359,17 +362,21 @@ pub fn bodies(program: &Program) -> Vec<Diagnostic> {
             } else {
                 Likeness::Near
             };
-            diagnostics.extend(body_diagnostic(program, &group, likeness));
-            continue;
+            if let Some(diag) = body_diagnostic(program, &group, likeness) {
+                covered.extend(group.iter().map(|body| body.item));
+                diagnostics.push(diag);
+            }
         }
-        let mut exact: BTreeMap<u64, Vec<BodyHash>> = BTreeMap::new();
-        for body in group {
+    }
+    let mut exact: BTreeMap<u64, Vec<BodyHash>> = BTreeMap::new();
+    for body in eligible {
+        if !covered.contains(&body.item) {
             exact.entry(body.exact).or_default().push(body);
         }
-        for copies in exact.into_values() {
-            if copies.len() >= 2 && packages(program, &copies).len() > 1 {
-                diagnostics.extend(body_diagnostic(program, &copies, Likeness::Identical));
-            }
+    }
+    for copies in exact.into_values() {
+        if copies.len() >= 2 && packages(program, &copies).len() > 1 {
+            diagnostics.extend(body_diagnostic(program, &copies, Likeness::Identical));
         }
     }
     diagnostics

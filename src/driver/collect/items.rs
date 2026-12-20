@@ -704,15 +704,12 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                     !is_async
                         && hir_util::is_async_like(self.tcx, local_did, self.tcx.hir_body(*body)),
                 );
-                let exported_conversion_trait = trait_impl
-                    && impl_target_is_exported(self.tcx, impl_did)
-                    && self.tcx.impl_opt_trait_ref(impl_did).is_some_and(|tr| {
-                        let trait_did = tr.instantiate_identity().skip_normalization().def_id;
-                        self.tcx
-                            .is_diagnostic_item(rustc_span::sym::TryFrom, trait_did)
-                            || (self.tcx.crate_name(trait_did.krate) == rustc_span::sym::core
-                                && self.tcx.item_name(trait_did).as_str() == "FromStr")
-                    });
+                let exported_conversion_trait = is_exported_conversion_trait(
+                    self.tcx,
+                    impl_did,
+                    trait_impl,
+                    raw.flags.contains(ItemFlags::FROM_MACRO),
+                );
                 raw.flags.set(
                     ItemFlags::STRINGLY_ERROR,
                     (public || exported_conversion_trait)
@@ -948,6 +945,33 @@ impl Definitions<'_> {
             .or_insert_with(|| lex_code_tokens(src));
         has_cfg_sibling_in_tokens(src, tokens, active_line, kind, name)
     }
+}
+
+fn is_exported_conversion_trait(
+    tcx: TyCtxt<'_>,
+    impl_did: DefId,
+    trait_impl: bool,
+    from_macro: bool,
+) -> bool {
+    trait_impl
+        && !from_macro
+        && impl_target_is_exported(tcx, impl_did)
+        && tcx.impl_opt_trait_ref(impl_did).is_some_and(|tr| {
+            let trait_ref = tr.instantiate_identity().skip_normalization();
+            let trait_did = trait_ref.def_id;
+            if tcx.is_diagnostic_item(rustc_span::sym::TryFrom, trait_did) {
+                // `TryFrom<String, Error = String>` / `TryFrom<&str, Error = &str>`
+                // returns ownership of the rejected input, not an error message.
+                !trait_ref
+                    .args
+                    .types()
+                    .nth(1)
+                    .is_some_and(|input| errors::is_string_type(tcx, input))
+            } else {
+                tcx.crate_name(trait_did.krate) == rustc_span::sym::core
+                    && tcx.item_name(trait_did).as_str() == "FromStr"
+            }
+        })
 }
 
 fn lex_code_tokens(src: &str) -> Vec<CodeToken> {

@@ -7214,6 +7214,7 @@ fn audit_b1_fp4_dependency_for_one_item_coupling_and_macro_refs() {
         None,
         &["dependency-for-one-item app -> dep_clean"],
     )]);
+}
 
 // === Audit Batch 2 ===
 

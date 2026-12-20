@@ -9,6 +9,27 @@ All notable changes to `korsai` are documented here. The format follows
 ### Added
 
 - Standalone Windows PowerShell installer (`install.ps1`), verifying SHA-256 checksums, checking the `.korsai-install` directory marker before replacing an existing install, and adding `bin\` to the user `PATH`.
+- Built-in Crate Models for `walkdir` and `globwalk` (`blocking-in-async`), `gpui::Task::detach` (`detached-fallible-task`, skipping `normal_err`-only tasks), and `tokio::sync::watch::Ref` (`held-across-await`).
+- `silent-error` now also catches silent `let Ok(..) = ... else { return / continue / return Default }`, `let _ = writeln!(file, ...)` / `write!(out, ...).ok()` on fallible writers, expression-position `Err(_) => Ok(())` / `Default::default()` / `Vec::new()` / `String::new()`, and bare `Err(_) => return`.
+- `blocking-in-async` now also catches blocking `std::io::{Read, Write, BufRead, Seek}` on `Stdin`, `ChildStdin`/`ChildStdout`/`ChildStderr`, `TcpStream`, and `UnixStream`, plus `TcpStream::connect_timeout` and `TcpListener::accept`.
+- `stringly-matched-error` now tracks workspace `Error`-typed parameters and 1-hop caller→callee `&str` helper functions; `stringly-error` now checks exported non-macro `FromStr` and non-ownership-returning `TryFrom` impls; `duplicate-body` matches exact cross-crate methods that do not use `self`; `fake-implementation` detects constant struct and `serde_json::json!({...})` placeholder returns; `panic-reachable-from-pub` traces `std::thread_local!` initializers and `slice::sort*` calls to workspace `Ord` impls; `single-instantiation-generic` no longer lets manual `Clone`/`Default` impls on a private struct mark its generics open.
+
+### Changed
+
+- `unwired-code`, `pub-without-workspace-user`, `single-impl-trait`, `single-instantiation-generic`, and `overwide-bound` now align with `inert-config-field` by treating libraries in workspaces with binaries as external public API only when crates.io-publishable (`description` + `license` or explicit `publish`), while preserving standalone library workspaces.
+
+### Fixed
+
+- `test-only-api`: publishable registry libraries enabling their own optional features in `[dev-dependencies]` (e.g. `serde`, `static`, `tzdb`) are no longer misclassified as test-only APIs.
+- `unwired-code`: `#[allow(dead_code)]` no longer un-exempts exported public library APIs; type aliases and `where`-clause types referenced in live `impl` headers are kept alive instead of auto-deleted; library crates backing uncompiled `required-features` `[[bin]]` targets keep their exported entry points alive.
+- `inert-config-field`: exempted clap parse-time declarative flags (`()` unit flags, `overrides_with`, `conflicts_with`, `requires`, `group`, and fields referenced by sibling `default_value_if*`) and explicitly constructed `Serialize` output struct fields.
+- `error-source-erasure`: removed unrelated enum-variant fallback matching and stopped suggesting impossible `std::io::Error::other(e)` replacements when `format!` attaches context text or preserves a specific `ErrorKind`.
+- `single-impl-trait`: stopped treating `dyn Trait` as a concrete type or discarding stateless unit-struct impls in `&[&dyn Trait]` dispatch tables, and exempted single compiled impls behind target/feature `#[cfg(...)]` gates.
+- `blocking-in-async`: matched `rayon-core` (`rayon_core::spawn*`) offload functions in `models/rayon.toml` and excluded synchronous preambles before `async move` in `ASYNC_LIKE` functions.
+- `silent-error` & `log-and-swallow`: exempted discards inside `return Err(...)`, guarded `Err` match arms, `.ok_or(..)` tails, catch-all `Err(_)` arms after guarded/propagating `Err` arms, diverging `.unwrap_or_else(|_| -> !)` closures, `SendTimeoutError`, unit `Result<(), RecvError>` drop barriers, consecutive discards sharing an intent comment, and `std::path::absolute` / `{fs_err,dunce}::canonicalize`; benign `fmt::Error`/`Stdout`/`Stderr` writes no longer defeat `log-and-swallow`'s `main_effect`.
+- `time-in-test`: recognized workspace `Instant` newtype wrappers in deadline checks, counter-bounded `loop`/`while` retry loops, and `#[ignore]` on custom `#[test]` proc-macros.
+- `panic-reachable-from-pub` & `unwrap-on-lookup`: recognized `str::{floor_char_boundary, ceil_char_boundary}`, `find(pat)` + `pat.len()`, `Option::is_some_and`/`map` with `as_bytes()`, `Vec::pop`/`.into_iter()` guards, and excluded `#[doc(hidden)]` items from seeding public API roots.
+- `dependency-for-one-item`, `accessor-beside-pub-field`, `shim-reexport`, `bool-literal-argument`, `field-leak`, and `single-instantiation-generic`: guarded coupled/private-referencing moves and counted unindexed macro-generated cross-crate refs; prevented destructive `narrow_pub` auto-fixes when fields are wider than accessors and skipped `dev_only_packages`; checked `effective_visibilities` on `pub use`/`pub type`; exempted single-bool builder/setter methods; avoided suggesting "make private" on already-private fields and exempted chaining lock setters; parenthesized `&mut (dyn A + B)` in suggested types.
 
 ## [0.12.1] - 2026-12-20
 

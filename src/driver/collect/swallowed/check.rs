@@ -440,6 +440,14 @@ fn returns_err_after<'tcx>(
     }) else {
         return false;
     };
+    let is_if_let_fallback = matches!(
+        block.stmts[at].kind,
+        StmtKind::Semi(expr) | StmtKind::Expr(expr)
+            if matches!(
+                expr.kind,
+                ExprKind::If(cond, _, None) if matches!(cond.kind, ExprKind::Let(_))
+            )
+    );
     for stmt in &block.stmts[at + 1..] {
         if let StmtKind::Semi(expr) | StmtKind::Expr(expr) = stmt.kind {
             match expr.kind {
@@ -453,7 +461,7 @@ fn returns_err_after<'tcx>(
                 _ => {}
             }
         }
-        if stmt_has_non_err_ret(tcx, typeck, stmt) {
+        if !is_if_let_fallback && stmt_has_non_err_ret(tcx, typeck, stmt) {
             return false;
         }
     }
@@ -1313,15 +1321,23 @@ fn silent_err_arm_kind<'tcx>(
         }
         return None;
     }
-    // Single-expression fallback value (never multi-statement blocks or `None`).
+    // Single-expression fallback value (never multi-statement blocks, `None`, or `Ok((input, None))`).
     if !inner.contains(';')
         && let Some(value) = single_expr_body(arm.body)
-        && (hir_util::is_lang_ctor(tcx, typeck, value, LangItem::ResultOk)
-            || is_default_or_empty_call(tcx, typeck, value))
+        && (is_unit_ok(tcx, typeck, value) || is_default_or_empty_call(tcx, typeck, value))
     {
         return Some(SilentArmKind::Fallback);
     }
     None
+}
+
+fn is_unit_ok<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> bool {
+    hir_util::is_lang_ctor(tcx, typeck, expr, LangItem::ResultOk)
+        && matches!(expr.kind, ExprKind::Call(_, [arg]) if matches!(arg.kind, ExprKind::Tup([])))
 }
 
 fn starts_with_keyword(text: &str, keyword: &str) -> bool {
