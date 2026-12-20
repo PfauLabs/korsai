@@ -13,16 +13,17 @@ use rustc_hir::{
     StmtKind, UnOp,
 };
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
-use rustc_span::Span;
+use rustc_span::{Span, sym};
 
-use korsai::wire::{CrateFacts, RawErrorTextMatch};
+use korsai::wire::{CrateFacts, RawErrorTextCall, RawErrorTextMatch, RawErrorTextParamMatch};
 
 use crate::access;
 use crate::errors;
 use crate::files::one_line;
 use crate::hir_util;
+use crate::paths;
 use crate::types;
-use crate::walk::{Collector, Cx};
+use crate::walk::{Collector, Cx, Function};
 
 /// How much of an inspection the finding quotes.
 const QUOTED: usize = 60;
@@ -58,9 +59,13 @@ struct Origin<'tcx> {
 pub struct ErrorTextMatches<'tcx> {
     /// Locals bound to a `Result` of a workspace function.
     results: HashMap<HirId, Origin<'tcx>>,
-    /// Locals bound to such an error, or to its text.
+    /// Locals bound to such an error, a workspace error parameter, or their text.
     errors: HashMap<HirId, Origin<'tcx>>,
+    /// Locals bound to a `&str`/`String` parameter of a workspace function (or derived text).
+    text_params: HashMap<HirId, (DefId, u32)>,
     found: Vec<RawErrorTextMatch>,
+    helper_calls: Vec<RawErrorTextCall>,
+    param_matches: Vec<RawErrorTextParamMatch>,
 }
 
 impl<'tcx> ErrorTextMatches<'tcx> {
@@ -157,6 +162,89 @@ impl<'tcx> ErrorTextMatches<'tcx> {
         }
     }
 
+    /// The `&str`/`String` parameter of a workspace function that `expr` is derived from.
+    fn text_param_origin(&self, expr: &'tcx Expr<'tcx>) -> Option<(DefId, u32)> {
+        match expr.kind {
+            ExprKind::AddrOf(_, _, inner)
+            | ExprKind::Unary(UnOp::Deref, inner)
+            | ExprKind::DropTemps(inner) => self.text_param_origin(inner),
+            ExprKind::MethodCall(segment, receiver, args, _)
+                if args.is_empty() && KEEPS_TEXT.contains(&segment.ident.as_str()) =>
+            {
+                self.text_param_origin(receiver)
+            }
+            ExprKind::Path(QPath::Resolved(None, path)) => match path.res {
+                Res::Local(binding) => self.text_params.get(&binding).copied(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The `&str`/`String` parameter of a workspace function that `expr` is, when its type is text.
+    fn inspected_text_param(
+        &self,
+        cx: &Cx<'_, 'tcx>,
+        typeck: &TypeckResults<'tcx>,
+        expr: &'tcx Expr<'tcx>,
+    ) -> Option<(DefId, u32)> {
+        if !is_text(cx.tcx, typeck.expr_ty_adjusted(expr)) {
+            return None;
+        }
+        self.text_param_origin(expr)
+    }
+
+    fn record_helper_call(
+        &mut self,
+        cx: &mut Cx<'_, 'tcx>,
+        at: Span,
+        callee: DefId,
+        param_index: u32,
+        origin: Origin<'tcx>,
+    ) {
+        let (Some(callee), Some(producer), Some(site)) = (
+            cx.keys.key_for_def(callee),
+            cx.keys.key_for_def(origin.producer),
+            cx.position(at),
+        ) else {
+            return;
+        };
+        self.helper_calls.push(RawErrorTextCall {
+            file: site.file,
+            module: cx.scope.module(),
+            holder: cx.scope.holder(),
+            callee,
+            param_index,
+            producer,
+            error: types::path_text(cx.tcx, origin.error),
+        });
+    }
+
+    fn record_param_match(
+        &mut self,
+        cx: &mut Cx<'_, 'tcx>,
+        at: Span,
+        callee: DefId,
+        param_index: u32,
+        method: &str,
+    ) {
+        let (Some(callee), Some(site)) = (cx.keys.key_for_def(callee), cx.position(at)) else {
+            return;
+        };
+        self.param_matches.push(RawErrorTextParamMatch {
+            file: site.file,
+            line: site.line,
+            column: site.column,
+            end: site.end,
+            module: cx.scope.module(),
+            holder: cx.scope.holder(),
+            callee,
+            param_index,
+            method: method.to_owned(),
+            code: one_line(cx.tcx, at, QUOTED).unwrap_or_default(),
+        });
+    }
+
     fn record(&mut self, cx: &mut Cx<'_, 'tcx>, at: Span, origin: Origin<'tcx>, method: &str) {
         let Some(producer) = cx.keys.key_for_def(origin.producer) else {
             return;
@@ -180,6 +268,29 @@ impl<'tcx> ErrorTextMatches<'tcx> {
 }
 
 impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
+    fn function(&mut self, cx: &mut Cx<'_, 'tcx>, function: &Function<'_, 'tcx>) {
+        if cx.scope.is_test() || !cx.tcx.has_typeck_results(function.def_id) {
+            return;
+        }
+        let typeck = cx.tcx.typeck(function.def_id);
+        let fn_did = function.def_id.to_def_id();
+        let fn_has_key = cx.keys.key_for_def(fn_did).is_some();
+        for (idx, param) in function.body.params.iter().enumerate() {
+            let PatKind::Binding(_, binding, _, None) = param.pat.kind else {
+                continue;
+            };
+            let param_ty = typeck.pat_ty(param.pat);
+            if let Some((producer, error)) = workspace_error_param(cx, param_ty) {
+                self.errors.insert(binding, Origin { producer, error });
+            } else if fn_has_key
+                && is_text(cx.tcx, param_ty)
+                && let Ok(param_index) = u32::try_from(idx)
+            {
+                self.text_params.insert(binding, (fn_did, param_index));
+            }
+        }
+    }
+
     fn stmt(&mut self, cx: &mut Cx<'_, 'tcx>, stmt: &'tcx hir::Stmt<'tcx>) {
         let StmtKind::Let(local) = stmt.kind else {
             return;
@@ -203,6 +314,8 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
             self.errors.insert(binding, origin);
         } else if let Some(origin) = self.result_origin(cx, typeck, init) {
             self.results.insert(binding, origin);
+        } else if let Some(param_origin) = self.text_param_origin(init) {
+            self.text_params.insert(binding, param_origin);
         }
     }
 
@@ -219,16 +332,31 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
                     for arm in arms {
                         self.bind_err(cx, typeck, arm.pat, origin);
                     }
-                } else if let Some(origin) = self.inspected_text(cx, typeck, scrutinee)
-                    && arms.iter().any(|arm| has_str_literal(arm.pat))
-                {
+                } else if arms.iter().any(|arm| has_str_literal(arm.pat)) {
                     let head = expr.span.with_hi(scrutinee.span.hi());
-                    self.record(cx, head, origin, "match");
+                    if let Some(origin) = self.inspected_text(cx, typeck, scrutinee) {
+                        self.record(cx, head, origin, "match");
+                    } else if let Some((callee, param_idx)) =
+                        self.inspected_text_param(cx, typeck, scrutinee)
+                    {
+                        self.record_param_match(cx, head, callee, param_idx, "match");
+                    }
                 }
             }
             ExprKind::Let(let_expr) => {
                 if let Some(origin) = self.result_origin(cx, typeck, let_expr.init) {
                     self.bind_err(cx, typeck, let_expr.pat, origin);
+                }
+            }
+            ExprKind::Call(callee, args) => {
+                if let Some(callee_did) = resolve_workspace_callee(cx, typeck, expr, Some(callee)) {
+                    for (idx, arg) in args.iter().enumerate() {
+                        if let Some(origin) = self.inspected_text(cx, typeck, arg)
+                            && let Ok(param_index) = u32::try_from(idx)
+                        {
+                            self.record_helper_call(cx, expr.span, callee_did, param_index, origin);
+                        }
+                    }
                 }
             }
             ExprKind::MethodCall(segment, receiver, args, _) => {
@@ -238,10 +366,25 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
                     && let Some(origin) = self.result_origin(cx, typeck, receiver)
                 {
                     self.bind_closure_param(cx, arg, origin);
-                } else if SEARCHES.contains(&name)
-                    && let Some(origin) = self.inspected_text(cx, typeck, receiver)
-                {
-                    self.record(cx, expr.span, origin, name);
+                } else if SEARCHES.contains(&name) {
+                    if let Some(origin) = self.inspected_text(cx, typeck, receiver) {
+                        self.record(cx, expr.span, origin, name);
+                    } else if let Some((callee, param_idx)) =
+                        self.inspected_text_param(cx, typeck, receiver)
+                    {
+                        self.record_param_match(cx, expr.span, callee, param_idx, name);
+                    }
+                } else if let Some(callee_did) = resolve_workspace_callee(cx, typeck, expr, None) {
+                    if let Some(origin) = self.inspected_text(cx, typeck, receiver) {
+                        self.record_helper_call(cx, expr.span, callee_did, 0, origin);
+                    }
+                    for (idx, arg) in args.iter().enumerate() {
+                        if let Some(origin) = self.inspected_text(cx, typeck, arg)
+                            && let Ok(param_index) = u32::try_from(idx + 1)
+                        {
+                            self.record_helper_call(cx, expr.span, callee_did, param_index, origin);
+                        }
+                    }
                 }
             }
             ExprKind::Binary(op, left, right) => {
@@ -250,15 +393,21 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
                     BinOpKind::Ne => "!=",
                     _ => return,
                 };
-                let origin = if is_str_literal(right) {
-                    self.inspected_text(cx, typeck, left)
+                let target = if is_str_literal(right) {
+                    Some(left)
                 } else if is_str_literal(left) {
-                    self.inspected_text(cx, typeck, right)
+                    Some(right)
                 } else {
                     None
                 };
-                if let Some(origin) = origin {
-                    self.record(cx, expr.span, origin, method);
+                if let Some(target) = target {
+                    if let Some(origin) = self.inspected_text(cx, typeck, target) {
+                        self.record(cx, expr.span, origin, method);
+                    } else if let Some((callee, param_idx)) =
+                        self.inspected_text_param(cx, typeck, target)
+                    {
+                        self.record_param_match(cx, expr.span, callee, param_idx, method);
+                    }
                 }
             }
             _ => {}
@@ -267,7 +416,57 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
 
     fn finish(self: Box<Self>, facts: &mut CrateFacts) {
         facts.error_text_matches = self.found;
+        facts.error_text_calls = self.helper_calls;
+        facts.error_text_param_matches = self.param_matches;
     }
+}
+
+/// If `ty` (after peeling `&`, `&mut`, `Box`, `Arc`) is a workspace type implementing
+/// `std::error::Error`, returns its `DefId` and peeled type. External crate errors return `None`.
+fn workspace_error_param<'tcx>(cx: &Cx<'_, 'tcx>, mut ty: Ty<'tcx>) -> Option<(DefId, Ty<'tcx>)> {
+    loop {
+        ty = ty.peel_refs();
+        match ty.kind() {
+            ty::Adt(adt, args)
+                if adt.is_box() || cx.tcx.is_diagnostic_item(sym::Arc, adt.did()) =>
+            {
+                ty = args.type_at(0);
+            }
+            _ => break,
+        }
+    }
+    let ty::Adt(adt, _) = ty.kind() else {
+        return None;
+    };
+    let did = adt.did();
+    if !cx.keys.is_workspace_def(did)
+        || !errors::is_chain_type(cx.tcx, ty, cx.models)
+        || cx.keys.key_for_def(did).is_none()
+    {
+        return None;
+    }
+    Some((did, ty))
+}
+
+/// Resolves a function or method call to a workspace function definition (including monomorphic
+/// workspace trait impls).
+fn resolve_workspace_callee<'tcx>(
+    cx: &Cx<'_, 'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    call_expr: &'tcx Expr<'tcx>,
+    callee_expr: Option<&'tcx Expr<'tcx>>,
+) -> Option<DefId> {
+    let raw_did = match callee_expr {
+        Some(callee) => paths::fn_def(typeck, callee)?,
+        None => hir_util::call_def_id(typeck, call_expr)?,
+    };
+    let args_hir_id = callee_expr.map_or(call_expr.hir_id, |c| c.hir_id);
+    if let Some(resolved) =
+        hir_util::resolve_workspace_impl(cx.tcx, cx.keys, typeck, raw_did, args_hir_id)
+    {
+        return Some(resolved);
+    }
+    cx.keys.is_workspace_def(raw_did).then_some(raw_did)
 }
 
 /// The local that an `Err(e)` pattern binds.

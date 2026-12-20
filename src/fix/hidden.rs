@@ -62,6 +62,7 @@ pub struct PackageManifest {
 
 impl PackageManifest {
     fn parse(text: &str) -> Self {
+        // Ignore malformed manifests; fall back to an empty manifest.
         let Ok(manifest) = toml::from_str::<CargoManifest>(text) else {
             return Self::default();
         };

@@ -703,9 +703,20 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                     !is_async
                         && hir_util::is_async_like(self.tcx, local_did, self.tcx.hir_body(*body)),
                 );
+                let exported_conversion_trait = trait_impl
+                    && impl_target_is_exported(self.tcx, impl_did)
+                    && self.tcx.impl_opt_trait_ref(impl_did).is_some_and(|tr| {
+                        let trait_did = tr.instantiate_identity().skip_normalization().def_id;
+                        self.tcx
+                            .is_diagnostic_item(rustc_span::sym::TryFrom, trait_did)
+                            || (self.tcx.crate_name(trait_did.krate) == rustc_span::sym::core
+                                && self.tcx.item_name(trait_did).as_str() == "FromStr")
+                    });
                 raw.flags.set(
                     ItemFlags::STRINGLY_ERROR,
-                    public && !ffi && errors::is_stringly_error_fn(self.tcx, local_did, is_async),
+                    (public || exported_conversion_trait)
+                        && !ffi
+                        && errors::is_stringly_error_fn(self.tcx, local_did, is_async),
                 );
             }
             self.out.items.push(raw);

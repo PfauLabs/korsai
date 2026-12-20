@@ -277,7 +277,7 @@ impl<'tcx> Finder<'_, 'tcx> {
             return;
         }
         let Some(holds) = self
-            .holds_source(owner, target, source)
+            .holds_source(owner, target, conversion, at, sink, &via)
             .or_else(|| sink.and_then(|sink| self.sibling_taking_error(sink)))
         else {
             return;
@@ -568,9 +568,13 @@ impl<'tcx> Finder<'_, 'tcx> {
         &self,
         owner: LocalDefId,
         target: Ty<'tcx>,
-        source: Ty<'tcx>,
+        conversion: &Conversion<'tcx>,
+        at: HirId,
+        sink: Option<&'tcx Expr<'tcx>>,
+        via: &str,
     ) -> Option<String> {
         let tcx = self.tcx;
+        let source = conversion.source;
         let ty::Adt(adt, args) = target.kind() else {
             return None;
         };
@@ -590,6 +594,9 @@ impl<'tcx> Finder<'_, 'tcx> {
             ));
         }
         if is_io_error(tcx, adt.did()) {
+            if self.io_error_preserves_context_or_kind(at, sink, via) {
+                return None;
+            }
             let name = with_no_trimmed_paths!(tcx.def_path_str(adt.did()));
             return Some(format!(
                 "`{name}` can wrap the error as its source (`std::io::Error::other(e)`)"
@@ -598,36 +605,183 @@ impl<'tcx> Finder<'_, 'tcx> {
         if !self.keys.is_workspace_def(adt.did()) {
             return None;
         }
+        let format_held = |variant: &ty::VariantDef, field: &ty::FieldDef, field_ty: Ty<'tcx>| {
+            let name = with_no_trimmed_paths!(tcx.def_path_str(adt.did()));
+            let owner = if adt.is_enum() {
+                format!("{name}::{}", variant.name)
+            } else {
+                name.clone()
+            };
+            let held = if field
+                .name
+                .as_str()
+                .starts_with(|c: char| c.is_ascii_digit())
+            {
+                String::new()
+            } else {
+                format!(" in `{}`", field.name)
+            };
+            format!(
+                "`{owner}` holds a `{}`{held}, so `{name}` can carry a source",
+                types::path_text(tcx, field_ty)
+            )
+        };
+        if !adt.is_enum() {
+            for variant in adt.variants() {
+                for field in &variant.fields {
+                    let field_ty = field.ty(tcx, args).skip_normalization();
+                    if self.field_holds_error(field_ty)
+                        && (self.is_direct_error_match(field_ty, source)
+                            || self.is_dyn_error_wrapper(field_ty)
+                            || self.field_accepts(owner, field_ty, source))
+                    {
+                        return Some(format_held(variant, field, field_ty));
+                    }
+                }
+            }
+            return None;
+        }
+        // Check the actually constructed variant first when known: on the same variant, any
+        // error field that accepts the source (including `Option<anyhow::Error>`) is evidence.
+        let constructed = self.constructed_variant(at, conversion.scope.hir_id, adt.did());
+        if let Some(ctor_did) = constructed
+            && let Some(variant) = adt.variants().iter().find(|v| v.def_id == ctor_did)
+        {
+            for field in &variant.fields {
+                let field_ty = field.ty(tcx, args).skip_normalization();
+                if self.field_holds_error(field_ty)
+                    && (self.is_direct_error_match(field_ty, source)
+                        || self.is_dyn_error_wrapper(field_ty)
+                        || self.field_accepts(owner, field_ty, source))
+                {
+                    return Some(format_held(variant, field, field_ty));
+                }
+            }
+        }
+        // For sibling enum variants, require a direct match for the source type or a catch-all
+        // dynamic error wrapper (`Box<dyn Error>` / `Arc<dyn Error>`), avoiding accidental
+        // transitive `Into` matches onto unrelated domain variants.
         for variant in adt.variants() {
             for field in &variant.fields {
                 let field_ty = field.ty(tcx, args).skip_normalization();
                 if self.field_holds_error(field_ty)
-                    && (self.field_accepts(owner, field_ty, source)
-                        || self.has_source_to_keep(source))
+                    && (self.is_direct_error_match(field_ty, source)
+                        || self.is_dyn_error_wrapper(field_ty))
                 {
-                    let name = with_no_trimmed_paths!(tcx.def_path_str(adt.did()));
-                    let owner = if adt.is_enum() {
-                        format!("{name}::{}", variant.name)
-                    } else {
-                        name.clone()
-                    };
-                    let held = if field
-                        .name
-                        .as_str()
-                        .starts_with(|c: char| c.is_ascii_digit())
-                    {
-                        String::new()
-                    } else {
-                        format!(" in `{}`", field.name)
-                    };
-                    return Some(format!(
-                        "`{owner}` holds a `{}`{held}, so `{name}` can carry a source",
-                        types::path_text(tcx, field_ty)
-                    ));
+                    return Some(format_held(variant, field, field_ty));
                 }
             }
         }
         None
+    }
+
+    /// `std::io::Error` has no `.context(...)` method, so `format!` adding context text around the
+    /// error or `io::Error::new(e.kind(), ...)` preserving a specific `ErrorKind` is intentional;
+    /// bare `io::Error::other(e.to_string())` and `io::Error::new(ErrorKind::Other, e.to_string())`
+    /// remain flagged.
+    fn io_error_preserves_context_or_kind(
+        &self,
+        at: HirId,
+        sink: Option<&'tcx Expr<'tcx>>,
+        via: &str,
+    ) -> bool {
+        if via == "`format!`"
+            && self
+                .tcx
+                .sess
+                .source_map()
+                .span_to_snippet(self.tcx.hir_span(at).source_callsite())
+                .is_ok_and(|snippet| format_adds_context(&snippet))
+        {
+            return true;
+        }
+        if let Some(sink) = sink
+            && let ExprKind::Call(callee, [kind_arg, _]) = sink.kind
+            && let Some(did) = paths::fn_def(self.typeck, callee)
+            && self.tcx.item_name(did).as_str() == "new"
+            && hir_util::inherent_impl_adt(self.tcx, did)
+                .is_some_and(|adt| is_io_error(self.tcx, adt))
+            && !is_io_error_kind_other(self.tcx, self.typeck, kind_arg)
+        {
+            return true;
+        }
+        false
+    }
+
+    /// The enum variant of `target_adt` directly constructed around the text at `at`, if any.
+    fn constructed_variant(&self, at: HirId, root: HirId, target_adt: DefId) -> Option<DefId> {
+        let text = self.tcx.hir_span(at).source_callsite();
+        for (id, node) in self.tcx.hir_parent_iter(at) {
+            if let Node::Expr(expr) = node {
+                let res = match expr.kind {
+                    ExprKind::Call(callee, args)
+                        if args
+                            .iter()
+                            .any(|arg| arg.span.source_callsite().contains(text)) =>
+                    {
+                        match callee.kind {
+                            ExprKind::Path(ref qpath)
+                                if self.typeck.hir_owner == callee.hir_id.owner =>
+                            {
+                                Some(self.typeck.qpath_res(qpath, callee.hir_id))
+                            }
+                            _ => None,
+                        }
+                    }
+                    ExprKind::Struct(qpath, fields, _)
+                        if fields
+                            .iter()
+                            .any(|f| f.expr.span.source_callsite().contains(text))
+                            && self.typeck.hir_owner == expr.hir_id.owner =>
+                    {
+                        Some(self.typeck.qpath_res(qpath, expr.hir_id))
+                    }
+                    _ => None,
+                };
+                if let Some(variant_did) = res.and_then(|res| hir_util::ctor_variant(self.tcx, res))
+                    && self.tcx.opt_parent(variant_did) == Some(target_adt)
+                {
+                    return Some(variant_did);
+                }
+            }
+            if id == root {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The field directly holds the source error type (possibly inside `Option`/`Box`/`Arc`/`Rc`).
+    fn is_direct_error_match(&self, field_ty: Ty<'tcx>, source: Ty<'tcx>) -> bool {
+        let field_inner = peel_error_container(self.tcx, field_ty);
+        let source_inner = peel_error_container(self.tcx, source);
+        self.tcx.erase_and_anonymize_regions(field_inner)
+            == self.tcx.erase_and_anonymize_regions(source_inner)
+    }
+
+    /// A catch-all dynamic error field: `Box<dyn Error + ...>` or `Arc<dyn Error + ...>`
+    /// (optionally wrapped in `Option`).
+    fn is_dyn_error_wrapper(&self, mut ty: Ty<'tcx>) -> bool {
+        let tcx = self.tcx;
+        if let ty::Adt(adt, args) = ty.kind()
+            && tcx.is_diagnostic_item(sym::Option, adt.did())
+        {
+            ty = args.type_at(0);
+        }
+        let ty::Adt(adt, args) = ty.kind() else {
+            return false;
+        };
+        if !(adt.is_box() || tcx.is_diagnostic_item(sym::Arc, adt.did())) {
+            return false;
+        }
+        matches!(
+            args.type_at(0).kind(),
+            ty::Dynamic(preds, ..)
+                if preds
+                    .principal_def_id()
+                    .and_then(|did| tcx.get_diagnostic_name(did))
+                    .is_some_and(|name| name.as_str() == "Error")
+        )
     }
 
     /// The field could keep the erased error itself: the error converts into the type the field
@@ -652,19 +806,6 @@ impl<'tcx> Finder<'_, 'tcx> {
         infcx
             .type_implements_trait(into, [source, held], tcx.param_env(owner))
             .must_apply_modulo_regions()
-    }
-
-    /// The erased error is a workspace type that holds an error itself, so the chain below it is
-    /// ours to keep. A leaf error (a syntax error, `Utf8Error`) has none.
-    fn has_source_to_keep(&self, source: Ty<'tcx>) -> bool {
-        let tcx = self.tcx;
-        let ty::Adt(adt, args) = source.kind() else {
-            return false;
-        };
-        self.keys.is_workspace_def(adt.did())
-            && adt
-                .all_fields()
-                .any(|field| self.field_holds_error(field.ty(tcx, args).skip_normalization()))
     }
 
     fn field_holds_error(&self, ty: Ty<'tcx>) -> bool {
@@ -752,4 +893,117 @@ fn is_io_error(tcx: TyCtxt<'_>, did: DefId) -> bool {
     paths::is_std_crate(tcx, did.krate)
         && tcx.item_name(did).as_str() == "Error"
         && errors::in_module(tcx, did, "io")
+}
+
+fn is_io_error_kind_other(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, expr: &Expr<'_>) -> bool {
+    let ExprKind::Path(ref qpath) = expr.kind else {
+        return false;
+    };
+    if typeck.hir_owner != expr.hir_id.owner {
+        return false;
+    }
+    let Some(variant_did) = hir_util::ctor_variant(tcx, typeck.qpath_res(qpath, expr.hir_id))
+    else {
+        return false;
+    };
+    paths::is_std_crate(tcx, variant_did.krate)
+        && tcx.item_name(variant_did).as_str() == "Other"
+        && tcx.opt_parent(variant_did).is_some_and(|parent| {
+            tcx.item_name(parent).as_str() == "ErrorKind" && errors::in_module(tcx, parent, "io")
+        })
+}
+
+fn peel_error_container<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> Ty<'tcx> {
+    loop {
+        match ty.kind() {
+            ty::Adt(adt, args)
+                if adt.is_box()
+                    || tcx.is_diagnostic_item(sym::Option, adt.did())
+                    || tcx.is_diagnostic_item(sym::Arc, adt.did())
+                    || tcx.is_diagnostic_item(sym::Rc, adt.did()) =>
+            {
+                ty = args.type_at(0);
+            }
+            _ => return ty,
+        }
+    }
+}
+
+/// Whether a `format!(...)` invocation adds context text or extra arguments around the error,
+/// rather than only formatting the error alone (`format!("{e}")`, `format!("{}", e)`).
+fn format_adds_context(snippet: &str) -> bool {
+    let Some(open) = snippet.find(['(', '[', '{']) else {
+        return false;
+    };
+    let rest = snippet[open + 1..].trim_start();
+    let Some(fmt_str) = extract_string_literal(rest) else {
+        return false;
+    };
+    let mut placeholders = 0usize;
+    let mut chars = fmt_str.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' => {
+                if chars.peek() == Some(&'{') {
+                    chars.next();
+                    return true;
+                }
+                placeholders += 1;
+                for inner in chars.by_ref() {
+                    if inner == '}' {
+                        break;
+                    }
+                }
+            }
+            '}' => {
+                if chars.peek() == Some(&'}') {
+                    chars.next();
+                }
+                return true;
+            }
+            c if !c.is_whitespace() => return true,
+            _ => {}
+        }
+    }
+    placeholders != 1
+}
+
+fn extract_string_literal(s: &str) -> Option<&str> {
+    if let Some(rest) = s.strip_prefix('"') {
+        let mut escaped = false;
+        for (idx, ch) in rest.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                return Some(&rest[..idx]);
+            }
+        }
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix('r') {
+        let hashes = rest.bytes().take_while(|&b| b == b'#').count();
+        let after_hashes = &rest[hashes..];
+        let body = after_hashes.strip_prefix('"')?;
+        let closing = format!("\"{}", "#".repeat(hashes));
+        let end = body.find(&closing)?;
+        return Some(&body[..end]);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_adds_context;
+
+    #[test]
+    fn format_adds_context_distinguishes_bare_and_contextual_formats() {
+        assert!(format_adds_context(r#"format!("{}: {e}", path.display())"#));
+        assert!(format_adds_context(r#"format!("read failed: {e}")"#));
+        assert!(format_adds_context(r#"format!("{}{}", prefix, e)"#));
+        assert!(!format_adds_context(r#"format!("{e}")"#));
+        assert!(!format_adds_context(r#"format!("{e:?}")"#));
+        assert!(!format_adds_context(r#"format!("{}", e)"#));
+    }
 }

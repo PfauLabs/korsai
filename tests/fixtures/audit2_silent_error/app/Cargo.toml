@@ -1,0 +1,11 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+log = "0.4"
+tokio = { path = "../tokio" }
+futures_channel = { path = "../futures_channel" }
+fs_err = { path = "../fs_err" }
+dunce = { path = "../dunce" }

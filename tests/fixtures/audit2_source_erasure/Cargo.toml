@@ -1,0 +1,9 @@
+[package]
+name = "audit2_source_erasure"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+
+[workspace]

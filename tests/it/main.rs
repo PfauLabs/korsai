@@ -2248,7 +2248,6 @@ fn error_source_erasure_reports_conversions_to_text() {
     let expected = BTreeSet::from([
         "erasure_map_err::boxed std::fs::read_to_string",
         "erasure_map_err::generic value",
-        "erasure_map_err::kind_and_text std::fs::read_to_string",
         "erasure_map_err::parse_port str::parse",
         "erasure_map_err::read_anyhow std::fs::read_to_string",
         "erasure_map_err::read_anyhow_msg std::fs::read_to_string",
@@ -7215,4 +7214,97 @@ fn audit_b1_fp4_dependency_for_one_item_coupling_and_macro_refs() {
         None,
         &["dependency-for-one-item app -> dep_clean"],
     )]);
+
+// === Audit Batch 2 ===
+
+#[test]
+fn audit_batch_2_error_source_erasure_precision() {
+    let found = reports(
+        workspace("audit2_source_erasure", None),
+        "error-source-erasure",
+    );
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "audit2_source_erasure::pos_constructed_variant_has_source std::fs::read_to_string",
+            "audit2_source_erasure::pos_dyn_error_catch_all std::fs::read_to_string",
+            "audit2_source_erasure::pos_io_new_other_bare str::parse",
+            "audit2_source_erasure::pos_io_other_bare str::parse",
+            "audit2_source_erasure::pos_io_other_bare_format str::parse",
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_silent_error_fp_and_fn_fixes() {
+    let found = reports(workspace("audit2_silent_error", None), "silent-error");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "app::pos_err_arm_returns_ok_not_propagating",
+            "app::pos_group_broken_by_blank_line",
+            "app::pos_let_ok_else_bare_return",
+            "app::pos_let_ok_else_continue",
+            "app::pos_let_ok_else_return_empty",
+            "app::pos_let_ok_else_return_ok",
+            "app::pos_match_bare_return",
+            "app::pos_match_expr_default",
+            "app::pos_match_expr_vec_new",
+            "app::pos_non_unit_recv_discarded",
+            "app::pos_returns_err_after_intervening_ok",
+            "app::pos_trailing_catchall_after_fallback_err",
+            "app::pos_unwrap_or_else_return_value",
+            "app::pos_write_file_ok",
+            "app::pos_writeln_file_discarded",
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_stringly_matched_error_params_and_helpers() {
+    let found = reports(
+        workspace("audit2_stringly_matched", None),
+        "stringly-matched-error",
+    );
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "audit2_stringly_matched::AppError",
+            "audit2_stringly_matched::BoxedErr",
+            "audit2_stringly_matched::SharedErr",
+            "audit2_stringly_matched::fetch",
+            "audit2_stringly_matched::fetch_two",
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_stringly_error_from_str_and_try_from() {
+    let found = reports(workspace("audit2_stringly_error", None), "stringly-error");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "audit2_stringly_error::<PublicCode as TryFrom<u32>>::try_from",
+            "audit2_stringly_error::<PublicCow as FromStr>::from_str",
+            "audit2_stringly_error::<PublicId as FromStr>::from_str",
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_log_and_swallow_benign_output_main_effect() {
+    let found = reports(workspace("audit2_log_swallow", None), "log-and-swallow");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "audit2_log_swallow::pos_followed_by_fmt_write std::fs::read_to_string",
+            "audit2_log_swallow::pos_followed_by_stderr_write_all std::fs::remove_file",
+            "audit2_log_swallow::pos_followed_by_stdout_writeln std::fs::write",
+        ])
+    );
 }

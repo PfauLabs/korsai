@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::Merger;
 use crate::facts::program::{
@@ -254,6 +254,78 @@ impl Merger {
                         code: raw.code.clone(),
                         error: raw.error.clone(),
                     });
+                }
+            }
+        }
+        self.merge_error_text_helpers(crates, &mut seen_text_matches);
+    }
+
+    /// 1-hop caller -> callee `&str` helper propagation: intersects workspace functions that
+    /// string-match a `&str`/`String` parameter with production callers passing workspace
+    /// error text to that parameter.
+    fn merge_error_text_helpers(
+        &mut self,
+        crates: &[CrateFacts],
+        seen_text_matches: &mut HashSet<(FileId, u32, u32, ItemId)>,
+    ) {
+        let mut text_calls: BTreeMap<(ItemId, u32), BTreeSet<(ItemId, String)>> = BTreeMap::new();
+        for krate in crates {
+            if !krate.is_production_unit() {
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.error_text_calls {
+                let (Some(callee), Some(producer)) =
+                    (self.item_id(&raw.callee), self.item_id(&raw.producer))
+                else {
+                    continue;
+                };
+                if self
+                    .production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                    .is_none()
+                    || self.program.item(producer).is_none_or(Item::is_test)
+                {
+                    continue;
+                }
+                text_calls
+                    .entry((callee, raw.param_index))
+                    .or_default()
+                    .insert((producer, raw.error.clone()));
+            }
+        }
+        if text_calls.is_empty() {
+            return;
+        }
+        for krate in crates {
+            if !krate.is_production_unit() {
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.error_text_param_matches {
+                let Some(callee) = self.item_id(&raw.callee) else {
+                    continue;
+                };
+                let Some(origins) = text_calls.get(&(callee, raw.param_index)) else {
+                    continue;
+                };
+                let Some((file_id, _)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                for (producer, error) in origins {
+                    if seen_text_matches.insert((file_id, raw.line, raw.column, *producer)) {
+                        self.program.error_text_matches.push(ErrorTextMatch {
+                            file: file_id,
+                            line: raw.line,
+                            column: raw.column,
+                            end: raw.end,
+                            producer: *producer,
+                            method: raw.method.clone(),
+                            code: raw.code.clone(),
+                            error: error.clone(),
+                        });
+                    }
                 }
             }
         }

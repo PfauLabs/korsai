@@ -879,12 +879,25 @@ impl<'tcx> Visitor<'tcx> for Fallible<'tcx> {
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-        // `?` on the swallowed result itself: no further work.
-        if self.found
-            || matches!(expr.kind, ExprKind::Match(Expr { kind: ExprKind::Call(_, [inner]), .. }, _, MatchSource::TryDesugar(_))
-                if self.site.contains(inner.span))
-        {
+        if self.found {
             return;
+        }
+        if let ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) = expr.kind {
+            let inner = match scrutinee.kind {
+                ExprKind::Call(_, [inner]) => inner,
+                _ => scrutinee,
+            };
+            // `?` on the swallowed result itself: no further work.
+            if self.site.contains(inner.span) {
+                return;
+            }
+            // `?` on benign formatting / stdout / stderr output: skip the synthetic
+            // `FromResidual::from_residual` break arm, while still checking any fallible
+            // sub-expressions evaluated inside the call's arguments.
+            if self.is_benign_output(inner) {
+                self.visit_expr(inner);
+                return;
+            }
         }
         let at = expr.span.source_callsite();
         if at.lo() >= self.start && !self.site.contains(at) && self.fallible(expr) {
@@ -899,14 +912,21 @@ impl<'tcx> Fallible<'tcx> {
     fn fallible(&self, expr: &'tcx Expr<'tcx>) -> bool {
         let is_result = |ty: Ty<'tcx>| matches!(ty.kind(), ty::Adt(adt, _) if self.tcx.is_diagnostic_item(sym::Result, adt.did()));
         match expr.kind {
-            ExprKind::Match(_, _, MatchSource::TryDesugar(_)) => true,
+            ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
+                let inner = match scrutinee.kind {
+                    ExprKind::Call(_, [inner]) => inner,
+                    _ => scrutinee,
+                };
+                !self.is_benign_output(inner)
+            }
             ExprKind::Match(_, _, MatchSource::AwaitDesugar) => {
-                is_result(self.typeck.expr_ty(expr))
+                is_result(self.typeck.expr_ty(expr)) && !self.is_benign_output(expr)
             }
             ExprKind::Call(..) => {
                 is_result(self.typeck.expr_ty(expr))
                     && !hir_util::is_lang_ctor(self.tcx, self.typeck, expr, LangItem::ResultOk)
                     && !hir_util::is_lang_ctor(self.tcx, self.typeck, expr, LangItem::ResultErr)
+                    && !self.is_benign_output(expr)
             }
             ExprKind::MethodCall(_, receiver, ..) => {
                 let receiver = self.typeck.expr_ty_adjusted(receiver).peel_refs();
@@ -914,9 +934,42 @@ impl<'tcx> Fallible<'tcx> {
                     && !matches!(receiver.kind(), ty::Adt(adt, _)
                         if self.tcx.is_diagnostic_item(sym::Result, adt.did())
                             || self.tcx.is_diagnostic_item(sym::Option, adt.did()))
+                    && !self.is_benign_output(expr)
             }
             _ => false,
         }
+    }
+
+    /// Benign formatting (`std::fmt::Error`) or stdout/stderr writes/flushes do not count as
+    /// later fallible work that defeats `main_effect`.
+    fn is_benign_output(&self, expr: &'tcx Expr<'tcx>) -> bool {
+        let expr = hir_util::peel_await_and_drop(expr);
+        if self.typeck.hir_owner == expr.hir_id.owner
+            && errors::result_err_ty(self.tcx, self.typeck.expr_ty(expr)).is_some_and(|err_ty| {
+                matches!(
+                    err_ty.kind(),
+                    ty::Adt(adt, _)
+                        if paths::is_std_crate(self.tcx, adt.did().krate)
+                            && self.tcx.item_name(adt.did()).as_str() == "Error"
+                            && errors::in_module(self.tcx, adt.did(), "fmt")
+                )
+            })
+        {
+            return true;
+        }
+        if let ExprKind::MethodCall(seg, receiver, ..) = expr.kind
+            && matches!(
+                seg.ident.as_str(),
+                "write_fmt" | "write" | "write_all" | "flush"
+            )
+            && self.typeck.hir_owner == receiver.hir_id.owner
+        {
+            return errors::is_stdout_or_stderr_ty(
+                self.tcx,
+                self.typeck.expr_ty_adjusted(receiver),
+            );
+        }
+        false
     }
 }
 

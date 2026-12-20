@@ -7,10 +7,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::facts::{
     RawAccessor, RawBlockingCall, RawBodyHash, RawBoolArg, RawBoundSite, RawClock, RawClockContext,
     RawConfigField, RawConfigUse, RawConversion, RawCrateAllow, RawDetachedTask, RawDispatch,
-    RawEnvGateCall, RawErrorTextMatch, RawFieldRead, RawFile, RawForwarder, RawGenericParam,
-    RawHeldAcrossAwait, RawImportPath, RawInstantiation, RawItem, RawJsonAccess, RawLayerFn,
-    RawLayerType, RawLockSection, RawLogSwallow, RawModule, RawPanicSite, RawReexport, RawRef,
-    RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo, RawTupleIndex,
+    RawEnvGateCall, RawErrorTextCall, RawErrorTextMatch, RawErrorTextParamMatch, RawFieldRead,
+    RawFile, RawForwarder, RawGenericParam, RawHeldAcrossAwait, RawImportPath, RawInstantiation,
+    RawItem, RawJsonAccess, RawLayerFn, RawLayerType, RawLockSection, RawLogSwallow, RawModule,
+    RawPanicSite, RawReexport, RawRef, RawSourceErasure, RawStubFn, RawSwallowedError,
+    RawTraitImpl, RawTraitInfo, RawTupleIndex,
 };
 use super::{
     CanonicalKey, CrateFacts, ItemFlags, RefFlags, Role, TargetKind, WireAccess, WireFieldFacts,
@@ -227,6 +228,8 @@ define_compact_crate_facts!(
     swallowed_errors: RawSwallowedError,
     blocking_calls: RawBlockingCall,
     error_text_matches: RawErrorTextMatch,
+    error_text_calls: RawErrorTextCall,
+    error_text_param_matches: RawErrorTextParamMatch,
     traits: RawTraitInfo,
     trait_impls: RawTraitImpl,
     log_swallows: RawLogSwallow,

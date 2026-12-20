@@ -90,11 +90,10 @@ impl<'tcx> Collector<'tcx> for SwallowedErrors {
             // `if let Ok(..) = fallible()` head.
             let (at, code) = match expr.kind {
                 ExprKind::MethodCall(.., method) => (method.with_hi(expr.span.hi()), expr.span),
-                ExprKind::Match(_, arms, MatchSource::Normal) => {
-                    let arm = arms
-                        .iter()
-                        .find(|arm| check::silent_err_arm(cx.tcx, typeck, arm))
-                        .map_or(expr.span, |arm| arm.span);
+                ExprKind::Match(scrutinee, arms, MatchSource::Normal) => {
+                    let arm =
+                        check::find_silent_err_arm(cx.tcx, typeck, scrutinee, arms, cx.models)
+                            .map_or(expr.span, |arm| arm.span);
                     (arm, arm)
                 }
                 ExprKind::If(

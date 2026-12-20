@@ -6,7 +6,7 @@ use super::report::{
 };
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{
-    ErrorTextMatch, FileId, ItemFlags, ItemId, Program, SwallowedError, Visibility,
+    ErrorTextMatch, FileId, ItemFlags, ItemId, ItemKind, Program, SwallowedError, Visibility,
 };
 
 pub fn silent_errors(program: &Program) -> Vec<Diagnostic> {
@@ -164,16 +164,23 @@ fn report_matched(
         )
     });
     let name = item_display(program, producer)?;
+    let is_error_type = program
+        .item(producer)
+        .is_some_and(|item| item.kind == ItemKind::Type);
     let error = sites.first().map_or("", |site| site.error.as_str());
     let mut evidence: Vec<String> = sites
         .iter()
         .take(HELD_IN_MIND)
         .enumerate()
         .filter_map(|(index, site)| {
-            let read = format!(
-                "`{}` reads the text of the `{}` that `{name}` returns",
-                site.code, site.error
-            );
+            let read = if is_error_type {
+                format!("`{}` reads the text of `{name}`", site.code)
+            } else {
+                format!(
+                    "`{}` reads the text of the `{}` that `{name}` returns",
+                    site.code, site.error
+                )
+            };
             if index == 0 {
                 Some(read)
             } else {
@@ -202,13 +209,21 @@ fn report_matched(
             "match on the variants of `{error}` instead of its text; add a variant to `{error}` for a failure that has none"
         )
     };
+    let message = if is_error_type {
+        format!(
+            "code tells `{name}` values apart by their text with {}",
+            listed(&checks)
+        )
+    } else {
+        format!(
+            "callers tell the errors of `{name}` apart by their text with {}",
+            listed(&checks)
+        )
+    };
     Some(Diagnostic {
         edits: Vec::new(),
         lint: Lint::StringlyMatchedError,
-        message: format!(
-            "callers tell the errors of `{name}` apart by their text with {}",
-            listed(&checks)
-        ),
+        message,
         location,
         evidence,
         fix,

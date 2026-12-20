@@ -178,6 +178,7 @@ impl CallSites {
         ident: Ident,
         callee: CanonicalKey,
     ) {
+        // Ignore non-numeric field names; only positional tuple indices apply here.
         let Ok(index) = ident.name.as_str().parse::<u32>() else {
             return;
         };

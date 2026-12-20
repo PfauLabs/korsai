@@ -330,6 +330,8 @@ pub struct CrateFacts {
     pub swallowed_errors: Vec<RawSwallowedError>,
     pub blocking_calls: Vec<RawBlockingCall>,
     pub error_text_matches: Vec<RawErrorTextMatch>,
+    pub error_text_calls: Vec<RawErrorTextCall>,
+    pub error_text_param_matches: Vec<RawErrorTextParamMatch>,
     pub traits: Vec<RawTraitInfo>,
     pub trait_impls: Vec<RawTraitImpl>,
     pub derive_used: Vec<CanonicalKey>,
