@@ -102,10 +102,11 @@ impl CrateScan {
         models: &ActiveModels,
         paths: &FilePathCache,
         target: &TargetInfo,
+        src_path: &Path,
     ) -> CrateScan {
         let test_only = target.role != Role::Normal;
-        let root_file = paths.relative(Path::new(&target.src_path));
-        let (root_lines, root_generated) = file_stats(Path::new(&target.src_path));
+        let root_file = paths.relative(src_path);
+        let (root_lines, root_generated) = file_stats(src_path);
         let mut scan = CrateScan {
             synthetic: HashSet::new(),
             test_fns: HashSet::new(),

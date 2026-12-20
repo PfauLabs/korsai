@@ -50,9 +50,30 @@ wrapper that keys on its compiler stays correct.
 `<wrapper> korsai-driver rustc ...` for a workspace member. A cache that does not know
 the driver must pass this call through uncached.
 
+## The member units are the same in each checkout
+
+The plan names each package directory and each target source relative to the workspace
+root. `korsai-driver` runs in the workspace root, because Cargo runs rustc for a workspace
+member there. The driver resolves the paths of the plan against its working directory.
+
+The driver writes the facts of a unit next to the metadata of the unit, in the output
+directory that rustc gets. The name is the name of the metadata file with the extension
+`korsai.json`: `libapp-1a2b3c4d5e6f7a8b.rmeta` gets `libapp-1a2b3c4d5e6f7a8b.korsai.json`.
+The content of the facts holds only paths relative to the workspace root.
+
+Thus two checkouts of one workspace give the same plan, the same `KORSAI_PLAN_HASH` and
+the same facts for each member unit. A compile cache can share a member unit between
+worktrees when it knows these facts:
+
+- The driver reads the plan and the models from the files that `KORSAI_PLAN` and
+  `KORSAI_MODELS` name. `KORSAI_PLAN_HASH` and `KORSAI_MODELS_HASH` identify their
+  content. The paths in `KORSAI_PLAN` and `KORSAI_MODELS` change with the checkout and do
+  not change the result.
+- `KORSAI_DRIVER_STAMP` identifies the driver binary. The driver adds the sysroot of
+  `KORSAI_RUNTIME_SYSROOT` to the arguments of rustc.
+- The facts file is an output of the unit, next to its metadata.
+
 ## Not changed
 
 - The target directory stays `target/korsai`. With another toolchain, no unit of a normal
   check can serve korsai, so a shared directory gives no gain.
-- The plan and the facts file names hold absolute paths. A cache that wants to share the
-  member units between worktrees must handle these paths. This is outside korsai.

@@ -26,28 +26,28 @@ use crate::walk::sites::Sites;
 
 pub fn extract(
     tcx: TyCtxt<'_>,
+    ws_root: &Path,
     plan: &WorkspacePlan,
     models: &ActiveModels,
     target: &TargetInfo,
     is_test_harness: bool,
 ) -> CrateFacts {
     let keys = KeyBuilder::new(tcx, plan, target);
-    let ws_root = Path::new(&plan.workspace_root);
     let paths = Rc::new(FilePathCache::new(ws_root));
     let manifest_dir = plan
         .packages
         .iter()
         .find(|p| p.package == target.package)
-        .map_or(plan.workspace_root.as_str(), |p| p.manifest_dir.as_str());
+        .map_or_else(|| ws_root.to_path_buf(), |p| ws_root.join(&p.manifest_dir));
+    let src_path = ws_root.join(&target.src_path);
     let test_target = target.role != Role::Normal;
     let production = target.role == Role::Normal && !is_test_harness;
 
-    let mut scan = CrateScan::new(tcx, &keys, models, &paths, target);
+    let mut scan = CrateScan::new(tcx, &keys, models, &paths, target, &src_path);
     let module_files = std::mem::take(&mut scan.module_files);
     let mut facts = CrateFacts {
         package: target.package.clone(),
-        target_src: relative_path(ws_root, Path::new(&target.src_path))
-            .unwrap_or_else(|| target.src_path.clone()),
+        target_src: relative_path(ws_root, &src_path).unwrap_or_else(|| target.src_path.clone()),
         role: Some(target.role),
         target_kind: target.target_kind,
         is_test_harness,
@@ -55,12 +55,7 @@ pub fn extract(
         ..CrateFacts::default()
     };
 
-    let sites = Sites::new(
-        tcx,
-        Rc::clone(&paths),
-        Path::new(manifest_dir),
-        module_files,
-    );
+    let sites = Sites::new(tcx, Rc::clone(&paths), &manifest_dir, module_files);
     let mut walker = Walker::new(tcx, &keys, &scan, models, test_target, production, sites);
     walker.add(Definitions::new(&scan, test_target, production));
     if production {

@@ -8,7 +8,7 @@ Guidance for coding agents working in `korsai` (`PfauLabs/korsai`).
 
 1. **Phase 1 — Per-crate fact extraction (`src/driver/`, binary `korsai-driver`)**:
    - Uses `#![feature(rustc_private)]` and runs via `RUSTC_WORKSPACE_WRAPPER` during `cargo check --workspace --all-targets --keep-going --target-dir target/korsai`.
-   - Extracts resolved `TyCtxt` / HIR facts into JSON files (`src/wire.rs`) under `target/korsai/facts/`.
+   - Extracts resolved `TyCtxt` / HIR facts into JSON files (`src/wire.rs`) next to the metadata of each unit (`lib<crate>-<hash>.korsai.json` in the unit's output directory).
 2. **Phase 2 — Whole-workspace analysis (`src/facts/`, `src/lints/`, binary `korsai`)**:
    - Loads and merges all crate facts (including production vs `--test` diffs) into `Program` (`src/facts/program.rs`) and runs every rule in `src/lints/`.
    - Target workspaces never need nightly Rust; `korsai` uses its own pinned toolchain and isolated `target/korsai` cache.

@@ -9,9 +9,11 @@ All notable changes to `korsai` are documented here. The format follows
 ### Changed
 
 - `korsai check` keeps the caller's `RUSTC_WRAPPER`, so a compile cache that keys on the compiler, such as sccache, serves the dependency units. `docs/build-cache.md` gives the measured cost of a cold check.
+- The workspace plan names paths relative to the workspace root, and `korsai-driver` writes the facts of a unit next to its metadata (`lib<crate>-<hash>.korsai.json`), not under `target/korsai/facts/`. Two checkouts of one workspace give the same plan and the same facts, so a compile cache can share the member units between worktrees.
 
 ### Fixed
 
+- A workspace crate compiled with `--remap-path-prefix` keeps its findings: `korsai-driver` resolves the relative file names in the metadata of the crate against the workspace root. Before, code that a workspace proc macro writes was reported at each user, not once at the macro.
 - Targets with `harness = false` (which Cargo compiles in test mode with `--cfg test` instead of `--test`, such as custom test harnesses on `[lib]` or `[[bin]]` targets) are now recognized as test builds by `korsai-driver`, so `korsai` no longer fails to match their test units and treats their `#[cfg(test)]` items and calls as test-only.
 - Failed builds no longer falsely report `korsai-driver crashed` for external dependency compiler errors or ICEs, or for indented build-script panics alongside ordinary compile errors.
 

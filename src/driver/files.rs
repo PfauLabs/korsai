@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use rustc_lexer::{FrontmatterAllowed, TokenKind};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::source_map::SourceMap;
-use rustc_span::{BytePos, FileName, SourceFile, Span};
+use rustc_span::{BytePos, FileName, RemapPathScopeComponents, SourceFile, Span};
 
 struct CachedFile {
     abs: Option<PathBuf>,
@@ -86,7 +86,12 @@ fn file_name_to_path(name: &FileName) -> Option<PathBuf> {
     let FileName::Real(real) = name else {
         return None;
     };
-    let path = real.local_path()?;
+    // The metadata of a crate compiled with `--remap-path-prefix` keeps no local path. A name
+    // that Cargo passed relative stays relative to the workspace root, where the driver runs.
+    let path = real.local_path().or_else(|| {
+        let written = real.path(RemapPathScopeComponents::DIAGNOSTICS);
+        written.is_relative().then_some(written)
+    })?;
     // Fine if it fails: a file rustc read but cannot be resolved keeps rustc's name.
     Some(korsai::wire::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }

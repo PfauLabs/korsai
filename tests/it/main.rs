@@ -1639,30 +1639,31 @@ fn facts_snapshot(dir: &Path, into: &mut std::collections::BTreeMap<PathBuf, Vec
         let path = entry.unwrap().path();
         if path.is_dir() {
             facts_snapshot(&path, into);
-        } else if path.extension().is_some_and(|ext| ext == "json") {
+        } else if path.to_string_lossy().ends_with(".korsai.json") || path.ends_with("plan.json") {
             into.insert(path.clone(), fs::read(&path).unwrap());
         }
     }
 }
 
 #[test]
-fn ident_facts_are_byte_identical_across_clean_runs() {
+fn ident_facts_are_byte_identical_across_clean_runs_and_checkouts() {
     for fixture in ["ident_targets", "walk_nested", "col_locations"] {
-        let root = workspace(fixture, None);
-        let analyse = || {
+        let analyse = |root: PathBuf| {
             let target = root.join("target").join("korsai");
-            let _ = fs::remove_dir_all(&target);
             let configuration = Configuration {
-                root: root.clone(),
+                root,
                 ..Configuration::default()
             };
             run(&configuration).unwrap();
             let mut facts = std::collections::BTreeMap::new();
-            facts_snapshot(&target.join("facts"), &mut facts);
+            facts_snapshot(&target, &mut facts);
             facts
+                .into_iter()
+                .map(|(path, bytes)| (path.strip_prefix(&target).unwrap().to_path_buf(), bytes))
+                .collect::<std::collections::BTreeMap<_, _>>()
         };
-        let first = analyse();
-        let second = analyse();
+        let first = analyse(workspace(fixture, None));
+        let second = analyse(workspace(fixture, None));
         assert!(
             first.len() > 1,
             "{fixture}: no facts written: {:?}",
@@ -1679,7 +1680,7 @@ fn ident_facts_are_byte_identical_across_clean_runs() {
         );
         assert!(
             differing.is_empty(),
-            "{fixture}: facts differ between runs: {differing:?}"
+            "{fixture}: facts differ between checkouts: {differing:?}"
         );
     }
 }
@@ -1758,17 +1759,12 @@ fn failure(configuration: &Configuration) -> String {
 }
 
 fn facts_files(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    for dir in fs::read_dir(root.join("target/korsai/facts")).unwrap() {
-        for file in fs::read_dir(dir.unwrap().path()).unwrap() {
-            let path = file.unwrap().path();
-            if path.extension().is_some_and(|ext| ext == "json") && !path.ends_with("plan.json") {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
-    files
+    let mut facts = std::collections::BTreeMap::new();
+    facts_snapshot(&root.join("target/korsai"), &mut facts);
+    facts
+        .into_keys()
+        .filter(|path| !path.ends_with("plan.json"))
+        .collect()
 }
 
 #[test]
@@ -1853,7 +1849,9 @@ fn stale_or_missing_facts_are_regenerated() {
     }
 
     // Cargo still considers every unit fresh, but the facts are gone.
-    fs::remove_dir_all(root.join("target/korsai/facts")).unwrap();
+    for file in &files {
+        fs::remove_file(file).unwrap();
+    }
     assert_eq!(keys(root.clone()), expected);
     assert_eq!(facts_files(&root), files);
 }
@@ -2091,10 +2089,7 @@ fn col_locations_point_at_names_calls_and_arms() {
     // Members are located at their own names: variants and trait methods not at the enum or
     // trait, a tuple field at its type.
     let mut facts = std::collections::BTreeMap::new();
-    facts_snapshot(
-        &root.join("target").join("korsai").join("facts"),
-        &mut facts,
-    );
+    facts_snapshot(&root.join("target").join("korsai"), &mut facts);
     let mut members = BTreeSet::new();
     for (path, bytes) in &facts {
         if path.ends_with("plan.json") {
@@ -2186,16 +2181,6 @@ fn persisted_hashes_are_pinned() {
     assert_eq!(
         korsai::wire::StableHash::new().bytes(b"a").finish(),
         0xaf63_dc4c_8601_ec8c
-    );
-    // korsai and korsai-driver name facts files alike, across builds. Relative, so that the
-    // root, `/` or `\`, does not make the name differ by platform.
-    assert_eq!(
-        korsai::wire::facts_file_name(
-            "app",
-            Path::new("work/target/korsai/debug/deps"),
-            "1a2b3c4d5e6f7a8b"
-        ),
-        "app-8e65dc65643ad0a0.json"
     );
 }
 
@@ -6996,10 +6981,25 @@ fn panic_reachable_skips_uninhabited_arms_and_errors() {
 /// panics of the proc macro itself are compile errors of its users, not reported.
 #[test]
 fn panic_reachable_reports_expanded_code_once() {
-    let found = reports(
-        workspace("panic_reach_expanded", None),
-        "panic-reachable-from-pub",
-    );
+    let root = workspace("panic_reach_expanded", None);
+    // A remapped working directory leaves no local path in the metadata of the macro crate.
+    let remapped = workspace("panic_reach_expanded", None);
+    fs::create_dir_all(remapped.join(".cargo")).unwrap();
+    fs::write(
+        remapped.join(".cargo/config.toml"),
+        format!(
+            "[build]\nrustflags = [\"--remap-path-prefix={}=/remapped\"]\n",
+            fs::canonicalize(&remapped).unwrap().display()
+        ),
+    )
+    .unwrap();
+    for root in [root, remapped] {
+        panic_reachable_reports_expanded_code_once_in(root);
+    }
+}
+
+fn panic_reachable_reports_expanded_code_once_in(root: PathBuf) {
+    let found = reports(root, "panic-reachable-from-pub");
     let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
     assert_eq!(
         keys,
