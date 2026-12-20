@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-20
+
 ### Changed
 
 - `korsai check` keeps the caller's `RUSTC_WRAPPER`, so a compile cache that keys on the compiler, such as sccache, serves the dependency units. `docs/build-cache.md` gives the measured cost of a cold check.
@@ -484,7 +486,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.12.0...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/PfauLabs/korsai/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/PfauLabs/korsai/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/PfauLabs/korsai/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/PfauLabs/korsai/compare/v0.9.9...v0.10.0
