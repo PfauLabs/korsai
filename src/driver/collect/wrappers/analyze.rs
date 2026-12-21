@@ -643,7 +643,8 @@ impl<'tcx> Function<'_, 'tcx> {
         let ret_ty = sig.output();
         let self_base = sig.inputs().first().map(|ty| ty.peel_refs());
         let chaining_builder = effects.lending != Lending::Parameter
-            && self_base.is_some_and(|base| returns_self_or_mut_self(base, ret_ty));
+            && self_base
+                .is_some_and(|base| crate::hir_util::returns_self_or_mut_self(base, ret_ty));
         let ret = (!ret_ty.is_unit()).then_some(ret_ty);
         let held = ret.map_or_default(types::held_parts);
         let mut written = ret.map_or_default(types::parts);
@@ -721,18 +722,6 @@ impl<'tcx> Function<'_, 'tcx> {
             stored: stored.into_iter().collect(),
             to_read,
         })
-    }
-}
-
-fn returns_self_or_mut_self<'tcx>(self_base: ty::Ty<'tcx>, ret_ty: ty::Ty<'tcx>) -> bool {
-    let out_base = match ret_ty.kind() {
-        ty::Ref(_, inner, hir::Mutability::Mut) => inner,
-        ty::Ref(..) => return false,
-        _ => ret_ty,
-    };
-    match (self_base.kind(), out_base.kind()) {
-        (ty::Adt(a, _), ty::Adt(b, _)) => a.did() == b.did(),
-        _ => false,
     }
 }
 

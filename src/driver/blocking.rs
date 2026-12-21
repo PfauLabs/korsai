@@ -113,10 +113,7 @@ pub fn blocking_file_io<'tcx>(
     def_id: DefId,
     receiver: Ty<'tcx>,
 ) -> Option<String> {
-    let trait_did = tcx.trait_of_assoc(def_id).or_else(|| {
-        tcx.trait_item_of(def_id)
-            .and_then(|item| tcx.trait_of_assoc(item))
-    })?;
+    let trait_did = crate::hir_util::assoc_trait(tcx, def_id)?;
     let trait_name = tcx.item_name(trait_did);
     if !paths::is_std_crate(tcx, trait_did.krate) || !FILE_IO_TRAITS.contains(&trait_name.as_str())
     {

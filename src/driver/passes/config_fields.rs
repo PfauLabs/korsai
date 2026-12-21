@@ -6,9 +6,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rustc_ast::token::{LitKind as TokenLitKind, TokenKind};
-use rustc_ast::tokenstream::{TokenStream, TokenTree};
+use rustc_ast::tokenstream::TokenTree;
 use rustc_attr_ir::{AttrArgs, Attribute, AttributeKind, LangItem};
-use rustc_hir::def::{CtorKind, CtorOf, DefKind, Res};
+use rustc_hir::def::{CtorKind, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{Expr, ExprField, ExprKind, ItemKind, Node, Param, Pat, PatKind, QPath};
@@ -432,7 +432,10 @@ fn push_attr_entry(current: &mut Vec<TokenTree>, entries: &mut Vec<(String, Vec<
     }
 }
 
-fn collect_string_literals(trees: &[TokenTree], out: &mut Vec<String>) {
+fn collect_string_literals<'a>(
+    trees: impl IntoIterator<Item = &'a TokenTree>,
+    out: &mut Vec<String>,
+) {
     for tree in trees {
         match tree {
             TokenTree::Token(tok, _) => {
@@ -443,24 +446,7 @@ fn collect_string_literals(trees: &[TokenTree], out: &mut Vec<String>) {
                 }
             }
             TokenTree::Delimited(_, _, _, stream) => {
-                collect_stream_string_literals(stream, out);
-            }
-        }
-    }
-}
-
-fn collect_stream_string_literals(stream: &TokenStream, out: &mut Vec<String>) {
-    for tree in stream.iter() {
-        match tree {
-            TokenTree::Token(tok, _) => {
-                if let TokenKind::Literal(lit) = tok.kind
-                    && matches!(lit.kind, TokenLitKind::Str | TokenLitKind::StrRaw(_))
-                {
-                    out.push(lit.symbol.as_str().to_owned());
-                }
-            }
-            TokenTree::Delimited(_, _, _, inner) => {
-                collect_stream_string_literals(inner, out);
+                collect_string_literals(stream.iter(), out);
             }
         }
     }
@@ -763,25 +749,12 @@ fn is_none_or_default<'tcx>(
                 };
                 expr = tail;
             }
-            ExprKind::Path(ref qpath) => {
-                return matches!(
-                    typeck.qpath_res(qpath, expr.hir_id),
-                    Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor)
-                        if tcx.is_lang_item(tcx.parent(ctor), LangItem::OptionNone)
-                );
+            ExprKind::Path(_) => {
+                return crate::hir_util::is_lang_ctor(tcx, typeck, expr, LangItem::OptionNone);
             }
             ExprKind::Call(callee, []) => {
-                let ExprKind::Path(ref qpath) = callee.kind else {
-                    return false;
-                };
-                let Some(did) = typeck.qpath_res(qpath, callee.hir_id).opt_def_id() else {
-                    return false;
-                };
-                let trait_did = tcx.trait_of_assoc(did).or_else(|| {
-                    tcx.trait_item_of(did)
-                        .and_then(|item| tcx.trait_of_assoc(item))
-                });
-                return trait_did
+                return paths::fn_def(typeck, callee)
+                    .and_then(|did| crate::hir_util::assoc_trait(tcx, did))
                     .is_some_and(|trait_did| tcx.is_diagnostic_item(sym::Default, trait_did));
             }
             _ => return false,

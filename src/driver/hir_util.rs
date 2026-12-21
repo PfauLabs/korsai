@@ -364,6 +364,29 @@ pub fn has_local_use_in_tail<'tcx>(
     !finder.uses.is_empty()
 }
 
+/// The trait that `did` belongs to, whether `did` is the trait item itself or an impl item.
+pub fn assoc_trait(tcx: TyCtxt<'_>, did: DefId) -> Option<DefId> {
+    tcx.trait_of_assoc(did).or_else(|| {
+        tcx.trait_item_of(did)
+            .and_then(|item| tcx.trait_of_assoc(item))
+    })
+}
+
+/// Whether `ret_ty` is `Self` or `&mut Self` (rejecting `&Self`), matching `self_base` by ADT or
+/// generic type parameter index.
+pub fn returns_self_or_mut_self<'tcx>(self_base: ty::Ty<'tcx>, ret_ty: ty::Ty<'tcx>) -> bool {
+    let out_base = match ret_ty.kind() {
+        ty::Ref(_, inner, hir::Mutability::Mut) => inner,
+        ty::Ref(..) => return false,
+        _ => ret_ty,
+    };
+    match (self_base.kind(), out_base.kind()) {
+        (ty::Adt(a, _), ty::Adt(b, _)) => a.did() == b.did(),
+        (ty::Param(a), ty::Param(b)) => a.index == b.index,
+        _ => false,
+    }
+}
+
 /// Resolves a trait method call (or `Index` / `IndexMut` op) at `args_hir_id` to a concrete
 /// workspace impl method when monomorphizable.
 pub fn resolve_workspace_impl<'tcx>(

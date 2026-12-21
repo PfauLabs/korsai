@@ -624,16 +624,11 @@ fn is_known_len_collection<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     match ty.peel_refs().kind() {
         ty::Slice(_) | ty::Array(..) => true,
         ty::Adt(adt, _) => {
-            tcx.get_diagnostic_name(adt.did()).is_some_and(|name| {
-                matches!(
-                    name.as_str(),
-                    "Vec" | "VecDeque" | "HashSet" | "BTreeSet" | "HashMap" | "BTreeMap"
-                )
-            }) || (crate::paths::is_std_crate(tcx, adt.did().krate)
+            crate::paths::is_std_crate(tcx, adt.did().krate)
                 && matches!(
                     tcx.item_name(adt.did()).as_str(),
                     "Vec" | "VecDeque" | "HashSet" | "BTreeSet" | "HashMap" | "BTreeMap"
-                ))
+                )
         }
         _ => false,
     }

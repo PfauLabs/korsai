@@ -121,7 +121,9 @@ impl<'tcx> Finder<'_, 'tcx> {
         let Some(output) = generics.types().next() else {
             return;
         };
-        let source = immutable_let_init(self.tcx, receiver).unwrap_or(receiver);
+        let source = let_local(self.tcx, receiver)
+            .and_then(|binding| crate::panics::places::immutable_let_init(self.tcx, binding))
+            .unwrap_or(receiver);
         let (spawner, args) = match source.kind {
             ExprKind::Call(callee, args) => (self.callee(callee), args),
             ExprKind::MethodCall(_, _, args, _) => {
@@ -455,24 +457,6 @@ fn is_normal_err_expr<'tcx>(
         )
         .is_some()
     })
-}
-
-/// The initializer of an immutable `let name = init;` binding when `expr` names `name`.
-fn immutable_let_init<'tcx>(tcx: TyCtxt<'tcx>, expr: &Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
-    let binding = let_local(tcx, expr)?;
-    let Node::Pat(pat) = tcx.hir_node(binding) else {
-        return None;
-    };
-    if !matches!(
-        pat.kind,
-        PatKind::Binding(hir::BindingMode(hir::ByRef::No, hir::Mutability::Not), ..)
-    ) {
-        return None;
-    }
-    let Node::LetStmt(local) = tcx.parent_hir_node(binding) else {
-        return None;
-    };
-    local.init
 }
 
 /// `async_task::Task::detach` (what `smol::spawn` and `async_executor` return), or any

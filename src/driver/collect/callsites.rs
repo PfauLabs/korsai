@@ -251,13 +251,7 @@ fn is_single_bool_builder_or_setter<'tcx>(
         return false;
     }
     let output = sig.output();
-    let self_base = self_ty.peel_refs();
-    let returns_self = match output.kind() {
-        ty::Ref(_, inner, hir::Mutability::Mut) => same_self_type(self_base, inner),
-        ty::Ref(..) => false,
-        _ => same_self_type(self_base, output),
-    };
-    if returns_self {
+    if crate::hir_util::returns_self_or_mut_self(self_ty.peel_refs(), output) {
         return true;
     }
     if matches!(self_ty.kind(), ty::Ref(_, _, hir::Mutability::Mut)) && output.is_unit() {
@@ -272,14 +266,6 @@ fn is_single_bool_builder_or_setter<'tcx>(
         }
     }
     false
-}
-
-fn same_self_type<'tcx>(self_base: ty::Ty<'tcx>, out_base: ty::Ty<'tcx>) -> bool {
-    match (self_base.kind(), out_base.kind()) {
-        (ty::Adt(a, _), ty::Adt(b, _)) => a.did() == b.did(),
-        (ty::Param(a), ty::Param(b)) => a.index == b.index,
-        _ => false,
-    }
 }
 
 /// A constant of this crate, outside a trait, whose value is a `bool` literal.

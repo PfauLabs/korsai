@@ -8667,33 +8667,22 @@ pub fn ok_sort_derived(items: &mut [SafeDerived]) {
 
 #[test]
 fn audit_batch_5_time_in_test_wrappers_counters_and_macro_ignore() {
-    let root = workspace("clean", None);
-    let src = root.join("src");
-    for entry in fs::read_dir(&src).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_dir() {
-            fs::remove_dir_all(entry.path()).unwrap();
-        } else {
-            fs::remove_file(entry.path()).unwrap();
-        }
-    }
-    fs::write(
-        root.join("Cargo.toml"),
+    let root = scratch_workspace("audit-b5-clock");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
         "[workspace]\nmembers = [\"test-macro\", \"app\"]\nresolver = \"2\"\n",
-    )
-    .unwrap();
-    for pkg in ["test-macro", "app"] {
-        fs::create_dir_all(root.join(pkg).join("src")).unwrap();
-    }
-    fs::write(
-        root.join("test-macro/Cargo.toml"),
+    );
+    write_ws_file(
+        &root,
+        "test-macro/Cargo.toml",
         "[package]\nname = \"test-macro\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
-    )
-    .unwrap();
+    );
     // A custom `#[test]` proc-macro that strips `#[ignore]` before emitting `#[test]`,
     // matching how `nu_test_support::prelude::test` consumes `#[ignore]`.
-    fs::write(
-        root.join("test-macro/src/lib.rs"),
+    write_ws_file(
+        &root,
+        "test-macro/src/lib.rs",
         r##"
 use proc_macro::TokenStream;
 
@@ -8708,14 +8697,13 @@ pub fn custom_test(_attr: TokenStream, item: TokenStream) -> TokenStream {
     out.parse().unwrap()
 }
 "##,
-    )
-    .unwrap();
-    fs::write(
-        root.join("app/Cargo.toml"),
+    );
+    write_ws_file(
+        &root,
+        "app/Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dev-dependencies]\ntest-macro = { path = \"../test-macro\" }\n",
-    )
-    .unwrap();
-    fs::write(root.join("app/src/lib.rs"), AUDIT_BATCH_5_CLOCK_APP_SRC).unwrap();
+    );
+    write_ws_file(&root, "app/src/lib.rs", AUDIT_BATCH_5_CLOCK_APP_SRC);
 
     let found: BTreeSet<String> = reports(root, "time-in-test")
         .into_iter()

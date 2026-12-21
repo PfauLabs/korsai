@@ -90,44 +90,7 @@ fn abstract_self_tag<'tcx>(
     let PatKind::Binding(_, self_id, _, _) = body.params.first()?.pat.kind else {
         return None;
     };
-    (!uses_local(tcx, body.value, self_id)).then_some(tag)
-}
-
-fn uses_local<'tcx>(tcx: TyCtxt<'tcx>, expr: &'tcx Expr<'tcx>, target: HirId) -> bool {
-    struct LocalFinder<'tcx> {
-        tcx: TyCtxt<'tcx>,
-        target: HirId,
-        found: bool,
-    }
-
-    impl<'tcx> Visitor<'tcx> for LocalFinder<'tcx> {
-        type NestedFilter = nested_filter::OnlyBodies;
-
-        fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {
-            self.tcx
-        }
-
-        fn visit_qpath(&mut self, qpath: &'tcx QPath<'tcx>, id: HirId, _span: Span) {
-            if self.found {
-                return;
-            }
-            if let QPath::Resolved(_, path) = qpath
-                && path.res == Res::Local(self.target)
-            {
-                self.found = true;
-                return;
-            }
-            intravisit::walk_qpath(self, qpath, id);
-        }
-    }
-
-    let mut finder = LocalFinder {
-        tcx,
-        target,
-        found: false,
-    };
-    finder.visit_expr(expr);
-    finder.found
+    (!hir_util::has_local_use_in_tail(tcx, self_id, &[], Some(body.value))).then_some(tag)
 }
 
 fn in_std_trait_impl(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {

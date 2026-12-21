@@ -336,9 +336,6 @@ impl<'p> Uses<'p> {
                 BoundKind::Dyn(TyArg::Type {
                     text, hash, key, ..
                 }) => {
-                    if is_dyn_object(text) {
-                        continue;
-                    }
                     filled.reached.extend(*key);
                     filled.selves.entry(*hash).or_insert_with(|| FilledArg {
                         text: text.clone(),
@@ -404,9 +401,7 @@ impl<'p> Uses<'p> {
         let dyn_types: HashSet<u64> = sites
             .iter()
             .filter_map(|site| match &site.kind {
-                BoundKind::Dyn(TyArg::Type { text, hash, .. }) if !is_dyn_object(text) => {
-                    Some(*hash)
-                }
+                BoundKind::Dyn(TyArg::Type { hash, .. }) => Some(*hash),
                 _ => None,
             })
             .collect();

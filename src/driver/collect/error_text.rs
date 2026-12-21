@@ -21,7 +21,6 @@ use crate::access;
 use crate::errors;
 use crate::files::one_line;
 use crate::hir_util;
-use crate::paths;
 use crate::types;
 use crate::walk::{Collector, Cx, Function};
 
@@ -194,6 +193,21 @@ impl<'tcx> ErrorTextMatches<'tcx> {
         self.text_param_origin(expr)
     }
 
+    fn record_inspection(
+        &mut self,
+        cx: &mut Cx<'_, 'tcx>,
+        typeck: &TypeckResults<'tcx>,
+        target: &'tcx Expr<'tcx>,
+        at: Span,
+        method: &str,
+    ) {
+        if let Some(origin) = self.inspected_text(cx, typeck, target) {
+            self.record(cx, at, origin, method);
+        } else if let Some((callee, param_idx)) = self.inspected_text_param(cx, typeck, target) {
+            self.record_param_match(cx, at, callee, param_idx, method);
+        }
+    }
+
     fn record_helper_call(
         &mut self,
         cx: &mut Cx<'_, 'tcx>,
@@ -334,13 +348,7 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
                     }
                 } else if arms.iter().any(|arm| has_str_literal(arm.pat)) {
                     let head = expr.span.with_hi(scrutinee.span.hi());
-                    if let Some(origin) = self.inspected_text(cx, typeck, scrutinee) {
-                        self.record(cx, head, origin, "match");
-                    } else if let Some((callee, param_idx)) =
-                        self.inspected_text_param(cx, typeck, scrutinee)
-                    {
-                        self.record_param_match(cx, head, callee, param_idx, "match");
-                    }
+                    self.record_inspection(cx, typeck, scrutinee, head, "match");
                 }
             }
             ExprKind::Let(let_expr) => {
@@ -348,8 +356,8 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
                     self.bind_err(cx, typeck, let_expr.pat, origin);
                 }
             }
-            ExprKind::Call(callee, args) => {
-                if let Some(callee_did) = resolve_workspace_callee(cx, typeck, expr, Some(callee)) {
+            ExprKind::Call(_, args) => {
+                if let Some(callee_did) = resolve_workspace_callee(cx, typeck, expr) {
                     for (idx, arg) in args.iter().enumerate() {
                         if let Some(origin) = self.inspected_text(cx, typeck, arg)
                             && let Ok(param_index) = u32::try_from(idx)
@@ -367,14 +375,8 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
                 {
                     self.bind_closure_param(cx, arg, origin);
                 } else if SEARCHES.contains(&name) {
-                    if let Some(origin) = self.inspected_text(cx, typeck, receiver) {
-                        self.record(cx, expr.span, origin, name);
-                    } else if let Some((callee, param_idx)) =
-                        self.inspected_text_param(cx, typeck, receiver)
-                    {
-                        self.record_param_match(cx, expr.span, callee, param_idx, name);
-                    }
-                } else if let Some(callee_did) = resolve_workspace_callee(cx, typeck, expr, None) {
+                    self.record_inspection(cx, typeck, receiver, expr.span, name);
+                } else if let Some(callee_did) = resolve_workspace_callee(cx, typeck, expr) {
                     if let Some(origin) = self.inspected_text(cx, typeck, receiver) {
                         self.record_helper_call(cx, expr.span, callee_did, 0, origin);
                     }
@@ -401,13 +403,7 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
                     None
                 };
                 if let Some(target) = target {
-                    if let Some(origin) = self.inspected_text(cx, typeck, target) {
-                        self.record(cx, expr.span, origin, method);
-                    } else if let Some((callee, param_idx)) =
-                        self.inspected_text_param(cx, typeck, target)
-                    {
-                        self.record_param_match(cx, expr.span, callee, param_idx, method);
-                    }
+                    self.record_inspection(cx, typeck, target, expr.span, method);
                 }
             }
             _ => {}
@@ -454,13 +450,12 @@ fn resolve_workspace_callee<'tcx>(
     cx: &Cx<'_, 'tcx>,
     typeck: &TypeckResults<'tcx>,
     call_expr: &'tcx Expr<'tcx>,
-    callee_expr: Option<&'tcx Expr<'tcx>>,
 ) -> Option<DefId> {
-    let raw_did = match callee_expr {
-        Some(callee) => paths::fn_def(typeck, callee)?,
-        None => hir_util::call_def_id(typeck, call_expr)?,
+    let raw_did = hir_util::call_def_id(typeck, call_expr)?;
+    let args_hir_id = match call_expr.kind {
+        ExprKind::Call(callee, _) => callee.hir_id,
+        _ => call_expr.hir_id,
     };
-    let args_hir_id = callee_expr.map_or(call_expr.hir_id, |c| c.hir_id);
     if let Some(resolved) =
         hir_util::resolve_workspace_impl(cx.tcx, cx.keys, typeck, raw_did, args_hir_id)
     {

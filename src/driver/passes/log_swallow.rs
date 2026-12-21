@@ -912,13 +912,7 @@ impl<'tcx> Fallible<'tcx> {
     fn fallible(&self, expr: &'tcx Expr<'tcx>) -> bool {
         let is_result = |ty: Ty<'tcx>| matches!(ty.kind(), ty::Adt(adt, _) if self.tcx.is_diagnostic_item(sym::Result, adt.did()));
         match expr.kind {
-            ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
-                let inner = match scrutinee.kind {
-                    ExprKind::Call(_, [inner]) => inner,
-                    _ => scrutinee,
-                };
-                !self.is_benign_output(inner)
-            }
+            ExprKind::Match(_, _, MatchSource::TryDesugar(_)) => true,
             ExprKind::Match(_, _, MatchSource::AwaitDesugar) => {
                 is_result(self.typeck.expr_ty(expr)) && !self.is_benign_output(expr)
             }

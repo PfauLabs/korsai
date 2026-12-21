@@ -626,53 +626,40 @@ impl<'tcx> Finder<'_, 'tcx> {
                 types::path_text(tcx, field_ty)
             )
         };
-        if !adt.is_enum() {
-            for variant in adt.variants() {
-                for field in &variant.fields {
-                    let field_ty = field.ty(tcx, args).skip_normalization();
-                    if self.field_holds_error(field_ty)
-                        && (self.is_direct_error_match(field_ty, source)
-                            || self.is_dyn_error_wrapper(field_ty)
-                            || self.field_accepts(owner, field_ty, source))
-                    {
-                        return Some(format_held(variant, field, field_ty));
-                    }
+        let check_variant = |variant: &ty::VariantDef, allow_into: bool| -> Option<String> {
+            for field in &variant.fields {
+                let field_ty = field.ty(tcx, args).skip_normalization();
+                if self.field_holds_error(field_ty)
+                    && (self.is_direct_error_match(field_ty, source)
+                        || self.is_dyn_error_wrapper(field_ty)
+                        || (allow_into && self.field_accepts(owner, field_ty, source)))
+                {
+                    return Some(format_held(variant, field, field_ty));
                 }
             }
-            return None;
+            None
+        };
+        if !adt.is_enum() {
+            return adt
+                .variants()
+                .iter()
+                .find_map(|variant| check_variant(variant, true));
         }
         // Check the actually constructed variant first when known: on the same variant, any
         // error field that accepts the source (including `Option<anyhow::Error>`) is evidence.
         let constructed = self.constructed_variant(at, conversion.scope.hir_id, adt.did());
         if let Some(ctor_did) = constructed
             && let Some(variant) = adt.variants().iter().find(|v| v.def_id == ctor_did)
+            && let Some(found) = check_variant(variant, true)
         {
-            for field in &variant.fields {
-                let field_ty = field.ty(tcx, args).skip_normalization();
-                if self.field_holds_error(field_ty)
-                    && (self.is_direct_error_match(field_ty, source)
-                        || self.is_dyn_error_wrapper(field_ty)
-                        || self.field_accepts(owner, field_ty, source))
-                {
-                    return Some(format_held(variant, field, field_ty));
-                }
-            }
+            return Some(found);
         }
         // For sibling enum variants, require a direct match for the source type or a catch-all
         // dynamic error wrapper (`Box<dyn Error>` / `Arc<dyn Error>`), avoiding accidental
         // transitive `Into` matches onto unrelated domain variants.
-        for variant in adt.variants() {
-            for field in &variant.fields {
-                let field_ty = field.ty(tcx, args).skip_normalization();
-                if self.field_holds_error(field_ty)
-                    && (self.is_direct_error_match(field_ty, source)
-                        || self.is_dyn_error_wrapper(field_ty))
-                {
-                    return Some(format_held(variant, field, field_ty));
-                }
-            }
-        }
-        None
+        adt.variants()
+            .iter()
+            .find_map(|variant| check_variant(variant, false))
     }
 
     /// `std::io::Error` has no `.context(...)` method, so `format!` adding context text around the
@@ -774,14 +761,7 @@ impl<'tcx> Finder<'_, 'tcx> {
         if !(adt.is_box() || tcx.is_diagnostic_item(sym::Arc, adt.did())) {
             return false;
         }
-        matches!(
-            args.type_at(0).kind(),
-            ty::Dynamic(preds, ..)
-                if preds
-                    .principal_def_id()
-                    .and_then(|did| tcx.get_diagnostic_name(did))
-                    .is_some_and(|name| name.as_str() == "Error")
-        )
+        is_dyn_error(tcx, args.type_at(0))
     }
 
     /// The field could keep the erased error itself: the error converts into the type the field
@@ -809,24 +789,22 @@ impl<'tcx> Finder<'_, 'tcx> {
     }
 
     fn field_holds_error(&self, ty: Ty<'tcx>) -> bool {
-        let tcx = self.tcx;
-        match ty.kind() {
-            ty::Dynamic(preds, ..) => preds
+        let inner = peel_error_container(self.tcx, ty);
+        is_dyn_error(self.tcx, inner)
+            || (matches!(inner.kind(), ty::Adt(..))
+                && errors::is_chain_type(self.tcx, inner, self.models))
+    }
+}
+
+fn is_dyn_error(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
+    matches!(
+        ty.kind(),
+        ty::Dynamic(preds, ..)
+            if preds
                 .principal_def_id()
                 .and_then(|did| tcx.get_diagnostic_name(did))
-                .is_some_and(|name| name.as_str() == "Error"),
-            ty::Adt(adt, args)
-                if adt.is_box()
-                    || tcx.is_diagnostic_item(sym::Option, adt.did())
-                    || tcx.is_diagnostic_item(sym::Arc, adt.did())
-                    || tcx.is_diagnostic_item(sym::Rc, adt.did()) =>
-            {
-                self.field_holds_error(args.type_at(0))
-            }
-            ty::Adt(..) => errors::is_chain_type(tcx, ty, self.models),
-            _ => false,
-        }
-    }
+                .is_some_and(|name| name.as_str() == "Error")
+    )
 }
 
 /// `Err(e)` of `Result`: the binding of the error.

@@ -464,7 +464,7 @@ fn is_json_value_call<'tcx>(
         .is_some_and(|ctor| is_json_value(tcx, ctor, "Object") || is_json_value(tcx, ctor, "Array"))
 }
 
-fn is_map_new<'tcx>(
+fn is_empty_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
@@ -489,7 +489,7 @@ fn is_constant_json_object<'tcx>(
     typeck: &'tcx TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
 ) -> bool {
-    if is_map_new(tcx, typeck, expr) {
+    if is_empty_call(tcx, typeck, expr) {
         return true;
     }
     let ExprKind::Block(block, None) = expr.kind else {
@@ -506,7 +506,7 @@ fn is_constant_json_object<'tcx>(
     };
     if !init_local
         .init
-        .is_some_and(|init| is_map_new(tcx, typeck, init))
+        .is_some_and(|init| is_empty_call(tcx, typeck, init))
     {
         return false;
     }
@@ -547,13 +547,7 @@ fn is_constant_json_array<'tcx>(
     expr: &'tcx Expr<'tcx>,
 ) -> bool {
     let expr = peel_block(expr);
-    if let ExprKind::Call(callee, []) = expr.kind
-        && let ExprKind::Path(ref qpath) = callee.kind
-        && typeck
-            .qpath_res(qpath, callee.hir_id)
-            .opt_def_id()
-            .is_some_and(|did| is_empty_constructor(tcx, did))
-    {
+    if is_empty_call(tcx, typeck, expr) {
         return true;
     }
     unwrap_vec_elements(tcx, typeck, expr).is_some_and(|elems| {
@@ -626,11 +620,9 @@ fn unwrap_vec_elements<'tcx>(
 
 /// `From::from` (e.g. `String::from("...")`, `PathBuf::from("...")`) and `Cow::Borrowed`.
 fn is_from_constructor(tcx: TyCtxt<'_>, did: DefId) -> bool {
-    let trait_did = tcx.trait_of_assoc(did).or_else(|| {
-        tcx.trait_item_of(did)
-            .and_then(|item| tcx.trait_of_assoc(item))
-    });
-    if trait_did.is_some_and(|trait_did| tcx.is_diagnostic_item(sym::From, trait_did)) {
+    if crate::hir_util::assoc_trait(tcx, did)
+        .is_some_and(|trait_did| tcx.is_diagnostic_item(sym::From, trait_did))
+    {
         return true;
     }
     crate::paths::is_std_crate(tcx, did.krate) && tcx.item_name(did).as_str() == "Borrowed"
@@ -663,23 +655,24 @@ fn placeholder_string_in_expr<'tcx>(expr: &'tcx Expr<'tcx>) -> Option<String> {
 }
 
 fn is_placeholder_string(text: &str) -> bool {
-    let words = extract_words(text);
+    let words: Vec<String> = iter_words(text)
+        .map(|(word, _)| word.to_lowercase())
+        .collect();
     STRING_MARKERS
         .iter()
         .any(|phrase| words.windows(phrase.len()).any(|window| window == *phrase))
 }
 
-fn extract_words(text: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find(is_word_char) {
+fn iter_words(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
+    std::iter::from_fn(move || {
+        let start = rest.find(is_word_char)?;
         let word_len = rest[start..]
             .find(|ch: char| !is_word_char(ch))
             .unwrap_or(rest.len() - start);
-        words.push(rest[start..start + word_len].to_lowercase());
+        let word = &rest[start..start + word_len];
         rest = &rest[start + word_len..];
-    }
-    words
+        Some((word, rest))
+    })
 }
 
 fn ctor_of(typeck: &TypeckResults<'_>, qpath: &QPath<'_>, hir_id: hir::HirId) -> Option<DefId> {
@@ -701,11 +694,9 @@ fn is_json_value(tcx: TyCtxt<'_>, ctor: DefId, variant: &str) -> bool {
 /// `Default::default` (or an impl of it), and `new` of `Vec`, `String`, `HashMap`,
 /// `BTreeMap`, `HashSet`, `BTreeSet` and `serde_json::Map`.
 fn is_empty_constructor(tcx: TyCtxt<'_>, did: DefId) -> bool {
-    let trait_did = tcx.trait_of_assoc(did).or_else(|| {
-        tcx.trait_item_of(did)
-            .and_then(|item| tcx.trait_of_assoc(item))
-    });
-    if trait_did.is_some_and(|trait_did| tcx.is_diagnostic_item(sym::Default, trait_did)) {
+    if crate::hir_util::assoc_trait(tcx, did)
+        .is_some_and(|trait_did| tcx.is_diagnostic_item(sym::Default, trait_did))
+    {
         return true;
     }
     if tcx.item_name(did) != sym::new {
@@ -838,13 +829,7 @@ fn is_fallback(entry: &CfgEntry) -> bool {
 /// `FIXME` in capitals or followed by `:`.
 fn is_placeholder_comment(line: &str) -> bool {
     let mut words: Vec<String> = Vec::new();
-    let mut rest = line;
-    while let Some(start) = rest.find(is_word_char) {
-        let word_len = rest[start..]
-            .find(|ch: char| !is_word_char(ch))
-            .unwrap_or(rest.len() - start);
-        let word = &rest[start..start + word_len];
-        rest = &rest[start + word_len..];
+    for (word, rest) in iter_words(line) {
         let lower = word.to_lowercase();
         if matches!(word, "TODO" | "FIXME")
             || (matches!(lower.as_str(), "todo" | "fixme") && rest.starts_with(':'))

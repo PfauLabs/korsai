@@ -103,35 +103,13 @@ fn detect_stmt<'tcx>(
     stmt: &'tcx Stmt<'tcx>,
     models: &ActiveModels,
 ) -> Option<Ty<'tcx>> {
-    let (expr, error) = match stmt.kind {
-        StmtKind::Let(local) => {
-            let init = local.init?;
-            if let Some(els) = local.els {
-                return detect_let_ok_else(tcx, typeck, local.pat, init, els, models);
-            }
-            let error = discarded_result(tcx, typeck, init, models)?;
-            match local.pat.kind {
-                PatKind::Wild => (init, error),
-                PatKind::Binding(_, binding, ident, None)
-                    if ident.as_str().starts_with('_')
-                        && !is_used_after(tcx, stmt, binding, ident.as_str()) =>
-                {
-                    (init, error)
-                }
-                _ => return None,
-            }
-        }
-        StmtKind::Semi(expr) => match expr.kind {
-            ExprKind::MethodCall(seg, receiver, [], _) if seg.ident.as_str() == "ok" => {
-                (receiver, discarded_result(tcx, typeck, receiver, models)?)
-            }
-            ExprKind::Call(callee, [arg]) if is_mem_drop(tcx, typeck, callee) => {
-                (arg, discarded_result(tcx, typeck, arg, models)?)
-            }
-            _ => return None,
-        },
-        _ => return None,
-    };
+    if let StmtKind::Let(local) = stmt.kind
+        && let (Some(init), Some(els)) = (local.init, local.els)
+    {
+        return detect_let_ok_else(tcx, typeck, local.pat, init, els, models);
+    }
+    let expr = discarded_stmt_expr(tcx, typeck, stmt)?;
+    let error = discarded_result(tcx, typeck, expr, models)?;
     (!aborted_join_handle(tcx, stmt, expr, error)).then_some(error)
 }
 
@@ -161,19 +139,7 @@ fn detect_let_ok_else<'tcx>(
     if !(is_poison_error(tcx, err_ty) || is_io_or_parse_error(tcx, err_ty, models)) {
         return None;
     }
-    let Ok(text) = tcx.sess.source_map().span_to_snippet(els.span) else {
-        return None;
-    };
-    let SplitSource { code, comments } = split_comments(&text);
-    if states_intent(&comments) {
-        return None;
-    }
-    let code = code.trim();
-    let inner = code
-        .strip_prefix('{')
-        .and_then(|rest| rest.strip_suffix('}'))
-        .unwrap_or(code)
-        .trim();
+    let inner = uncommented_block_inner(tcx, els.span)?;
     let single = match (els.stmts, els.expr) {
         ([], Some(expr)) => expr,
         ([stmt], None) => match stmt.kind {
@@ -182,19 +148,7 @@ fn detect_let_ok_else<'tcx>(
         },
         _ => return None,
     };
-    let silent = match single.kind {
-        ExprKind::Continue(_) => {
-            starts_with_keyword(inner, "continue") && !inner.trim_end_matches(';').contains(';')
-        }
-        ExprKind::Ret(None) => matches!(inner, "return" | "return;"),
-        ExprKind::Ret(Some(value)) => {
-            starts_with_keyword(inner, "return")
-                && (hir_util::is_lang_ctor(tcx, typeck, value, LangItem::ResultOk)
-                    || is_default_or_empty_call(tcx, typeck, value))
-        }
-        _ => false,
-    };
-    silent.then_some(err_ty)
+    is_silent_control_or_return(tcx, typeck, single, &inner).then_some(err_ty)
 }
 
 /// Consecutive discard statements (`let _ =`, `.ok();`, `drop(..)`) in the same block with no
@@ -204,7 +158,7 @@ fn explained_by_group_comment<'tcx>(
     typeck: &TypeckResults<'tcx>,
     stmt: &'tcx Stmt<'tcx>,
 ) -> bool {
-    if !is_discard_stmt(tcx, typeck, stmt) {
+    if discarded_stmt_expr(tcx, typeck, stmt).is_none() {
         return false;
     }
     let Node::Block(block) = tcx.parent_hir_node(stmt.hir_id) else {
@@ -215,7 +169,9 @@ fn explained_by_group_comment<'tcx>(
     };
     let mut cur_span = stmt.span;
     for prev in block.stmts[..idx].iter().rev() {
-        if !is_discard_stmt(tcx, typeck, prev) || has_blank_line_between(tcx, prev.span, cur_span) {
+        if discarded_stmt_expr(tcx, typeck, prev).is_none()
+            || has_blank_line_between(tcx, prev.span, cur_span)
+        {
             return false;
         }
         if explained_by_comment(tcx, prev.span) {
@@ -226,27 +182,35 @@ fn explained_by_group_comment<'tcx>(
     false
 }
 
-fn is_discard_stmt<'tcx>(
+/// The discarded expression of `let _ = expr;`, `let _unused = expr;`, `expr.ok();`, or
+/// `mem::drop(expr);`.
+fn discarded_stmt_expr<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     stmt: &'tcx Stmt<'tcx>,
-) -> bool {
+) -> Option<&'tcx Expr<'tcx>> {
     match stmt.kind {
-        StmtKind::Let(local) if local.init.is_some() && local.els.is_none() => match local.pat.kind
-        {
-            PatKind::Wild => true,
-            PatKind::Binding(_, binding, ident, None) => {
-                ident.as_str().starts_with('_')
-                    && !is_used_after(tcx, stmt, binding, ident.as_str())
+        StmtKind::Let(local) if local.els.is_none() => {
+            let init = local.init?;
+            match local.pat.kind {
+                PatKind::Wild => Some(init),
+                PatKind::Binding(_, binding, ident, None)
+                    if ident.as_str().starts_with('_')
+                        && !is_used_after(tcx, stmt, binding, ident.as_str()) =>
+                {
+                    Some(init)
+                }
+                _ => None,
             }
-            _ => false,
-        },
+        }
         StmtKind::Semi(expr) => match expr.kind {
-            ExprKind::MethodCall(seg, _, [], _) => seg.ident.as_str() == "ok",
-            ExprKind::Call(callee, [_]) => is_mem_drop(tcx, typeck, callee),
-            _ => false,
+            ExprKind::MethodCall(seg, receiver, [], _) if seg.ident.as_str() == "ok" => {
+                Some(receiver)
+            }
+            ExprKind::Call(callee, [arg]) if is_mem_drop(tcx, typeck, callee) => Some(arg),
+            _ => None,
         },
-        _ => false,
+        _ => None,
     }
 }
 
@@ -474,6 +438,31 @@ fn returns_err_after<'tcx>(
     })
 }
 
+struct RetFinder<'a, 'tcx> {
+    filter: Option<(TyCtxt<'tcx>, &'a TypeckResults<'tcx>)>,
+    found: bool,
+}
+
+impl<'tcx> Visitor<'tcx> for RetFinder<'_, 'tcx> {
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        if self.found || matches!(expr.kind, ExprKind::Closure(_)) {
+            return;
+        }
+        let matches = match (expr.kind, self.filter) {
+            (ExprKind::Ret(..), None) | (ExprKind::Ret(None), Some(_)) => true,
+            (ExprKind::Ret(Some(value)), Some((tcx, typeck))) => {
+                !hir_util::is_lang_ctor(tcx, typeck, value, LangItem::ResultErr)
+            }
+            _ => false,
+        };
+        if matches {
+            self.found = true;
+            return;
+        }
+        intravisit::walk_expr(self, expr);
+    }
+}
+
 /// Whether `stmt` contains a `return` that does not return `Err(..)` (ignoring nested closures
 /// and items), meaning execution after the earlier discard can succeed without hitting a later
 /// `return Err(..)`.
@@ -482,40 +471,8 @@ fn stmt_has_non_err_ret<'tcx>(
     typeck: &TypeckResults<'tcx>,
     stmt: &'tcx Stmt<'tcx>,
 ) -> bool {
-    struct Finder<'a, 'tcx> {
-        tcx: TyCtxt<'tcx>,
-        typeck: &'a TypeckResults<'tcx>,
-        found: bool,
-    }
-    impl<'tcx> Visitor<'tcx> for Finder<'_, 'tcx> {
-        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-            if self.found || matches!(expr.kind, ExprKind::Closure(_)) {
-                return;
-            }
-            match expr.kind {
-                ExprKind::Ret(None) => {
-                    self.found = true;
-                    return;
-                }
-                ExprKind::Ret(Some(value))
-                    if !hir_util::is_lang_ctor(
-                        self.tcx,
-                        self.typeck,
-                        value,
-                        LangItem::ResultErr,
-                    ) =>
-                {
-                    self.found = true;
-                    return;
-                }
-                _ => {}
-            }
-            intravisit::walk_expr(self, expr);
-        }
-    }
-    let mut finder = Finder {
-        tcx,
-        typeck,
+    let mut finder = RetFinder {
+        filter: Some((tcx, typeck)),
         found: false,
     };
     finder.visit_stmt(stmt);
@@ -1161,23 +1118,11 @@ fn closure_diverges<'tcx>(
         && !expr_contains_ret(value)
 }
 
-fn expr_contains_ret(expr: &Expr<'_>) -> bool {
-    struct RetFinder {
-        found: bool,
-    }
-    impl<'tcx> Visitor<'tcx> for RetFinder {
-        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-            if self.found || matches!(expr.kind, ExprKind::Closure(_)) {
-                return;
-            }
-            if matches!(expr.kind, ExprKind::Ret(..)) {
-                self.found = true;
-                return;
-            }
-            intravisit::walk_expr(self, expr);
-        }
-    }
-    let mut finder = RetFinder { found: false };
+fn expr_contains_ret<'tcx>(expr: &'tcx Expr<'tcx>) -> bool {
+    let mut finder = RetFinder {
+        filter: None,
+        found: false,
+    };
     finder.visit_expr(expr);
     finder.found
 }
@@ -1289,31 +1234,19 @@ fn silent_err_arm_kind<'tcx>(
     if !pat_is_ignored(tcx, only, arm.body.span) || arm.body.span.from_expansion() {
         return None;
     }
-    let Ok(text) = tcx.sess.source_map().span_to_snippet(arm.body.span) else {
-        return None;
-    };
-    let SplitSource { code, comments } = split_comments(&text);
-    if states_intent(&comments) {
-        return None;
-    }
-    let code = code.trim();
-    let inner = code
-        .strip_prefix('{')
-        .and_then(|rest| rest.strip_suffix('}'))
-        .unwrap_or(code)
-        .trim();
+    let inner = uncommented_block_inner(tcx, arm.body.span)?;
     if is_empty_continue_or_bare_return(arm.body) {
         // Guard against a logging macro that expanded to nothing in HIR (`{ trace!("..."); }`).
         let ok = matches!(
-            inner,
+            inner.as_str(),
             "" | "()" | "{}" | "continue" | "continue;" | "return" | "return;"
-        ) || (starts_with_keyword(inner, "continue")
+        ) || (starts_with_keyword(&inner, "continue")
             && !inner.trim_end_matches(';').contains(';'));
         return ok.then_some(SilentArmKind::Control);
     }
     // Single `return value` in HIR; ensure no compiled-out macro preceded `return` in source.
     if let Some(value) = returned_value(arm.body) {
-        if starts_with_keyword(inner, "return")
+        if starts_with_keyword(&inner, "return")
             && (hir_util::is_lang_ctor(tcx, typeck, value, LangItem::ResultOk)
                 || is_default_or_empty_call(tcx, typeck, value))
         {
@@ -1329,6 +1262,43 @@ fn silent_err_arm_kind<'tcx>(
         return Some(SilentArmKind::Fallback);
     }
     None
+}
+
+/// Source text inside `span` with comments and outer `{ ... }` stripped, or `None` when comments
+/// already state intent.
+fn uncommented_block_inner(tcx: TyCtxt<'_>, span: Span) -> Option<String> {
+    let text = tcx.sess.source_map().span_to_snippet(span).ok()?;
+    let SplitSource { code, comments } = split_comments(&text);
+    if states_intent(&comments) {
+        return None;
+    }
+    let code = code.trim();
+    let inner = code
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .unwrap_or(code)
+        .trim();
+    Some(inner.to_owned())
+}
+
+fn is_silent_control_or_return<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    inner: &str,
+) -> bool {
+    match expr.kind {
+        ExprKind::Continue(_) => {
+            starts_with_keyword(inner, "continue") && !inner.trim_end_matches(';').contains(';')
+        }
+        ExprKind::Ret(None) => matches!(inner, "return" | "return;"),
+        ExprKind::Ret(Some(value)) => {
+            starts_with_keyword(inner, "return")
+                && (hir_util::is_lang_ctor(tcx, typeck, value, LangItem::ResultOk)
+                    || is_default_or_empty_call(tcx, typeck, value))
+        }
+        _ => false,
+    }
 }
 
 fn is_unit_ok<'tcx>(
@@ -1400,10 +1370,7 @@ fn is_default_or_empty_call(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, expr: &
     let Some(did) = paths::fn_def(typeck, callee) else {
         return false;
     };
-    let trait_did = tcx.trait_of_assoc(did).or_else(|| {
-        tcx.trait_item_of(did)
-            .and_then(|item| tcx.trait_of_assoc(item))
-    });
+    let trait_did = hir_util::assoc_trait(tcx, did);
     if trait_did.is_some_and(|tr| tcx.is_diagnostic_item(sym::Default, tr)) {
         return true;
     }

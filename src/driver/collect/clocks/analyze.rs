@@ -89,14 +89,7 @@ pub fn is_measurement(
     if !known_clock {
         return false;
     }
-    match tcx.item_name(def_id).as_str() {
-        "elapsed" => true,
-        "duration_since"
-        | "checked_duration_since"
-        | "saturating_duration_since"
-        | "signed_duration_since" => !args.first().is_some_and(references_unix_epoch),
-        _ => false,
-    }
+    is_measurement_name(tcx.item_name(def_id).as_str(), args)
 }
 
 fn is_modeled_clock_owner(tcx: TyCtxt<'_>, def_id: DefId, models: &ActiveModels) -> bool {
