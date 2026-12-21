@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 
 use crate::config::Configuration;
 use crate::diagnostic::{Error, Lint};
-use crate::facts::TARGET_DIR;
+use crate::facts::{TARGET_DIR, WorkspaceMember};
 use crate::models::normalize_crate_name;
 use crate::models::schema::{InlineModels, ModelsConfig};
 use crate::rules::{Profile, RULES, parse_profile, parse_rule};
@@ -27,6 +27,8 @@ struct File {
     ignore: Vec<String>,
     #[serde(default)]
     exclude_paths: Vec<String>,
+    #[serde(default)]
+    exclude_packages: Vec<String>,
     #[serde(default)]
     generated: Vec<String>,
     /// Report findings in the workspace's `xtask` package too.
@@ -139,6 +141,7 @@ pub enum SelfScope {
 struct NoOptions {}
 
 /// A pre-split glob pattern for path matching (`*` and `?` within a segment, `**` across segments).
+#[derive(Debug)]
 struct GlobPattern {
     segments: Vec<String>,
 }
@@ -165,6 +168,36 @@ impl GlobPattern {
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct MemberFile {
+    exclude: bool,
+    ignore: Vec<String>,
+    exclude_paths: Vec<String>,
+    generated: Vec<String>,
+    rules: BTreeMap<String, MemberRuleFile>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct MemberRuleFile {
+    enabled: Option<bool>,
+    exclude_paths: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct RuleScope {
+    exclude_paths: Vec<GlobPattern>,
+    exclude_packages: BTreeSet<String>,
+}
+
+#[derive(Debug)]
+struct ParsedRules {
+    switches: Vec<(Lint, bool)>,
+    options: RuleOptions,
+    scopes: BTreeMap<Lint, RuleScope>,
+}
+
 /// What to run and what to drop, resolved from the command line and the settings.
 pub struct Settings {
     /// Directory holding the workspace's root `Cargo.toml`; diagnostic paths are
@@ -174,29 +207,35 @@ pub struct Settings {
     options: RuleOptions,
     models: ModelsConfig,
     exclude_paths: Vec<GlobPattern>,
+    exclude_packages: BTreeSet<String>,
+    rule_scopes: BTreeMap<Lint, RuleScope>,
     generated: Vec<GlobPattern>,
 }
 
 impl Settings {
-    /// Reads the settings of the workspace, if it has any, under `configuration`.
+    /// Reads the settings of the workspace (and any member `[package.metadata.korsai]` tables),
+    /// if it has any, under `configuration`.
     /// `workspace` is Cargo's workspace root (`cargo metadata`); findings under `xtask`, the
     /// directory of the workspace's `xtask` package, are dropped like those under
     /// `exclude_paths` unless the settings set `include_xtask`.
     ///
     /// # Errors
     ///
-    /// Returns an error for an unreadable or malformed korsai.toml or root `Cargo.toml`,
-    /// settings in multiple locations, an unknown key, rule or profile in them, or `profile`
-    /// and `only` set together.
+    /// Returns an error for an unreadable or malformed korsai.toml or `Cargo.toml`,
+    /// settings in multiple root locations, an unknown key, rule or profile in them, or
+    /// `profile` and `only` set together.
     pub fn load(
         configuration: &Configuration,
         workspace: &Path,
-        xtask: Option<String>,
+        members: &[WorkspaceMember],
     ) -> Result<Settings, Error> {
         let workspace = workspace.to_path_buf();
         let (file, source) = read(&workspace)?;
-        let (switches, options) =
-            rule_tables(file.rules).map_err(|error| prefix_source(&source, error))?;
+        let ParsedRules {
+            switches,
+            options,
+            scopes: mut rule_scopes,
+        } = rule_tables(file.rules).map_err(|error| prefix_source(&source, error))?;
         let models = parse_models(file.models, &file.disable_models)
             .map_err(|error| prefix_source(&source, error))?;
         let selected = select(
@@ -207,23 +246,42 @@ impl Settings {
             &switches,
         )
         .map_err(|error| prefix_source(&source, error))?;
-        let exclude_paths = file
+        let xtask = members
+            .iter()
+            .find(|member| member.name == "xtask" && !member.dir.is_empty())
+            .map(|member| member.dir.clone());
+        let mut exclude_paths: Vec<GlobPattern> = file
             .exclude_paths
             .into_iter()
             .chain(xtask.filter(|_| !file.include_xtask))
             .map(|pattern| GlobPattern::new(&pattern))
             .collect();
-        let generated = file
+        let mut exclude_packages: BTreeSet<String> = file
+            .exclude_packages
+            .into_iter()
+            .map(|name| normalize_crate_name(&name))
+            .collect();
+        let mut generated: Vec<GlobPattern> = file
             .generated
             .into_iter()
             .map(|pattern| GlobPattern::new(&pattern))
             .collect();
+        load_member_settings(
+            &workspace,
+            members,
+            &mut exclude_paths,
+            &mut exclude_packages,
+            &mut rule_scopes,
+            &mut generated,
+        )?;
         Ok(Settings {
             workspace,
             selected,
             options,
             models,
             exclude_paths,
+            exclude_packages,
+            rule_scopes,
             generated,
         })
     }
@@ -243,10 +301,12 @@ impl Settings {
         &self.models
     }
 
-    fn excluded(&self, file: &str) -> bool {
-        self.exclude_paths
-            .iter()
-            .any(|pattern| pattern.matches(file))
+    fn excluded(&self, file: &str, package: Option<&str>) -> bool {
+        package.is_some_and(|pkg| self.exclude_packages.contains(pkg))
+            || self
+                .exclude_paths
+                .iter()
+                .any(|pattern| pattern.matches(file))
     }
 
     /// Files the settings call generated, and build script output under korsai's target
@@ -257,10 +317,23 @@ impl Settings {
             || self.generated.iter().any(|pattern| pattern.matches(file))
     }
 
-    /// Code that no finding is about: excluded paths and generated files.
+    /// Code that no finding is about: excluded paths, excluded packages and generated files.
     #[must_use]
-    pub fn out_of_scope(&self, file: &str) -> bool {
-        self.excluded(file) || self.generated(file)
+    pub fn out_of_scope(&self, file: &str, package: Option<&str>) -> bool {
+        self.excluded(file, package) || self.generated(file)
+    }
+
+    /// Whether `lint` is disabled for `file` / `package` by per-rule or member-crate config.
+    #[must_use]
+    pub fn rule_excluded(&self, lint: Lint, file: &str, package: Option<&str>) -> bool {
+        let Some(scope) = self.rule_scopes.get(&lint) else {
+            return false;
+        };
+        package.is_some_and(|pkg| scope.exclude_packages.contains(pkg))
+            || scope
+                .exclude_paths
+                .iter()
+                .any(|pattern| pattern.matches(file))
     }
 }
 
@@ -342,12 +415,96 @@ fn text(path: &Path) -> Result<Option<String>, Error> {
     }
 }
 
-/// Reads each `[rules.<name>]` table: its `enabled` switch, and the options of that rule.
-fn rule_tables(
-    tables: BTreeMap<String, toml::Table>,
-) -> Result<(Vec<(Lint, bool)>, RuleOptions), Error> {
+/// Reads `[package.metadata.korsai]` from each non-root workspace member's `Cargo.toml`.
+fn load_member_settings(
+    workspace: &Path,
+    members: &[WorkspaceMember],
+    exclude_paths: &mut Vec<GlobPattern>,
+    exclude_packages: &mut BTreeSet<String>,
+    rule_scopes: &mut BTreeMap<Lint, RuleScope>,
+    generated: &mut Vec<GlobPattern>,
+) -> Result<(), Error> {
+    for member in members {
+        if member.dir.is_empty() {
+            continue;
+        }
+        let manifest = workspace.join(&member.dir).join("Cargo.toml");
+        let Some(raw) = text(&manifest)? else {
+            continue;
+        };
+        let mut table: toml::Table = toml::from_str(&raw)
+            .map_err(|error| Error::toml(manifest.display().to_string(), error))?;
+        let Some(value) = table
+            .get_mut("package")
+            .and_then(toml::Value::as_table_mut)
+            .and_then(|pkg| pkg.get_mut("metadata"))
+            .and_then(toml::Value::as_table_mut)
+            .and_then(|meta| meta.remove("korsai"))
+        else {
+            continue;
+        };
+        let source = format!("{} [package.metadata.korsai]", manifest.display());
+        let member_file: MemberFile = value
+            .try_into()
+            .map_err(|error| Error::toml(source.clone(), error))?;
+        let pkg = normalize_crate_name(&member.name);
+        if member_file.exclude {
+            exclude_packages.insert(pkg.clone());
+        }
+        for rule_name in &member_file.ignore {
+            let lint = parse_rule(rule_name).map_err(|error| prefix_source(&source, error))?;
+            rule_scopes
+                .entry(lint)
+                .or_default()
+                .exclude_packages
+                .insert(pkg.clone());
+        }
+        for pattern in &member_file.exclude_paths {
+            exclude_paths.push(GlobPattern::new(&join_member_pattern(&member.dir, pattern)));
+        }
+        for pattern in &member_file.generated {
+            generated.push(GlobPattern::new(&join_member_pattern(&member.dir, pattern)));
+        }
+        for (rule_name, rule_cfg) in member_file.rules {
+            let section = format!("{source}.rules.{rule_name}");
+            let lint = parse_rule(&rule_name).map_err(|error| prefix_source(&section, error))?;
+            let scope = rule_scopes.entry(lint).or_default();
+            match rule_cfg.enabled {
+                Some(false) => {
+                    scope.exclude_packages.insert(pkg.clone());
+                }
+                Some(true) => {
+                    return Err(Error::config(format!(
+                        "{section}: member `[package.metadata.korsai]` can only disable rules (`enabled = false`) or set `exclude_paths`"
+                    )));
+                }
+                None => {}
+            }
+            for pattern in &rule_cfg.exclude_paths {
+                scope
+                    .exclude_paths
+                    .push(GlobPattern::new(&join_member_pattern(&member.dir, pattern)));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn join_member_pattern(dir: &str, pattern: &str) -> String {
+    let dir = dir.trim_matches('/');
+    let pattern = pattern.trim_start_matches("./").trim_matches('/');
+    if pattern.is_empty() {
+        dir.to_owned()
+    } else {
+        format!("{dir}/{pattern}")
+    }
+}
+
+/// Reads each `[rules.<name>]` table: its `enabled` switch, per-rule exclusions, and rule options.
+fn rule_tables(tables: BTreeMap<String, toml::Table>) -> Result<ParsedRules, Error> {
     let mut switches = Vec::new();
     let mut options = RuleOptions::default();
+    let mut scopes: BTreeMap<Lint, RuleScope> = BTreeMap::new();
     for (name, mut table) in tables {
         let section = format!("[rules.{name}]");
         let lint = parse_rule(&name).map_err(|error| prefix_source(&section, error))?;
@@ -356,6 +513,26 @@ fn rule_tables(
                 .try_into::<bool>()
                 .map_err(|error| Error::toml(format!("{section}: `enabled`"), error))?;
             switches.push((lint, enabled));
+        }
+        if let Some(paths) = table.remove("exclude_paths") {
+            let paths = paths
+                .try_into::<Vec<String>>()
+                .map_err(|error| Error::toml(format!("{section}: `exclude_paths`"), error))?;
+            scopes
+                .entry(lint)
+                .or_default()
+                .exclude_paths
+                .extend(paths.into_iter().map(|pattern| GlobPattern::new(&pattern)));
+        }
+        if let Some(packages) = table.remove("exclude_packages") {
+            let packages = packages
+                .try_into::<Vec<String>>()
+                .map_err(|error| Error::toml(format!("{section}: `exclude_packages`"), error))?;
+            scopes
+                .entry(lint)
+                .or_default()
+                .exclude_packages
+                .extend(packages.into_iter().map(|pkg| normalize_crate_name(&pkg)));
         }
         match lint {
             Lint::PanicReachableFromPub => {
@@ -368,7 +545,11 @@ fn rule_tables(
             }
         }
     }
-    Ok((switches, options))
+    Ok(ParsedRules {
+        switches,
+        options,
+        scopes,
+    })
 }
 
 fn typed<T: DeserializeOwned>(table: toml::Table, section: &str) -> Result<T, Error> {
@@ -737,7 +918,7 @@ ignore_error_types = ["std::sync::PoisonError"]
 "#,
         )
         .unwrap();
-        let (_, options) = rule_tables(file.rules).unwrap();
+        let options = rule_tables(file.rules).unwrap().options;
         assert_eq!(
             options.panic_reachable_from_pub.allow,
             vec![
@@ -764,5 +945,134 @@ ignore_error_types = ["std::sync::PoisonError"]
                 "`{invalid}` should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn member_package_metadata_and_per_rule_exclusions_scope_precisely() {
+        let dir = std::env::temp_dir().join(format!("korsai-member-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("crates/stdlib")).unwrap();
+        std::fs::create_dir_all(dir.join("crates/legacy")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            r#"
+[workspace]
+members = ["crates/stdlib", "crates/legacy"]
+
+[workspace.metadata.korsai]
+exclude_packages = ["extra-ignored"]
+
+[workspace.metadata.korsai.rules.silent-error]
+exclude_packages = ["other-pkg"]
+exclude_paths = ["crates/app/src/generated/**"]
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("crates/stdlib/Cargo.toml"),
+            r#"
+[package]
+name = "jrsonnet-stdlib"
+version = "0.1.0"
+edition = "2024"
+
+[package.metadata.korsai]
+ignore = ["bool-literal-argument"]
+exclude_paths = ["src/vendor/**"]
+generated = ["src/gen/**"]
+
+[package.metadata.korsai.rules.long-file]
+exclude_paths = ["src/builtins.rs"]
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("crates/legacy/Cargo.toml"),
+            r#"
+[package]
+name = "legacy-crate"
+version = "0.1.0"
+edition = "2024"
+
+[package.metadata.korsai]
+exclude = true
+"#,
+        )
+        .unwrap();
+
+        let members = vec![
+            super::WorkspaceMember {
+                name: "jrsonnet-stdlib".to_owned(),
+                dir: "crates/stdlib".to_owned(),
+            },
+            super::WorkspaceMember {
+                name: "legacy-crate".to_owned(),
+                dir: "crates/legacy".to_owned(),
+            },
+        ];
+        let settings = super::Settings::load(&Configuration::default(), &dir, &members).unwrap();
+
+        assert!(settings.out_of_scope("crates/legacy/src/lib.rs", Some("legacy_crate")));
+        assert!(settings.out_of_scope("crates/extra/src/lib.rs", Some("extra_ignored")));
+        assert!(settings.out_of_scope("crates/stdlib/src/vendor/a.rs", Some("jrsonnet_stdlib")));
+        assert!(settings.generated("crates/stdlib/src/gen/out.rs"));
+        assert!(!settings.out_of_scope("crates/stdlib/src/lib.rs", Some("jrsonnet_stdlib")));
+
+        assert!(settings.rule_excluded(
+            Lint::BoolLiteralArgument,
+            "crates/stdlib/src/lib.rs",
+            Some("jrsonnet_stdlib")
+        ));
+        assert!(!settings.rule_excluded(
+            Lint::BoolLiteralArgument,
+            "crates/app/src/lib.rs",
+            Some("app")
+        ));
+        assert!(!settings.rule_excluded(
+            Lint::SilentError,
+            "crates/stdlib/src/lib.rs",
+            Some("jrsonnet_stdlib")
+        ));
+        assert!(settings.rule_excluded(
+            Lint::LongFile,
+            "crates/stdlib/src/builtins.rs",
+            Some("jrsonnet_stdlib")
+        ));
+        assert!(!settings.rule_excluded(
+            Lint::LongFile,
+            "crates/stdlib/src/other.rs",
+            Some("jrsonnet_stdlib")
+        ));
+        assert!(settings.rule_excluded(
+            Lint::SilentError,
+            "crates/other/src/lib.rs",
+            Some("other_pkg")
+        ));
+        assert!(settings.rule_excluded(
+            Lint::SilentError,
+            "crates/app/src/generated/foo.rs",
+            Some("app")
+        ));
+
+        // Member metadata must reject trying to re-enable a rule via `enabled = true`.
+        std::fs::write(
+            dir.join("crates/stdlib/Cargo.toml"),
+            r#"
+[package]
+name = "jrsonnet-stdlib"
+version = "0.1.0"
+edition = "2024"
+
+[package.metadata.korsai.rules.bool-literal-argument]
+enabled = true
+"#,
+        )
+        .unwrap();
+        let err = super::Settings::load(&Configuration::default(), &dir, &members)
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("can only disable rules"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

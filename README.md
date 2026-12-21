@@ -210,13 +210,28 @@ Zero configuration required. Optional overrides live in root `Cargo.toml` (`[wor
 profile = "slop"                         # slop, architecture, or all (default)
 ignore = ["long-file", "wide-directory"]
 exclude_paths = ["examples/**"]
+exclude_packages = ["legacy-crate"]      # still compiled for cross-crate call graph
 generated = ["src/proto/**"]
 ```
 
-<details>
-<summary><b>Per-rule options &amp; custom Crate Models</b></summary>
+Workspace members can also scope overrides to a single crate in their own `Cargo.toml` (`[package.metadata.korsai]`):
 
 ```toml
+# crates/my-stdlib/Cargo.toml
+[package.metadata.korsai]
+ignore = ["bool-literal-argument"]       # disable specific rule(s) in this crate only
+# exclude = true                         # or hide all findings in this crate
+# exclude_paths = ["src/vendor/**"]      # relative to this crate's directory
+```
+
+<details>
+<summary><b>Per-rule options, per-rule exclusions &amp; custom Crate Models</b></summary>
+
+```toml
+[workspace.metadata.korsai.rules.bool-literal-argument]
+exclude_packages = ["my-stdlib"]
+exclude_paths = ["crates/my-stdlib/src/builtins/**"]
+
 [workspace.metadata.korsai.rules.single-impl-trait]
 count_test_impls = false
 self_scope = "workspace"                      # trait-crate (default) or workspace

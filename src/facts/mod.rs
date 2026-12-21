@@ -17,7 +17,7 @@ use models::schema::ModelsConfig;
 
 pub use crate::wire::TargetKind;
 pub use cargo::BuildFailure;
-pub use load::TARGET_DIR;
+pub use load::{TARGET_DIR, WorkspaceMember};
 pub use program::{
     BlockingCall, BodyHash, BoolArg, BoolArgVia, BoundKind, BoundSite, Callee, ClockContextKind,
     ClockUse, CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, Forwarder, Gate,
@@ -50,10 +50,10 @@ impl Located {
     }
 
     #[must_use]
-    pub fn xtask_dir(&self) -> Option<String> {
+    pub fn workspace_members(&self) -> Vec<WorkspaceMember> {
         match &self.kind {
-            LocatedKind::Cargo(cargo) => cargo.xtask_dir(),
-            LocatedKind::Manifest(_) => None,
+            LocatedKind::Cargo(cargo) => cargo.workspace_members(),
+            LocatedKind::Manifest(_) => Vec::new(),
         }
     }
 }
