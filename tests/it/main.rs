@@ -8975,3 +8975,328 @@ fn audit_batch_6_duplicate_body_matches_cross_crate_methods_not_touching_self() 
         BTreeSet::from(["crate_a::Alpha::compute,crate_b::Beta::compute".to_owned()])
     );
 }
+
+fn run_driver_direct(cwd: &Path, plan: &Path, facts_out: &Path, args: &[&str]) {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_korsai-driver"))
+        .current_dir(cwd)
+        .env("KORSAI_PLAN", plan)
+        .env("KORSAI_FACTS_OUT", facts_out)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "korsai-driver failed for {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn write_non_cargo_workspace(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    fs::create_dir_all(root.join("crates/core_lib/src")).unwrap();
+    fs::create_dir_all(root.join("crates/app/src")).unwrap();
+    let out = root.join("bazel-out/bin");
+    fs::create_dir_all(&out).unwrap();
+
+    fs::write(root.join("korsai.toml"), "profile = \"slop\"\n").unwrap();
+    fs::write(
+        root.join("crates/core_lib/src/lib.rs"),
+        r"
+pub fn used_by_app() -> usize {
+    42
+}
+
+pub fn only_called_by_test() -> usize {
+    7
+}
+
+pub fn totally_unused() -> usize {
+    99
+}
+
+// korsai-ignore[unwired-code]: intentionally retained for suppression test
+pub fn suppressed_unused() -> usize {
+    100
+}
+
+pub async fn bad_blocking() {
+    std::thread::sleep(std::time::Duration::from_millis(1));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::only_called_by_test;
+
+    #[test]
+    fn exercises_test_only_api() {
+        assert_eq!(only_called_by_test(), 7);
+    }
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/app/src/main.rs"),
+        r#"
+fn fallible() -> Result<(), std::io::Error> {
+    Err(std::io::Error::other("boom"))
+}
+
+fn main() {
+    let _n = core_lib::used_by_app();
+    let _fut = core_lib::bad_blocking();
+    let _ = fallible();
+}
+"#,
+    )
+    .unwrap();
+
+    let core_plan = out.join("core_lib.plan.json");
+    fs::write(
+        &core_plan,
+        serde_json::to_vec(&serde_json::json!({
+            "packages": [{
+                "package": "core_lib",
+                "manifest_dir": "crates/core_lib",
+                "lib_crate": "core_lib"
+            }],
+            "targets": [{
+                "src_path": "crates/core_lib/src/lib.rs",
+                "package": "core_lib",
+                "crate_name": "core_lib",
+                "target_kind": "lib"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let app_plan = out.join("app.plan.json");
+    fs::write(
+        &app_plan,
+        serde_json::to_vec(&serde_json::json!({
+            "packages": [
+                {
+                    "package": "core_lib",
+                    "manifest_dir": "crates/core_lib",
+                    "lib_crate": "core_lib"
+                },
+                {
+                    "package": "app",
+                    "manifest_dir": "crates/app"
+                }
+            ],
+            "targets": [{
+                "src_path": "crates/app/src/main.rs",
+                "package": "app",
+                "crate_name": "app",
+                "target_kind": "bin"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    (out, core_plan, app_plan)
+}
+
+fn extract_non_cargo_manifest(root: &Path) -> PathBuf {
+    let (out, core_plan, app_plan) = write_non_cargo_workspace(root);
+
+    let core_rmeta = out.join("libcore_lib.rmeta");
+    let core_rmeta_str = core_rmeta.display().to_string();
+    run_driver_direct(
+        root,
+        &core_plan,
+        &out.join("core_lib.korsai.json"),
+        &[
+            "--crate-name",
+            "core_lib",
+            "--crate-type",
+            "lib",
+            "--edition",
+            "2024",
+            "--emit=metadata",
+            "-o",
+            &core_rmeta_str,
+            "crates/core_lib/src/lib.rs",
+        ],
+    );
+
+    let rsp = out.join("core_lib_test.rsp");
+    fs::write(
+        &rsp,
+        format!(
+            "--crate-name\ncore_lib\n--test\n--edition=2024\n--emit=metadata\n-o\n{}\ncrates/core_lib/src/lib.rs\n",
+            out.join("core_lib_test.rmeta").display()
+        ),
+    )
+    .unwrap();
+    let rsp_arg = format!("@{}", rsp.display());
+    run_driver_direct(
+        root,
+        &core_plan,
+        &out.join("core_lib_test.korsai.json"),
+        &[&rsp_arg],
+    );
+
+    let app_rmeta_str = out.join("app.rmeta").display().to_string();
+    let extern_arg = format!("core_lib={core_rmeta_str}");
+    let dep_arg = format!("dependency={}", out.display());
+    run_driver_direct(
+        root,
+        &app_plan,
+        &out.join("app.korsai.json"),
+        &[
+            "--crate-name",
+            "app",
+            "--crate-type",
+            "bin",
+            "--edition",
+            "2024",
+            "--emit=metadata",
+            "-o",
+            &app_rmeta_str,
+            "--extern",
+            &extern_arg,
+            "-L",
+            &dep_arg,
+            "crates/app/src/main.rs",
+        ],
+    );
+
+    let manifest = out.join("korsai-manifest.json");
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "facts": [
+                "bazel-out/bin/core_lib.korsai.json",
+                "bazel-out/bin/core_lib_test.korsai.json",
+                "bazel-out/bin/app.korsai.json"
+            ],
+            "workspace": { "workspace_deps": { "app": ["core_lib"] } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    manifest
+}
+
+#[test]
+fn non_cargo_driver_and_facts_manifest_end_to_end() {
+    let at = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("non-cargo-e2e-{}-{at}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let manifest = extract_non_cargo_manifest(&root);
+
+    let result = korsai::check(&Configuration {
+        root: root.clone(),
+        facts_manifest: Some(manifest.clone()),
+        ..Configuration::default()
+    })
+    .unwrap();
+    assert!(result.partial.is_none());
+    assert_eq!(
+        result.suppressed, 1,
+        "expected inline korsai-ignore to work"
+    );
+    let found: BTreeSet<String> = result
+        .diagnostics
+        .iter()
+        .map(|d| format!("{} {}", d.lint.name(), d.key))
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "blocking-in-async core_lib::bad_blocking".to_owned(),
+            "silent-error app::main".to_owned(),
+            "unwired-code core_lib::only_called_by_test".to_owned(),
+            "unwired-code core_lib::totally_unused".to_owned(),
+        ])
+    );
+    let test_only_diag = report(&result.diagnostics, "core_lib::only_called_by_test");
+    assert!(
+        test_only_diag.message.contains("test"),
+        "expected `--test` facts to distinguish test-only callers: {}",
+        test_only_diag.message
+    );
+
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_korsai"))
+        .current_dir(&root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["check", "--facts-manifest"])
+        .arg(&manifest)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(
+        cli.status.code(),
+        Some(1),
+        "expected exit code 1 (findings), stderr: {}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(
+        json["findings"].as_array().unwrap().len(),
+        result.diagnostics.len()
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn non_cargo_driver_preserves_relative_paths_in_symlinked_sandbox() {
+    let at = NEXT.fetch_add(1, Ordering::Relaxed);
+    let real_repo = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("non-cargo-repo-{}-{at}", std::process::id()));
+    let execroot = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("non-cargo-sandbox-{}-{at}", std::process::id()));
+    let _ = fs::remove_dir_all(&real_repo);
+    let _ = fs::remove_dir_all(&execroot);
+
+    let (_, core_plan, _) = write_non_cargo_workspace(&real_repo);
+    fs::create_dir_all(execroot.join("crates/core_lib/src")).unwrap();
+    fs::create_dir_all(execroot.join("out")).unwrap();
+    std::os::unix::fs::symlink(
+        real_repo.join("crates/core_lib/src/lib.rs"),
+        execroot.join("crates/core_lib/src/lib.rs"),
+    )
+    .unwrap();
+
+    let sandbox_facts = execroot.join("out/core_lib.korsai.json");
+    let sandbox_rmeta = execroot.join("out/libcore_lib.rmeta").display().to_string();
+    run_driver_direct(
+        &execroot,
+        &core_plan,
+        &sandbox_facts,
+        &[
+            "--crate-name",
+            "core_lib",
+            "--crate-type",
+            "lib",
+            "--edition",
+            "2024",
+            "--emit=metadata",
+            "-o",
+            &sandbox_rmeta,
+            "crates/core_lib/src/lib.rs",
+        ],
+    );
+
+    let facts: korsai::wire::CrateFacts =
+        serde_json::from_slice(&fs::read(&sandbox_facts).unwrap()).unwrap();
+    assert_eq!(facts.target_src, "crates/core_lib/src/lib.rs");
+    assert!(
+        facts
+            .items
+            .iter()
+            .any(|item| item.file.as_deref() == Some("crates/core_lib/src/lib.rs")),
+        "expected symlinked source file to stay workspace-relative in facts: {:?}",
+        facts.items
+    );
+
+    let _ = fs::remove_dir_all(&real_repo);
+    let _ = fs::remove_dir_all(&execroot);
+}

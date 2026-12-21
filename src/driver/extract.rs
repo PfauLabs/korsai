@@ -4,7 +4,7 @@ use std::rc::Rc;
 use rustc_middle::ty::TyCtxt;
 
 use korsai::models::schema::ActiveModels;
-use korsai::wire::{CrateFacts, Role, TargetInfo, WorkspacePlan};
+use korsai::wire::{CrateFacts, Role, TargetInfo, WorkspacePlan, normalize_lexical};
 
 use crate::collect::blocking::BlockingCalls;
 use crate::collect::callsites::CallSites;
@@ -38,8 +38,11 @@ pub fn extract(
         .packages
         .iter()
         .find(|p| p.package == target.package)
-        .map_or_else(|| ws_root.to_path_buf(), |p| ws_root.join(&p.manifest_dir));
-    let src_path = ws_root.join(&target.src_path);
+        .map_or_else(
+            || ws_root.to_path_buf(),
+            |p| normalize_lexical(&ws_root.join(&p.manifest_dir)),
+        );
+    let src_path = normalize_lexical(&ws_root.join(&target.src_path));
     let test_target = target.role != Role::Normal;
     let production = target.role == Role::Normal && !is_test_harness;
 

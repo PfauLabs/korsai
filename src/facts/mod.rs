@@ -2,11 +2,14 @@ mod cargo;
 mod fold;
 mod instances;
 mod load;
+mod manifest;
 mod merge;
 pub mod models;
 mod program;
 mod toolchain;
 mod tree;
+
+use std::path::Path;
 
 use crate::config::Configuration;
 use crate::diagnostic::Error;
@@ -14,7 +17,7 @@ use models::schema::ModelsConfig;
 
 pub use crate::wire::TargetKind;
 pub use cargo::BuildFailure;
-pub use load::{Located, TARGET_DIR};
+pub use load::TARGET_DIR;
 pub use program::{
     BlockingCall, BodyHash, BoolArg, BoolArgVia, BoundKind, BoundSite, Callee, ClockContextKind,
     ClockUse, CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, Forwarder, Gate,
@@ -26,19 +29,61 @@ pub use program::{
 pub(crate) use toolchain::rustc_path;
 pub use tree::{NodeId, NodeKind, Tree};
 
-/// Finds the workspace through `cargo metadata` without compiling anything.
-pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
-    load::locate(configuration)
+/// A located workspace: either a Cargo workspace discovered via `cargo metadata`, or a
+/// pre-extracted facts manifest from an external build system (such as Bazel `rules_rust`).
+pub struct Located {
+    kind: LocatedKind,
 }
 
-/// Compiles the workspace and merges its facts. Comes with the failure when some packages
-/// did not compile: the program then holds the facts of the others.
+enum LocatedKind {
+    Cargo(Box<load::CargoLocated>),
+    Manifest(Box<manifest::ManifestLocated>),
+}
+
+impl Located {
+    #[must_use]
+    pub fn workspace_root(&self) -> &Path {
+        match &self.kind {
+            LocatedKind::Cargo(cargo) => cargo.workspace_root(),
+            LocatedKind::Manifest(manifest) => &manifest.workspace_root,
+        }
+    }
+
+    #[must_use]
+    pub fn xtask_dir(&self) -> Option<String> {
+        match &self.kind {
+            LocatedKind::Cargo(cargo) => cargo.xtask_dir(),
+            LocatedKind::Manifest(_) => None,
+        }
+    }
+}
+
+/// Finds the workspace through `--facts-manifest` or `cargo metadata` without compiling anything.
+pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
+    if let Some(manifest_path) = &configuration.facts_manifest {
+        let located = manifest::locate(manifest_path, &configuration.root)?;
+        Ok(Located {
+            kind: LocatedKind::Manifest(Box::new(located)),
+        })
+    } else {
+        let located = load::locate(configuration)?;
+        Ok(Located {
+            kind: LocatedKind::Cargo(Box::new(located)),
+        })
+    }
+}
+
+/// Compiles the workspace (or loads pre-extracted facts) and merges them. Comes with the failure
+/// when some packages did not compile: the program then holds the facts of the others.
 pub fn analyze(
     located: Located,
     configuration: &Configuration,
     models: &ModelsConfig,
 ) -> Result<(Program, Option<BuildFailure>), Error> {
-    let loaded = load::load(located, configuration, models)?;
+    let loaded = match located.kind {
+        LocatedKind::Cargo(cargo) => load::load(*cargo, configuration, models)?,
+        LocatedKind::Manifest(manifest) => manifest::load(*manifest)?,
+    };
     let program = merge::merge(loaded.crates, &loaded.packages);
     Ok((program, loaded.failure))
 }

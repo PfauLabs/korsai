@@ -121,7 +121,7 @@ struct MetaTarget {
 }
 
 /// A workspace as Cargo sees it, found before anything is compiled.
-pub struct Located {
+pub(super) struct CargoLocated {
     sysroot: PathBuf,
     cargo_bin: PathBuf,
     rustc_bin: PathBuf,
@@ -130,17 +130,17 @@ pub struct Located {
     workspace_root: PathBuf,
 }
 
-impl Located {
+impl CargoLocated {
     /// The canonical directory of the workspace's root `Cargo.toml`, as
     /// `cargo metadata` reports it; facts paths are relative to it.
-    pub fn workspace_root(&self) -> &Path {
+    pub(super) fn workspace_root(&self) -> &Path {
         &self.workspace_root
     }
 
     /// The directory of the workspace member named `xtask`, relative to the workspace root:
     /// by the cargo-xtask convention, the build and release scripts of the workspace, which
     /// ship to no one. `None` without one, or when it is the root package.
-    pub fn xtask_dir(&self) -> Option<String> {
+    pub(super) fn xtask_dir(&self) -> Option<String> {
         let root = Path::new(&self.metadata.workspace_root);
         self.metadata
             .packages
@@ -158,7 +158,7 @@ impl Located {
 }
 
 /// Resolves the toolchain and the driver and asks Cargo for the workspace.
-pub(super) fn locate(configuration: &Configuration) -> Result<Located, Error> {
+pub(super) fn locate(configuration: &Configuration) -> Result<CargoLocated, Error> {
     let root = canonical(&configuration.root)?;
     let sysroot = resolve_sysroot()?;
     let cargo_bin = cargo_path(&sysroot);
@@ -167,7 +167,7 @@ pub(super) fn locate(configuration: &Configuration) -> Result<Located, Error> {
 
     let metadata = query_metadata(&cargo_bin, &rustc_bin, &root)?;
     let workspace_root = canonical(Path::new(&metadata.workspace_root))?;
-    Ok(Located {
+    Ok(CargoLocated {
         sysroot,
         cargo_bin,
         rustc_bin,
@@ -178,11 +178,11 @@ pub(super) fn locate(configuration: &Configuration) -> Result<Located, Error> {
 }
 
 pub(super) fn load(
-    located: Located,
+    located: CargoLocated,
     configuration: &Configuration,
     models_config: &ModelsConfig,
 ) -> Result<LoadedWorkspace, Error> {
-    let Located {
+    let CargoLocated {
         sysroot,
         cargo_bin,
         rustc_bin,
