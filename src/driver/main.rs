@@ -45,6 +45,10 @@ use korsai::BUG_REPORT_URL;
 use korsai::models::schema::ActiveModels;
 use korsai::wire::{TargetInfo, WIRE_VERSION, WorkspacePlan};
 
+use crate::files::normalize_lexical;
+
+const BUILD_SYSROOT: &str = env!("KORSAI_BUILD_SYSROOT");
+
 /// Environment variables `korsai` sets for every `cargo check`, recorded in each
 /// workspace unit's dep-info so that Cargo re-runs the driver when one changes.
 /// `KORSAI_DRIVER_STAMP` identifies the driver binary (version, size, mtime),
@@ -110,31 +114,28 @@ fn track_driver(sess: &Session) {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
-    let mut rustc_args: Vec<String> = if args.len() > 1 {
-        args[1..].to_vec()
-    } else {
-        args
-    };
+    let mut rustc_args = driver_args(std::env::args().collect());
+    let inspected_args = expand_argfiles(&rustc_args);
 
-    let probe = is_probe(&rustc_args);
+    let probe = is_probe(&inspected_args);
     if !probe
-        && !has_flag(&rustc_args, "--sysroot")
-        && let Ok(sysroot) = std::env::var("KORSAI_RUNTIME_SYSROOT")
-        && !sysroot.is_empty()
+        && !has_flag(&inspected_args, "--sysroot")
+        && let Some(sysroot) = runtime_sysroot()
     {
         rustc_args.push("--sysroot".to_owned());
         rustc_args.push(sysroot);
     }
 
-    let callbacks = match load_context(&rustc_args, probe) {
+    let callbacks = match load_context(&inspected_args, probe) {
         Ok(callbacks) => callbacks,
         Err(error) => {
             eprintln!("korsai-driver: {error}");
             return ExitCode::FAILURE;
         }
     };
-    if !probe && std::env::var_os("KORSAI_PLAN").is_some() && !has_flag(&rustc_args, "--cap-lints")
+    if !probe
+        && std::env::var_os("KORSAI_PLAN").is_some()
+        && !has_flag(&inspected_args, "--cap-lints")
     {
         // `#![deny(warnings)]`, `-D warnings` or a lint new in korsai's nightly
         // must not stop the analysis of code that compiles with the user's rustc,
@@ -154,6 +155,62 @@ fn main() -> ExitCode {
             rustc_driver::compiler_entrypoint(&rustc_args, &mut callbacks);
         }
     })
+}
+
+/// Supports both Cargo's `RUSTC_WORKSPACE_WRAPPER` mode (`korsai-driver /path/to/rustc ...`)
+/// and direct invocation (`korsai-driver --crate-name ...`), matching `clippy-driver`.
+fn driver_args(args: Vec<String>) -> Vec<String> {
+    let is_wrapper = args
+        .get(1)
+        .and_then(|arg| Path::new(arg).file_stem())
+        .is_some_and(|stem| stem == "rustc");
+    if is_wrapper { args[1..].to_vec() } else { args }
+}
+
+/// Expands rustc `@argfile` response files (used by Bazel `rules_rust` and long Windows command
+/// lines) for local flag inspection while leaving `rustc_args` untouched for `rustc_driver`.
+fn expand_argfiles(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    if let Some(first) = args.first() {
+        out.push(first.clone());
+    }
+    if args.len() > 1 {
+        expand_argfiles_inner(&args[1..], 0, &mut out);
+    }
+    out
+}
+
+fn expand_argfiles_inner(args: &[String], depth: usize, out: &mut Vec<String>) {
+    const MAX_DEPTH: usize = 16;
+    for arg in args {
+        if depth < MAX_DEPTH
+            && let Some(path) = arg.strip_prefix('@')
+            && !path.is_empty()
+            && let Ok(text) = fs::read_to_string(path)
+        {
+            let nested: Vec<String> = text.lines().map(str::to_owned).collect();
+            expand_argfiles_inner(&nested, depth + 1, out);
+            continue;
+        }
+        out.push(arg.clone());
+    }
+}
+
+fn runtime_sysroot() -> Option<String> {
+    for var in ["KORSAI_RUNTIME_SYSROOT", "KORSAI_SYSROOT"] {
+        if let Ok(sysroot) = std::env::var(var)
+            && !sysroot.is_empty()
+        {
+            return Some(sysroot);
+        }
+    }
+    (!BUILD_SYSROOT.is_empty()).then(|| BUILD_SYSROOT.to_owned())
+}
+
+fn explicit_facts_out() -> Option<PathBuf> {
+    std::env::var_os("KORSAI_FACTS_OUT")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>, String> {
@@ -191,7 +248,7 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
     let Some(source_path) = find_source_arg(args) else {
         return Ok(None);
     };
-    // Cargo runs rustc for a workspace member in the workspace root, and the plan names each
+    // Build tools run rustc in the workspace root (or Bazel execroot), and the plan names each
     // target relative to it, so that the plan is the same in every checkout of the workspace.
     let Some(root) = std::env::current_dir()
         .ok()
@@ -199,10 +256,15 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
     else {
         return Ok(None);
     };
-    let Some(canonical_src) = korsai::wire::canonicalize(&root.join(&source_path)).ok() else {
-        return Ok(None);
+    let joined_src = root.join(&source_path);
+    let lexical_src = normalize_lexical(&joined_src);
+    let canonical_src = korsai::wire::canonicalize(&joined_src).ok();
+    // Match lexically first so symlinked source files inside a Bazel sandbox stay under `root`,
+    // then fall back to canonical path equality for Cargo's canonicalized target paths.
+    let is_source = |t: &&TargetInfo| {
+        let candidate = normalize_lexical(&root.join(&t.src_path));
+        candidate == lexical_src || canonical_src.as_deref() == Some(candidate.as_path())
     };
-    let is_source = |t: &&TargetInfo| root.join(&t.src_path) == canonical_src;
 
     let target = plan
         .targets
@@ -216,8 +278,20 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
         .or_else(|| plan.targets.iter().find(is_source))
         .cloned();
 
-    Ok(target.map(|target| ExtractCallbacks {
-        facts_file: facts_file_path(args, &target),
+    let explicit_out = explicit_facts_out();
+    let Some(target) = target else {
+        if explicit_out.is_some() {
+            return Err(format!(
+                "source `{}` does not match any target in workspace plan `{}`",
+                source_path.display(),
+                Path::new(&plan_path).display()
+            ));
+        }
+        return Ok(None);
+    };
+
+    Ok(Some(ExtractCallbacks {
+        facts_file: explicit_out.unwrap_or_else(|| facts_file_path(args, &target)),
         root,
         plan,
         models,
@@ -309,6 +383,12 @@ fn codegen_option(args: &[String], key: &str) -> Option<String> {
 }
 
 fn write_facts(path: &Path, facts: &korsai::wire::CrateFacts) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create `{}`: {e}", parent.display()))?;
+    }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
@@ -338,10 +418,54 @@ fn write_facts(path: &Path, facts: &korsai::wire::CrateFacts) -> Result<(), Stri
 
 #[cfg(test)]
 mod tests {
-    use super::is_test_build;
+    use super::{driver_args, expand_argfiles, is_test_build};
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|&value| value.to_owned()).collect()
+    }
+
+    #[test]
+    fn driver_args_supports_cargo_wrapper_and_direct_invocation() {
+        assert_eq!(
+            driver_args(args(&[
+                "/bin/korsai-driver",
+                "/sysroot/bin/rustc",
+                "--crate-name",
+                "app",
+                "src/lib.rs",
+            ])),
+            args(&["/sysroot/bin/rustc", "--crate-name", "app", "src/lib.rs"])
+        );
+        assert_eq!(
+            driver_args(args(&[
+                "/bin/korsai-driver",
+                "--crate-name",
+                "app",
+                "src/lib.rs",
+            ])),
+            args(&["/bin/korsai-driver", "--crate-name", "app", "src/lib.rs"])
+        );
+    }
+
+    #[test]
+    fn expand_argfiles_reads_response_files() {
+        let dir = std::env::temp_dir().join(format!("korsai-argfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rsp = dir.join("args.rsp");
+        std::fs::write(&rsp, "--crate-name\napp\n--test\nsrc/lib.rs\n").unwrap();
+        let expanded = expand_argfiles(&args(&["korsai-driver", &format!("@{}", rsp.display())]));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            expanded,
+            args(&[
+                "korsai-driver",
+                "--crate-name",
+                "app",
+                "--test",
+                "src/lib.rs"
+            ])
+        );
     }
 
     #[test]

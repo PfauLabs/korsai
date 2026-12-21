@@ -18,7 +18,7 @@ use crate::collect::refs::References;
 use crate::collect::sections::LockSections;
 use crate::collect::swallowed::SwallowedErrors;
 use crate::collect::wrappers::WrapperFns;
-use crate::files::{FilePathCache, relative_path};
+use crate::files::{FilePathCache, normalize_lexical, relative_path};
 use crate::keys::KeyBuilder;
 use crate::walk::Walker;
 use crate::walk::scan::CrateScan;
@@ -38,8 +38,11 @@ pub fn extract(
         .packages
         .iter()
         .find(|p| p.package == target.package)
-        .map_or_else(|| ws_root.to_path_buf(), |p| ws_root.join(&p.manifest_dir));
-    let src_path = ws_root.join(&target.src_path);
+        .map_or_else(
+            || ws_root.to_path_buf(),
+            |p| normalize_lexical(&ws_root.join(&p.manifest_dir)),
+        );
+    let src_path = normalize_lexical(&ws_root.join(&target.src_path));
     let test_target = target.role != Role::Normal;
     let production = target.role == Role::Normal && !is_test_harness;
 

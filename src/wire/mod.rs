@@ -161,8 +161,11 @@ define_flags! {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum Role {
+    #[default]
     Normal,
     Test,
     Bench,
@@ -230,6 +233,7 @@ pub struct CanonicalKey {
 /// root, so that the plan is the same in every checkout of the workspace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspacePlan {
+    #[serde(default)]
     pub packages: Vec<PackageInfo>,
     pub targets: Vec<TargetInfo>,
 }
@@ -237,8 +241,11 @@ pub struct WorkspacePlan {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageInfo {
     pub package: String,
+    #[serde(default)]
     pub manifest_dir: String,
+    #[serde(default)]
     pub lib_crate: Option<String>,
+    #[serde(default)]
     pub publishable_lib: bool,
 }
 
@@ -247,7 +254,9 @@ pub struct TargetInfo {
     pub src_path: String,
     pub package: String,
     pub crate_name: String,
+    #[serde(default)]
     pub role: Role,
+    #[serde(default)]
     pub target_kind: TargetKind,
 }
 

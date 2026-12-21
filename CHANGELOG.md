@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Decoupled Phase 1 (`korsai-driver`) and Phase 2 (`korsai`) from Cargo for non-Cargo build systems such as Bazel (`rules_rust`): `korsai-driver` now supports direct `rustc`-style invocation (without a leading `rustc` wrapper arg), `@argfile` response file expansion, explicit `KORSAI_FACTS_OUT` output paths, and symlinked sandbox execroots; `korsai check --facts-manifest <file>` runs whole-workspace analysis directly from pre-extracted `*.korsai.json` files without `cargo metadata` or `cargo check`. See `docs/bazel.md`.
+
 ## [0.13.0] - 2026-12-21
 
 ### Added

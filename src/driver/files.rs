@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rustc_lexer::{FrontmatterAllowed, TokenKind};
 use rustc_middle::ty::TyCtxt;
@@ -30,12 +30,54 @@ impl FilePathCache {
 
     fn with_cached<R>(&self, file: &SourceFile, f: impl FnOnce(&CachedFile) -> R) -> R {
         let mut map = self.files.borrow_mut();
-        let entry = map.entry(file.start_pos).or_insert_with(|| {
-            let abs = file_name_to_path(&file.name);
-            let rel = abs.as_deref().and_then(|p| relative_path(&self.ws_root, p));
-            CachedFile { abs, rel }
-        });
+        let entry = map
+            .entry(file.start_pos)
+            .or_insert_with(|| self.resolve_file(&file.name));
         f(entry)
+    }
+
+    fn resolve_file(&self, name: &FileName) -> CachedFile {
+        let FileName::Real(real) = name else {
+            return CachedFile {
+                abs: None,
+                rel: None,
+            };
+        };
+        // The metadata of a crate compiled with `--remap-path-prefix` keeps no local path. A name
+        // passed relative stays relative to the workspace root (or Bazel execroot), where the driver runs.
+        let Some(raw) = real.local_path().or_else(|| {
+            let written = real.path(RemapPathScopeComponents::DIAGNOSTICS);
+            written.is_relative().then_some(written)
+        }) else {
+            return CachedFile {
+                abs: None,
+                rel: None,
+            };
+        };
+        let canonical = korsai::wire::canonicalize(raw).ok();
+        if let Some(canon) = &canonical
+            && let Some(rel) = relative_path(&self.ws_root, canon)
+        {
+            return CachedFile {
+                abs: Some(canon.clone()),
+                rel: Some(rel),
+            };
+        }
+        // In symlinked sandboxes (e.g. Bazel's execroot), `canonicalize` resolves outside the
+        // sandbox root; keep relative paths lexically anchored under `ws_root`.
+        if raw.is_relative() {
+            let lexical = normalize_lexical(&self.ws_root.join(raw));
+            if let Some(rel) = relative_path(&self.ws_root, &lexical) {
+                return CachedFile {
+                    abs: Some(lexical),
+                    rel: Some(rel),
+                };
+            }
+        }
+        CachedFile {
+            abs: Some(canonical.unwrap_or_else(|| raw.to_path_buf())),
+            rel: None,
+        }
     }
 
     pub fn abs_path(&self, file: &SourceFile) -> Option<PathBuf> {
@@ -82,18 +124,26 @@ impl FilePathCache {
     }
 }
 
-fn file_name_to_path(name: &FileName) -> Option<PathBuf> {
-    let FileName::Real(real) = name else {
-        return None;
-    };
-    // The metadata of a crate compiled with `--remap-path-prefix` keeps no local path. A name
-    // that Cargo passed relative stays relative to the workspace root, where the driver runs.
-    let path = real.local_path().or_else(|| {
-        let written = real.path(RemapPathScopeComponents::DIAGNOSTICS);
-        written.is_relative().then_some(written)
-    })?;
-    // Fine if it fails: a file rustc read but cannot be resolved keeps rustc's name.
-    Some(korsai::wire::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+/// Resolves `.` and `..` segments lexically without touching the filesystem or following
+/// symlinks (so sandboxed build roots like Bazel's `execroot` stay inside the workspace root).
+pub fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::ParentDir | Component::CurDir) | None => {
+                    out.push(component);
+                }
+            },
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 pub fn relative_path(root: &Path, path: &Path) -> Option<String> {
@@ -277,7 +327,25 @@ pub fn one_based(value: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::split_comments;
+    use std::path::{Path, PathBuf};
+
+    use super::{normalize_lexical, split_comments};
+
+    #[test]
+    fn normalize_lexical_resolves_dots_without_following_symlinks() {
+        assert_eq!(
+            normalize_lexical(Path::new("/execroot/_main/./crates/a/../b/src/lib.rs")),
+            PathBuf::from("/execroot/_main/crates/b/src/lib.rs")
+        );
+        assert_eq!(
+            normalize_lexical(Path::new("/a/../../b")),
+            PathBuf::from("/b")
+        );
+        assert_eq!(
+            normalize_lexical(Path::new("../a/./b/..")),
+            PathBuf::from("../a")
+        );
+    }
 
     #[test]
     fn split_comments_preserves_urls_raw_strings_and_nested_blocks() {

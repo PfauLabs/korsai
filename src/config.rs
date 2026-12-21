@@ -51,6 +51,8 @@ Build:
   --no-default-features
   --exclude <packages>     leave these workspace packages out; repeat or
                            separate with commas
+  --facts-manifest <file>  analyze pre-extracted `korsai-driver` facts without
+                           running Cargo (for Bazel and other build systems)
 
 Fix:
   korsai fix               make the changes that findings of the selected rules
@@ -120,6 +122,8 @@ pub struct Configuration {
     pub ignored: Vec<Lint>,
     pub baseline: Option<PathBuf>,
     pub write_baseline: Option<PathBuf>,
+    /// Pre-extracted facts manifest JSON (`--facts-manifest`); bypasses Cargo completely.
+    pub facts_manifest: Option<PathBuf>,
 }
 
 /// The options of `korsai fix`.
@@ -220,6 +224,23 @@ where
     }
     if matches!(command, Some(Command::Fix(_))) && configuration.write_baseline.is_some() {
         return Err(Error::cli("`korsai fix` does not write a baseline"));
+    }
+    if configuration.facts_manifest.is_some() {
+        if matches!(command, Some(Command::Fix(_))) {
+            return Err(Error::cli(
+                "`korsai fix` cannot be used with `--facts-manifest`",
+            ));
+        }
+        if configuration.target.is_some()
+            || configuration.all_features
+            || configuration.no_default_features
+            || !configuration.features.is_empty()
+            || !configuration.exclude.is_empty()
+        {
+            return Err(Error::cli(
+                "Cargo build flags (`--target`, `--features`, `--all-features`, `--no-default-features`, `--exclude`) cannot be used with `--facts-manifest`",
+            ));
+        }
     }
     if let Some(root) = root {
         configuration.root = root;
@@ -338,6 +359,7 @@ enum LongOption {
     Features,
     Exclude,
     Ignore,
+    FactsManifest,
 }
 
 impl LongOption {
@@ -355,6 +377,7 @@ impl LongOption {
             "features" => Ok(Self::Features),
             "exclude" => Ok(Self::Exclude),
             "ignore" => Ok(Self::Ignore),
+            "facts-manifest" => Ok(Self::FactsManifest),
             _ => Err(Error::cli(format!("unknown option `--{flag}`"))),
         }
     }
@@ -373,6 +396,7 @@ impl LongOption {
             Self::Features => "features",
             Self::Exclude => "exclude",
             Self::Ignore => "ignore",
+            Self::FactsManifest => "facts-manifest",
         }
     }
 }
@@ -431,6 +455,9 @@ fn apply_long_option(
             for name in names(&take_string(parser)?) {
                 configuration.ignored.push(parse_rule(name)?);
             }
+        }
+        LongOption::FactsManifest => {
+            configuration.facts_manifest = Some(take_path(parser)?);
         }
     }
     Ok(())
@@ -532,5 +559,32 @@ mod tests {
         assert_eq!(request, Request::Run);
         assert_eq!(config.features, vec!["a", "b"]);
         assert_eq!(config.root, PathBuf::from("."));
+    }
+
+    #[test]
+    fn facts_manifest_parses_and_rejects_incompatible_flags() {
+        let (request, config) =
+            parse(args(&["check", "--facts-manifest", "out/manifest.json"])).unwrap();
+        assert_eq!(request, Request::Run);
+        assert_eq!(
+            config.facts_manifest,
+            Some(PathBuf::from("out/manifest.json"))
+        );
+
+        for bad in [
+            vec!["fix", "--facts-manifest", "out/manifest.json"],
+            vec!["setup", "--facts-manifest", "out/manifest.json"],
+            vec!["check", "--facts-manifest", "m.json", "--all-features"],
+            vec![
+                "check",
+                "--facts-manifest",
+                "m.json",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+            ],
+            vec!["check", "--facts-manifest", "m.json", "--exclude", "a"],
+        ] {
+            assert!(parse(args(&bad)).is_err(), "`{bad:?}` should be rejected");
+        }
     }
 }
