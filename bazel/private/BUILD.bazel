@@ -1,0 +1,7 @@
+package(default_visibility = ["//bazel:__subpackages__"])
+
+exports_files([
+    "aspect.bzl",
+    "bundle.bzl",
+    "check.bzl",
+])

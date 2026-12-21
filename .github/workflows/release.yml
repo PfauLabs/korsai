@@ -63,7 +63,7 @@ jobs:
             exit 1
           fi
 
-      - name: Stamp version in Cargo.toml and Cargo.lock
+      - name: Stamp version in Cargo.toml, Cargo.lock, and MODULE.bazel
         run: .github/scripts/set-version.sh "${{ inputs.version }}"
 
       - name: Extract release notes from CHANGELOG.md
@@ -79,6 +79,7 @@ jobs:
             CHANGELOG.md
             Cargo.toml
             Cargo.lock
+            MODULE.bazel
             release-notes.md
           if-no-files-found: error
           retention-days: 1
@@ -318,10 +319,11 @@ jobs:
           cp release-patch/CHANGELOG.md CHANGELOG.md
           cp release-patch/Cargo.toml Cargo.toml
           cp release-patch/Cargo.lock Cargo.lock
+          cp release-patch/MODULE.bazel MODULE.bazel
 
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add CHANGELOG.md Cargo.toml Cargo.lock
+          git add CHANGELOG.md Cargo.toml Cargo.lock MODULE.bazel
           if git diff --cached --quiet; then
             echo "Changelog and manifests were already current for ${VERSION}."
           else

@@ -1,0 +1,15 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "core_lib",
+    srcs = ["src/lib.rs"],
+    crate_features = ["fast"],
+    edition = "2024",
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "core_lib_test",
+    crate = ":core_lib",
+    visibility = ["//visibility:public"],
+)

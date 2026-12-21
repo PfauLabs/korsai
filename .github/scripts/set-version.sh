@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Records the released version in Cargo.toml and Cargo.lock.
+# Records the released version in Cargo.toml, Cargo.lock, and MODULE.bazel.
 #
 # The release workflow writes these in the same commit that cuts CHANGELOG.md, so the
 # binary's --version output, the workspace lockfile, and the changelog entry can never
@@ -26,6 +26,7 @@ grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$' <<<"$version" ||
 
 [ -f Cargo.toml ] || fail "No Cargo.toml in current directory."
 [ -f Cargo.lock ] || fail "No Cargo.lock in current directory."
+[ -f MODULE.bazel ] || fail "No MODULE.bazel in current directory."
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
@@ -68,4 +69,23 @@ awk -v version="$version" '
 ' Cargo.lock >"$tmp"
 cat "$tmp" >Cargo.lock
 
-echo "Set version to $version in Cargo.toml and Cargo.lock."
+# Keep the Bazel module version synchronized with Cargo.toml.
+awk -v version="$version" '
+    /^module\(/ { in_module = 1; print; next }
+    in_module && /^\)/ { in_module = 0 }
+    in_module && /^[[:space:]]*version = "/ && !replaced {
+        print "    version = \"" version "\","
+        replaced = 1
+        next
+    }
+    { print }
+    END {
+        if (!replaced) {
+            print "No version field found inside module(...) in MODULE.bazel." > "/dev/stderr"
+            exit 1
+        }
+    }
+' MODULE.bazel >"$tmp"
+cat "$tmp" >MODULE.bazel
+
+echo "Set version to $version in Cargo.toml, Cargo.lock, and MODULE.bazel."

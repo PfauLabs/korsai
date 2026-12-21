@@ -1,0 +1,7 @@
+module(
+    name = "korsai",
+    version = "0.13.0",
+)
+
+bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "rules_rust", version = "0.76.1")

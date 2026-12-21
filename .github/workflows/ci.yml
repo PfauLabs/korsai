@@ -66,6 +66,10 @@ jobs:
         if: ${{ matrix.linux }}
         run: .github/scripts/smoke-bundle.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz" almalinux:8 debian:bookworm
 
+      - name: Run Bazel rules_rust integration test against the bundle
+        if: ${{ matrix.linux }}
+        run: scripts/test-bazel.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz"
+
   installer:
     name: install.sh (shellcheck, dash, wget)
     runs-on: ubuntu-latest
