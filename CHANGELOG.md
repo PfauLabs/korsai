@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `build.rs` now verifies at build time that `rustc` matches the exact nightly pinned in `rust-toolchain.toml` and has `rustc-dev` installed, failing fast with clear install instructions instead of cryptic `rustc_private` compiler errors (bypass with `KORSAI_ALLOW_UNPINNED_RUSTC=1`). Updated `README.md` source-build instructions to pass `+<pinned-nightly>` to `cargo install --git` after installing `rustc-dev` and `llvm-tools-preview`.
+
 ## [0.14.1] - 2026-12-21
 
 ### Added
