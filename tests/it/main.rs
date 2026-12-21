@@ -5634,8 +5634,22 @@ pub fn assert_invariant(x: u32) {
     assert!(x > 0);
 }
 
+macro_rules! bail_unreachable {
+    () => {
+        unreachable!("via macro")
+    };
+}
+
+pub fn unreachable_bare(x: u32) -> u32 {
+    if x == 0 { unreachable!() } else { x }
+}
+
 pub fn unreachable_branch(x: u32) -> u32 {
     if x == 0 { unreachable!("handled earlier") } else { x }
+}
+
+pub fn unreachable_in_macro(x: u32) -> u32 {
+    if x == 0 { bail_unreachable!() } else { x }
 }
 
 pub fn explicit_panic(x: u32) -> u32 {
@@ -5644,6 +5658,14 @@ pub fn explicit_panic(x: u32) -> u32 {
 
 pub fn todo_stub() -> u32 {
     todo!()
+}
+
+pub fn todo_msg() -> u32 {
+    todo!("later")
+}
+
+pub fn unimplemented_msg() -> u32 {
+    unimplemented!("not yet")
 }
 "#;
 
@@ -5673,6 +5695,7 @@ fn panic_reachable_from_pub_ignore_options() {
 
     let all: BTreeSet<String> = [
         "app::assert_invariant",
+        "app::bail_unreachable!",
         "app::explicit_panic",
         "app::lock_expect",
         "app::lock_unwrap",
@@ -5681,7 +5704,10 @@ fn panic_reachable_from_pub_ignore_options() {
         "app::option_unwrap",
         "app::parse_unwrap",
         "app::slice_index",
+        "app::todo_msg",
         "app::todo_stub",
+        "app::unimplemented_msg",
+        "app::unreachable_bare",
         "app::unreachable_branch",
     ]
     .into_iter()
@@ -5693,40 +5719,37 @@ fn panic_reachable_from_pub_ignore_options() {
             .cloned()
             .collect()
     };
+    let allow_cfg = |items: &str| {
+        format!("\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nallow = [{items}]\n")
+    };
 
     assert_eq!(run_with(""), all);
-
-    // allow = ["expect"] skips non-empty .expect("...") (including lock expect),
-    // but still reports .unwrap() and empty/whitespace .expect("   ").
     assert_eq!(
-        run_with(
-            "\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nallow = [\"expect\"]\n"
-        ),
+        run_with(&allow_cfg("\"expect\"")),
         without(&["app::lock_expect", "app::option_expect_reason"])
     );
-
-    // allow = ["poisoned"] skips both lock unwrap and lock expect.
     assert_eq!(
-        run_with(
-            "\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nallow = [\"poisoned\"]\n"
-        ),
+        run_with(&allow_cfg("\"poisoned\"")),
         without(&["app::lock_expect", "app::lock_unwrap"])
     );
-
-    // allow = ["assert", "unreachable", "panic", "indexing"] leaves todo!() and unwraps reported.
+    // allow = ["unreachable"] alone must silence bare, formatted, and macro-wrapped unreachable!.
     assert_eq!(
-        run_with(
-            "\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nallow = [\"assert\", \"unreachable\", \"panic\", \"indexing\"]\n"
-        ),
+        run_with(&allow_cfg("\"unreachable\"")),
         without(&[
-            "app::assert_invariant",
+            "app::bail_unreachable!",
+            "app::unreachable_bare",
             "app::unreachable_branch",
-            "app::explicit_panic",
-            "app::slice_index",
         ])
     );
-
-    // ignore_error_types matches re-exported std::sync::PoisonError and std::num::ParseIntError.
+    // allow = ["panic"] alone must only silence explicit panic!, not unreachable!/todo!/unimplemented!.
+    assert_eq!(
+        run_with(&allow_cfg("\"panic\"")),
+        without(&["app::explicit_panic"])
+    );
+    assert_eq!(
+        run_with(&allow_cfg("\"assert\", \"indexing\"")),
+        without(&["app::assert_invariant", "app::slice_index"])
+    );
     assert_eq!(
         run_with(
             "\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nignore_error_types = [\"std::sync::PoisonError\", \"std::num::ParseIntError\"]\n"
