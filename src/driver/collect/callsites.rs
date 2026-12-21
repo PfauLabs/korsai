@@ -185,7 +185,8 @@ impl CallSites {
         let Ok(index) = ident.name.as_str().parse::<u32>() else {
             return;
         };
-        if ident.span.ctxt() != field.span.ctxt() {
+        if ident.span.ctxt() != field.span.ctxt() || cx.sites.written_by_another_package(field.span)
+        {
             return;
         }
         let Some(site) = cx.position(field.span) else {
