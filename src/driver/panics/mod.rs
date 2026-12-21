@@ -199,17 +199,17 @@ const PANIC_CALLS: &[(&str, WirePanicKind, Spared)] = &[
     (
         "alloc::string::String::insert",
         WirePanicKind::Call,
-        Spared::Never,
+        Spared::CharBoundary,
     ),
     (
         "alloc::string::String::insert_str",
         WirePanicKind::Call,
-        Spared::Never,
+        Spared::CharBoundary,
     ),
     (
         "alloc::string::String::split_off",
         WirePanicKind::Call,
-        Spared::Never,
+        Spared::CharBoundary,
     ),
     (
         "alloc::string::String::truncate",
