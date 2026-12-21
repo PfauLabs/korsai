@@ -69,11 +69,11 @@ korsai fix --dry-run          # preview mechanical fixes verified by cargo check
 nix run github:PfauLabs/korsai -- check .
 ```
 
-**Cargo (requires `rustup`):**
+**Cargo (from source, requires `rustup`):** `korsai-driver` links against `rustc_private`, so building from source requires the exact nightly pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (`nightly-2026-12-12`) with `rustc-dev` and `llvm-tools-preview` (`cargo install --git` ignores `rust-toolchain.toml`):
 
 ```bash
-cargo install --git https://github.com/PfauLabs/korsai --locked korsai
-korsai setup   # installs the pinned nightly rustc-dev toolchain once
+rustup toolchain install nightly-2026-12-12 --component rustc-dev llvm-tools-preview
+cargo +nightly-2026-12-12 install --git https://github.com/PfauLabs/korsai --locked korsai
 ```
 
 **Manual Windows ZIP:** download `korsai-<version>-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/PfauLabs/korsai/releases), unpack it, and put `bin/` on `PATH`.
