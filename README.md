@@ -94,7 +94,7 @@ Also supports `--target <triple>`, `-F`/`--features`, `--no-default-features`, `
 
 ## Measured on 5.66M lines of Rust
 
-Measured with **`korsai 0.12.1`** across **16 pinned open-source Rust repositories** (5 reference libraries, 6 reference apps including async `uv`, `helix`, and `nushell`, and 5 agent-written projects including `vibesql`, `rscode`, and 3.26M-LOC `horizon`). Cold check speed: `ripgrep` (43K LOC) in **3.0s**, `uv` (491K LOC, 91 crates) in **34.8s**, `horizon` (3.26M LOC, 89 crates) in **137s**.
+Measured with **`korsai 0.13.0`** across **16 pinned open-source Rust repositories** (6 reference libraries, 5 reference apps including async `uv`, `helix`, and `nushell`, and 5 agent-written projects including `vibesql`, `rscode`, and 3.26M-LOC `horizon`). Cold check speed: `ripgrep` (43K LOC) in **3.0s**, `uv` (491K LOC, 91 crates) in **34.8s**, `horizon` (3.26M LOC, 89 crates) in **137s**.
 
 <p align="center">
   <picture>
@@ -104,7 +104,7 @@ Measured with **`korsai 0.12.1`** across **16 pinned open-source Rust repositori
 </p>
 
 <details>
-<summary><b>Full 16-repository numbers &amp; cold timings (korsai 0.12.1)</b></summary>
+<summary><b>Full 16-repository numbers &amp; cold timings (korsai 0.13.0)</b></summary>
 
 | Repository | Kind | KLOC | `slop` | `slop`/KLOC | Cold time |
 |---|---|---:|---:|---:|---:|
@@ -112,18 +112,18 @@ Measured with **`korsai 0.12.1`** across **16 pinned open-source Rust repositori
 | [`tokio-rs/bytes`](https://github.com/tokio-rs/bytes) | reference library | 7.50 | 0 | 0.00 | 3.1s |
 | [`serde-rs/json`](https://github.com/serde-rs/json) | reference library | 16.99 | 0 | 0.00 | 5.0s |
 | [`BurntSushi/bstr`](https://github.com/BurntSushi/bstr) | reference library | 6.65 | 0 | 0.00 | 6.4s |
-| [`BurntSushi/jiff`](https://github.com/BurntSushi/jiff) | reference library | 77.36 | 38 | 0.49 | 12.7s |
-| [`CertainLach/jrsonnet`](https://github.com/CertainLach/jrsonnet) | reference app | 8.25 | 0 | 0.00 | 4.1s |
-| [`astral-sh/uv`](https://github.com/astral-sh/uv) | reference app (async) | 490.91 | 235 | 0.48 | 34.8s |
-| [`BurntSushi/ripgrep`](https://github.com/BurntSushi/ripgrep) | reference app | 42.97 | 21 | 0.49 | 3.0s |
-| [`nushell/nushell`](https://github.com/nushell/nushell) | reference app | 412.16 | 234 | 0.57 | 98.5s |
-| [`helix-editor/helix`](https://github.com/helix-editor/helix) | reference app (async) | 73.94 | 54 | 0.73 | 23.5s |
-| [`sharkdp/fd`](https://github.com/sharkdp/fd) | reference app | 7.13 | 14 | 1.96 | 2.6s |
-| [`rokartur/rscode`](https://github.com/rokartur/rscode) | agent-written | 577.69 | 443 | 0.77 | 162.5s |
-| [`2AMLogic/vibesql`](https://github.com/2AMLogic/vibesql) | agent-written | 541.12 | 510 | 0.94 | 33.5s |
-| [`horizon-rust/horizon`](https://github.com/horizon-rust/horizon) | agent-written | 3,263.52 | 3,758 | 1.15 | 137.1s |
-| [`ultraworkers/claw-code`](https://github.com/ultraworkers/claw-code) | agent-written | 118.55 | 486 | 4.10 | 9.3s |
-| [`StartripAI/claw_code`](https://github.com/StartripAI/claw_code) | agent-written | 10.52 | 63 | 5.99 | 7.6s |
+| [`BurntSushi/jiff`](https://github.com/BurntSushi/jiff) | reference library | 77.36 | 3 | 0.04 | 12.7s |
+| [`CertainLach/jrsonnet`](https://github.com/CertainLach/jrsonnet) | reference library | 8.25 | 5 | 0.61 | 4.1s |
+| [`BurntSushi/ripgrep`](https://github.com/BurntSushi/ripgrep) | reference app | 42.97 | 13 | 0.30 | 3.0s |
+| [`astral-sh/uv`](https://github.com/astral-sh/uv) | reference app (async) | 490.91 | 241 | 0.49 | 34.8s |
+| [`nushell/nushell`](https://github.com/nushell/nushell) | reference app | 412.16 | 214 | 0.52 | 98.5s |
+| [`sharkdp/fd`](https://github.com/sharkdp/fd) | reference app | 7.13 | 5 | 0.70 | 2.6s |
+| [`helix-editor/helix`](https://github.com/helix-editor/helix) | reference app (async) | 73.94 | 61 | 0.82 | 23.5s |
+| [`rokartur/rscode`](https://github.com/rokartur/rscode) | agent-written | 577.69 | 509 | 0.88 | 162.5s |
+| [`2AMLogic/vibesql`](https://github.com/2AMLogic/vibesql) | agent-written | 541.12 | 496 | 0.92 | 33.5s |
+| [`horizon-rust/horizon`](https://github.com/horizon-rust/horizon) | agent-written | 3,263.52 | 3,739 | 1.15 | 137.1s |
+| [`ultraworkers/claw-code`](https://github.com/ultraworkers/claw-code) | agent-written | 118.55 | 485 | 4.09 | 9.3s |
+| [`StartripAI/claw_code`](https://github.com/StartripAI/claw_code) | agent-written | 10.52 | 115 | 10.93 | 7.6s |
 
 Raw finding density without full manual precision labeling — reproduce with `python3 scripts/corpus/corpus.py run` ([`scripts/corpus/manifest.csv`](scripts/corpus/manifest.csv), methodology in [`docs/benchmarks.md`](docs/benchmarks.md)).
 
@@ -159,7 +159,7 @@ Without the plugin, add one line to `AGENTS.md` / `CLAUDE.md`:
 
 - **Zero disruption to `target/` or `rust-analyzer`.** Compiles into `target/korsai` with its own bundled sysroot; your workspace stays on stable Rust.
 - **Worktree &amp; `sccache` friendly.** Preserves `RUSTC_WRAPPER` and writes `*.korsai.json` beside `.rmeta` using workspace-relative paths — see [`docs/build-cache.md`](docs/build-cache.md).
-- **Honest on real workspaces.** Published libraries (`publish != false`) keep reachable public APIs; `@generated` / `OUT_DIR` files are skipped; partial builds report local findings for compiled crates and exit `2`.
+- **Honest on real workspaces.** Publishable libraries keep reachable public APIs while internal workspace crates are checked like application code; `@generated` / `OUT_DIR` files are skipped; partial builds report local findings for compiled crates and exit `2`.
 
 ## What it catches
 

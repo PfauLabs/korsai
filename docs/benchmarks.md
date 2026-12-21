@@ -30,7 +30,7 @@ it was pinned from, and the exact commit. `corpus.py pin` re-resolves refs to co
 review the diff it produces like any other change.
 
 - **Gold** is mature, human-maintained Rust. It includes libraries (`anyhow`, `bytes`,
-  `serde_json`, `bstr`, `jiff`) and applications: `fd`, `ripgrep` and `jrsonnet`, plus
+  `serde_json`, `bstr`, `jiff`, `jrsonnet`) and applications: `fd` and `ripgrep`, plus
   large async workspaces with unpublished crates (`uv`, `nushell`, `helix`, `atuin`,
   `lemmy`, `vector`). The applications matter most because closed-world rules
   (`unwired-code`, `single-impl-trait`) are silent on public library APIs by design.
