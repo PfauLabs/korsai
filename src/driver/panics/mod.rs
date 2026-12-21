@@ -398,11 +398,33 @@ pub fn panicking_call<'tcx>(
     })
 }
 
+/// Standard panic macros that expand through `core::panic!`. Picking them over the internal
+/// `panic!` keeps diagnostics and `allow = ["unreachable" | "panic" | "assert"]` accurate for
+/// `unreachable!("...")`, `todo!("...")`, `unimplemented!("...")`, and `assert*!`.
+const STD_SPECIFIC_PANIC_MACROS: [&str; 9] = [
+    "unreachable!",
+    "todo!",
+    "unimplemented!",
+    "assert!",
+    "assert_eq!",
+    "assert_ne!",
+    "debug_assert!",
+    "debug_assert_eq!",
+    "debug_assert_ne!",
+];
+
 /// Panic macro entry (`panic!`, `unreachable!`, `assert_eq!`, ...).
 fn panic_macro_call(span: Span) -> PanickingCall {
     let macros = macros(span);
-    let inner = macros.first().map_or("panic!", String::as_str);
-    let kind = if macros.iter().any(|name| name.starts_with("assert")) {
+    let inner = macros
+        .iter()
+        .find(|name| STD_SPECIFIC_PANIC_MACROS.contains(&name.as_str()))
+        .or_else(|| macros.first())
+        .map_or("panic!", String::as_str);
+    let kind = if macros
+        .iter()
+        .any(|name| name.starts_with("assert") || name.starts_with("debug_assert"))
+    {
         WirePanicKind::Assert
     } else {
         WirePanicKind::Macro
@@ -615,6 +637,7 @@ fn format_macro_expn(kind: MacroKind, name: Symbol) -> String {
     let plain = name
         .strip_suffix("_2015")
         .or_else(|| name.strip_suffix("_2021"))
+        .or_else(|| name.strip_suffix("_2024"))
         .unwrap_or(name);
     match kind {
         MacroKind::Bang => format!("{plain}!"),
