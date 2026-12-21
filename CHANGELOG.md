@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-21
+
 ### Fixed
 
 - `held-across-await`, `detached-fallible-task`, and external `#[derive(...)]` expansions no longer leak findings from macro-generated glue code (such as `#[wasm_bindgen]` `async` shims borrowing `core::cell::Ref` across `.await`), while still checking user-written code inside attribute macros and across macro-expanded `.await` sites.
@@ -531,7 +533,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.14.1...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.14.2...HEAD
+[0.14.2]: https://github.com/PfauLabs/korsai/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/PfauLabs/korsai/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/PfauLabs/korsai/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/PfauLabs/korsai/compare/v0.12.1...v0.13.0
