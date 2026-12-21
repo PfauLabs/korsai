@@ -1,28 +1,5 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::{fs, io};
-
-/// Resolves `.` and `..` segments lexically without touching the filesystem or following
-/// symlinks (so sandboxed build roots like Bazel's `execroot` stay inside the workspace root).
-#[must_use]
-pub fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match out.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    out.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                Some(Component::ParentDir | Component::CurDir) | None => {
-                    out.push(component);
-                }
-            },
-            other => out.push(other),
-        }
-    }
-    out
-}
 
 /// `fs::canonicalize` in the form rustc and Cargo print paths: on Windows without the
 /// `\\?\` prefix, so that the plan, the driver and Cargo's messages name a file alike.
@@ -108,25 +85,7 @@ impl Default for StableHash {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
-
-    use super::{normalize_lexical, without_verbatim_prefix};
-
-    #[test]
-    fn normalize_lexical_resolves_dots_without_following_symlinks() {
-        assert_eq!(
-            normalize_lexical(Path::new("/execroot/_main/./crates/a/../b/src/lib.rs")),
-            PathBuf::from("/execroot/_main/crates/b/src/lib.rs")
-        );
-        assert_eq!(
-            normalize_lexical(Path::new("/a/../../b")),
-            PathBuf::from("/b")
-        );
-        assert_eq!(
-            normalize_lexical(Path::new("../a/./b/..")),
-            PathBuf::from("../a")
-        );
-    }
+    use super::without_verbatim_prefix;
 
     #[test]
     fn verbatim_prefixes_come_off_drive_and_share_paths_only() {

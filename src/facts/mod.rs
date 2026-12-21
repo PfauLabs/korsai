@@ -36,8 +36,8 @@ pub struct Located {
 }
 
 enum LocatedKind {
-    Cargo(Box<load::CargoLocated>),
-    Manifest(Box<manifest::ManifestLocated>),
+    Cargo(load::CargoLocated),
+    Manifest(manifest::ManifestLocated),
 }
 
 impl Located {
@@ -63,12 +63,12 @@ pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
     if let Some(manifest_path) = &configuration.facts_manifest {
         let located = manifest::locate(manifest_path, &configuration.root)?;
         Ok(Located {
-            kind: LocatedKind::Manifest(Box::new(located)),
+            kind: LocatedKind::Manifest(located),
         })
     } else {
         let located = load::locate(configuration)?;
         Ok(Located {
-            kind: LocatedKind::Cargo(Box::new(located)),
+            kind: LocatedKind::Cargo(located),
         })
     }
 }
@@ -81,8 +81,8 @@ pub fn analyze(
     models: &ModelsConfig,
 ) -> Result<(Program, Option<BuildFailure>), Error> {
     let loaded = match located.kind {
-        LocatedKind::Cargo(cargo) => load::load(*cargo, configuration, models)?,
-        LocatedKind::Manifest(manifest) => manifest::load(*manifest)?,
+        LocatedKind::Cargo(cargo) => load::load(cargo, configuration, models)?,
+        LocatedKind::Manifest(manifest) => manifest::load(manifest)?,
     };
     let program = merge::merge(loaded.crates, &loaded.packages);
     Ok((program, loaded.failure))

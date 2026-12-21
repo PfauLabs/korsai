@@ -4,7 +4,7 @@ use std::rc::Rc;
 use rustc_middle::ty::TyCtxt;
 
 use korsai::models::schema::ActiveModels;
-use korsai::wire::{CrateFacts, Role, TargetInfo, WorkspacePlan, normalize_lexical};
+use korsai::wire::{CrateFacts, Role, TargetInfo, WorkspacePlan};
 
 use crate::collect::blocking::BlockingCalls;
 use crate::collect::callsites::CallSites;
@@ -18,7 +18,7 @@ use crate::collect::refs::References;
 use crate::collect::sections::LockSections;
 use crate::collect::swallowed::SwallowedErrors;
 use crate::collect::wrappers::WrapperFns;
-use crate::files::{FilePathCache, relative_path};
+use crate::files::{FilePathCache, normalize_lexical, relative_path};
 use crate::keys::KeyBuilder;
 use crate::walk::Walker;
 use crate::walk::scan::CrateScan;

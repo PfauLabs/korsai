@@ -43,7 +43,9 @@ use rustc_span::Symbol;
 
 use korsai::BUG_REPORT_URL;
 use korsai::models::schema::ActiveModels;
-use korsai::wire::{TargetInfo, WIRE_VERSION, WorkspacePlan, normalize_lexical};
+use korsai::wire::{TargetInfo, WIRE_VERSION, WorkspacePlan};
+
+use crate::files::normalize_lexical;
 
 const BUILD_SYSROOT: &str = env!("KORSAI_BUILD_SYSROOT");
 
@@ -254,18 +256,14 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
     else {
         return Ok(None);
     };
-    let lexical_src = normalize_lexical(&root.join(&source_path));
-    let canonical_src = korsai::wire::canonicalize(&root.join(&source_path)).ok();
+    let joined_src = root.join(&source_path);
+    let lexical_src = normalize_lexical(&joined_src);
+    let canonical_src = korsai::wire::canonicalize(&joined_src).ok();
     // Match lexically first so symlinked source files inside a Bazel sandbox stay under `root`,
-    // then fall back to canonical path equality for symlinks within a Cargo workspace.
+    // then fall back to canonical path equality for Cargo's canonicalized target paths.
     let is_source = |t: &&TargetInfo| {
         let candidate = normalize_lexical(&root.join(&t.src_path));
-        candidate == lexical_src
-            || canonical_src.as_ref().is_some_and(|canon| {
-                candidate == *canon
-                    || korsai::wire::canonicalize(&candidate)
-                        .is_ok_and(|target_canon| target_canon == *canon)
-            })
+        candidate == lexical_src || canonical_src.as_deref() == Some(candidate.as_path())
     };
 
     let target = plan

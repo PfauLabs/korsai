@@ -2,21 +2,17 @@ mod compact;
 mod facts;
 mod hash;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{BitOr, BitOrAssign};
 
 use serde::{Deserialize, Serialize};
 
 pub use facts::*;
-pub use hash::{StableHash, canonicalize, facts_file_name, normalize_lexical};
+pub use hash::{StableHash, canonicalize, facts_file_name};
 
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
 pub const WIRE_VERSION: u32 = 61;
-
-/// Schema version of the pre-extracted facts manifest accepted by `korsai check --facts-manifest`.
-pub const FACTS_MANIFEST_VERSION: u32 = 1;
 
 macro_rules! define_flags {
     (
@@ -262,47 +258,6 @@ pub struct TargetInfo {
     pub role: Role,
     #[serde(default)]
     pub target_kind: TargetKind,
-}
-
-/// Input manifest for `korsai check --facts-manifest <file>`, allowing non-Cargo build systems
-/// (such as Bazel `rules_rust`) to run Phase 2 directly from pre-extracted `*.korsai.json` files.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FactsManifest {
-    /// Schema version; must equal [`FACTS_MANIFEST_VERSION`].
-    pub version: u32,
-    /// Optional workspace root for `korsai.toml`, suppressions, and source snippets. Relative paths
-    /// are resolved from the manifest's directory; defaults to `<workspace>` (`.`).
-    #[serde(default)]
-    pub workspace_root: Option<String>,
-    /// Paths to `*.korsai.json` files written by `korsai-driver`. Relative paths are resolved from
-    /// the manifest's directory, falling back to `workspace_root`.
-    pub facts: Vec<String>,
-    /// Optional workspace-level package metadata that whole-workspace rules consult.
-    #[serde(default)]
-    pub workspace: WorkspaceMetadata,
-}
-
-/// Optional workspace-level package metadata for `--facts-manifest` runs.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct WorkspaceMetadata {
-    /// Library packages whose `pub` API is exposed outside the workspace in library-only workspaces.
-    pub publishable_packages: BTreeSet<String>,
-    /// Publishable library packages published to a registry (external API even when binaries exist).
-    pub registry_packages: BTreeSet<String>,
-    /// Library packages used only by tests.
-    pub dev_only_packages: BTreeSet<String>,
-    /// Library packages used only at build time (build scripts / codegen).
-    pub build_only_packages: BTreeSet<String>,
-    /// Whether the workspace declares any binary target. When omitted, inferred from loaded facts.
-    pub has_binary_target: Option<bool>,
-    /// Packages declaring a binary target that was not compiled in this run.
-    pub uncompiled_bin_packages: BTreeSet<String>,
-    /// Normal workspace dependency edges (`package -> {dep_packages}`).
-    pub workspace_deps: BTreeMap<String, BTreeSet<String>>,
-    /// Features of a package enabled only via dev-dependencies (`package -> {features}`).
-    pub dev_only_features: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A Cargo target's kind, in merge order: the library first.

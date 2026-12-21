@@ -78,7 +78,7 @@ korsai-driver \
 
 ## Phase 2 Contract: `korsai check --facts-manifest <file>`
 
-Write a versioned `FactsManifest` JSON listing all `*.korsai.json` files and optional workspace metadata:
+Write a versioned facts manifest JSON listing all `*.korsai.json` files and optional workspace metadata:
 
 ```json
 {

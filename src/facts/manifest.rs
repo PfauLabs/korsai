@@ -2,12 +2,38 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
+
 use super::load::{Dependencies, LoadedWorkspace, WorkspacePackages};
 use crate::diagnostic::Error;
 use crate::models::normalize_crate_name;
-use crate::wire::{
-    CrateFacts, FACTS_MANIFEST_VERSION, FactsManifest, TargetKind, WIRE_VERSION, WorkspaceMetadata,
-};
+use crate::wire::{CrateFacts, TargetKind, WIRE_VERSION};
+
+const VERSION: u32 = 1;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactsManifest {
+    version: u32,
+    #[serde(default)]
+    workspace_root: Option<String>,
+    facts: Vec<String>,
+    #[serde(default)]
+    workspace: WorkspaceMetadata,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WorkspaceMetadata {
+    publishable_packages: BTreeSet<String>,
+    registry_packages: BTreeSet<String>,
+    dev_only_packages: BTreeSet<String>,
+    build_only_packages: BTreeSet<String>,
+    has_binary_target: Option<bool>,
+    uncompiled_bin_packages: BTreeSet<String>,
+    workspace_deps: BTreeMap<String, BTreeSet<String>>,
+    dev_only_features: BTreeMap<String, BTreeSet<String>>,
+}
 
 pub(super) struct ManifestLocated {
     pub(super) workspace_root: PathBuf,
@@ -34,9 +60,9 @@ pub(super) fn locate(manifest_path: &Path, fallback_root: &Path) -> Result<Manif
             e,
         )
     })?;
-    if manifest.version != FACTS_MANIFEST_VERSION {
+    if manifest.version != VERSION {
         return Err(Error::config(format!(
-            "unsupported facts manifest version {} in `{}` (expected {FACTS_MANIFEST_VERSION})",
+            "unsupported facts manifest version {} in `{}` (expected {VERSION})",
             manifest.version,
             manifest_path.display()
         )));
@@ -54,14 +80,7 @@ pub(super) fn locate(manifest_path: &Path, fallback_root: &Path) -> Result<Manif
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
 
     let root_candidate = match &manifest.workspace_root {
-        Some(raw) if !raw.is_empty() => {
-            let path = Path::new(raw);
-            if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                manifest_dir.join(path)
-            }
-        }
+        Some(raw) if !raw.is_empty() => manifest_dir.join(raw),
         _ => fallback_root.to_path_buf(),
     };
     let workspace_root = crate::wire::canonicalize(&root_candidate)
@@ -179,8 +198,8 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{load, locate};
-    use crate::wire::{FACTS_MANIFEST_VERSION, WIRE_VERSION};
+    use super::{VERSION, load, locate};
+    use crate::wire::WIRE_VERSION;
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir =
@@ -196,10 +215,7 @@ mod tests {
         let bad_ver = dir.join("bad_ver.json");
         fs::write(
             &bad_ver,
-            serde_json::to_vec(
-                &json!({ "version": FACTS_MANIFEST_VERSION + 1, "facts": ["a.json"] }),
-            )
-            .unwrap(),
+            serde_json::to_vec(&json!({ "version": VERSION + 1, "facts": ["a.json"] })).unwrap(),
         )
         .unwrap();
         let err = locate(&bad_ver, &dir).err().unwrap();
@@ -212,7 +228,7 @@ mod tests {
         let empty = dir.join("empty.json");
         fs::write(
             &empty,
-            serde_json::to_vec(&json!({ "version": FACTS_MANIFEST_VERSION, "facts": [] })).unwrap(),
+            serde_json::to_vec(&json!({ "version": VERSION, "facts": [] })).unwrap(),
         )
         .unwrap();
         let err = locate(&empty, &dir).err().unwrap();
@@ -224,20 +240,17 @@ mod tests {
     fn rejects_mismatched_wire_version_in_facts_file() {
         let dir = scratch("wire");
         let facts = dir.join("unit.korsai.json");
-        let mut raw = crate::wire::CrateFacts {
-            wire_version: WIRE_VERSION.saturating_sub(1),
+        let raw = crate::wire::CrateFacts {
+            wire_version: WIRE_VERSION + 1,
             package: "app".to_owned(),
             ..crate::wire::CrateFacts::default()
         };
-        if raw.wire_version == WIRE_VERSION {
-            raw.wire_version = 0;
-        }
         fs::write(&facts, serde_json::to_vec(&raw).unwrap()).unwrap();
         let manifest = dir.join("manifest.json");
         fs::write(
             &manifest,
             serde_json::to_vec(&json!({
-                "version": FACTS_MANIFEST_VERSION,
+                "version": VERSION,
                 "facts": ["unit.korsai.json"]
             }))
             .unwrap(),
