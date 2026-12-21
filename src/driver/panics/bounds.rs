@@ -799,6 +799,9 @@ impl<'tcx> Bounds<'_, 'tcx> {
     /// of the receiver, or of a prefix that trimming the end of the receiver returned, and the
     /// receiver has not changed since that read.
     pub fn char_boundary(&self, receiver: &Expr<'_>, len: &'tcx Expr<'tcx>) -> bool {
+        if self.constant(len) == Some(0) {
+            return true;
+        }
         if let ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) = len.kind
             && let Res::Local(local) = path.res
             && let Some(init) = immutable_let_init(self.tcx, local)

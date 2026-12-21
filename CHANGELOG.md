@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `panic-reachable-from-pub` now recognizes byte index `0` and proven char boundaries for `String::insert`, `String::insert_str`, `String::split_off`, `String::truncate`, and `str::split_at`/`split_at_mut`, eliminating false positives on calls like `out.insert(0, '\'')` while still flagging non-zero or unproven indices and `String::remove(0)`.
+
 ## [0.14.2] - 2026-12-21
 
 ### Fixed

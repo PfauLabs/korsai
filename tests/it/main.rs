@@ -9609,3 +9609,76 @@ fn macro_expanded_guards_tasks_and_derives_do_not_leak_while_user_code_stays_che
 
     let _ = fs::remove_dir_all(&root);
 }
+
+const STRING_POSITION_PANICS_SRC: &str = r#"
+const START: usize = 0;
+
+pub fn good_insert_zero(mut out: String) -> String {
+    out.push_str("abc");
+    out.insert(0, '\'');
+    out.insert(START, '"');
+    let idx = 0;
+    out.insert(idx, ' ');
+    out
+}
+
+pub fn good_insert_str_zero(mut out: String, prefix: &str) -> String {
+    out.insert_str(0, prefix);
+    out
+}
+
+pub fn good_split_and_truncate_zero(mut out: String) -> (String, String) {
+    let head = out.split_off(0);
+    let (a, b) = head.split_at(0);
+    out.truncate(0);
+    (format!("{a}{b}"), out)
+}
+
+pub fn good_insert_at_found_boundary(mut out: String) -> String {
+    if let Some(pos) = out.find(':') {
+        out.insert(pos, ' ');
+    }
+    if let Some(pos) = out.rfind('/') {
+        out.insert_str(pos, "/extra");
+    }
+    out
+}
+
+pub fn bad_insert_nonzero(mut out: String) -> String {
+    out.insert(1, 'x');
+    out
+}
+
+pub fn bad_insert_str_unknown(mut out: String, idx: usize) -> String {
+    out.insert_str(idx, "x");
+    out
+}
+
+pub fn bad_split_off_nonzero(mut out: String) -> String {
+    out.split_off(1)
+}
+
+pub fn bad_remove_zero(mut out: String) -> char {
+    out.remove(0)
+}
+"#;
+
+#[test]
+fn string_zero_and_char_boundary_positions_are_proven_non_panicking() {
+    let root = workspace("clean", None);
+    fs::write(root.join("src/lib.rs"), STRING_POSITION_PANICS_SRC).unwrap();
+
+    let found: BTreeSet<String> = reports(root, "panic-reachable-from-pub")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "clean::bad_insert_nonzero".to_owned(),
+            "clean::bad_insert_str_unknown".to_owned(),
+            "clean::bad_remove_zero".to_owned(),
+            "clean::bad_split_off_nonzero".to_owned(),
+        ])
+    );
+}
