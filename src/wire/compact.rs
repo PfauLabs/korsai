@@ -7,10 +7,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::facts::{
     RawAccessor, RawBlockingCall, RawBodyHash, RawBoolArg, RawBoundSite, RawClock, RawClockContext,
     RawConfigField, RawConfigUse, RawConversion, RawCrateAllow, RawDetachedTask, RawDispatch,
-    RawEnvGateCall, RawErrorTextMatch, RawFieldRead, RawFile, RawForwarder, RawGenericParam,
-    RawHeldAcrossAwait, RawImportPath, RawInstantiation, RawItem, RawJsonAccess, RawLayerFn,
-    RawLayerType, RawLockSection, RawLogSwallow, RawModule, RawPanicSite, RawReexport, RawRef,
-    RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo, RawTupleIndex,
+    RawEnvGateCall, RawErrorTextCall, RawErrorTextMatch, RawErrorTextParamMatch, RawFieldRead,
+    RawFile, RawForwarder, RawGenericParam, RawHeldAcrossAwait, RawImportPath, RawInstantiation,
+    RawItem, RawJsonAccess, RawLayerFn, RawLayerType, RawLockSection, RawLogSwallow, RawModule,
+    RawPanicSite, RawReexport, RawRef, RawSourceErasure, RawStubFn, RawSwallowedError,
+    RawTraitImpl, RawTraitInfo, RawTupleIndex,
 };
 use super::{
     CanonicalKey, CrateFacts, ItemFlags, RefFlags, Role, TargetKind, WireAccess, WireFieldFacts,
@@ -227,6 +228,8 @@ define_compact_crate_facts!(
     swallowed_errors: RawSwallowedError,
     blocking_calls: RawBlockingCall,
     error_text_matches: RawErrorTextMatch,
+    error_text_calls: RawErrorTextCall,
+    error_text_param_matches: RawErrorTextParamMatch,
     traits: RawTraitInfo,
     trait_impls: RawTraitImpl,
     log_swallows: RawLogSwallow,
@@ -351,7 +354,7 @@ fn field_facts_from_u8(code: u8) -> Result<WireFieldFacts, &'static str> {
 }
 
 fn pack_item_flags(item: &RawItem) -> u16 {
-    item.flags.bits() | (vis_to_u16(item.visibility) << 12)
+    item.flags.bits() | (vis_to_u16(item.visibility) << 14)
 }
 
 fn pack_ref_meta(reference: &RawRef) -> u16 {
@@ -544,12 +547,9 @@ fn unpack_item(
     modules: &[Vec<String>],
     keys: &[CanonicalKey],
 ) -> Result<RawItem, String> {
-    if (item.fl >> 14) != 0 {
-        return Err(format!("invalid item flags {}", item.fl));
-    }
-    let flags = ItemFlags::from_bits(item.fl & 0x0FFF)
+    let flags = ItemFlags::from_bits(item.fl & 0x3FFF)
         .ok_or_else(|| format!("invalid item flags {}", item.fl))?;
-    let visibility = vis_from_u16((item.fl >> 12) & 0b11).map_err(str::to_owned)?;
+    let visibility = vis_from_u16((item.fl >> 14) & 0b11).map_err(str::to_owned)?;
     let key = lookup(keys, item.k, "key")?.clone();
     let owner = match item.o {
         Some(id) => lookup(modules, id, "module")?.clone(),
@@ -692,7 +692,8 @@ mod tests {
             | ItemFlags::ASYNC_LIKE
             | ItemFlags::STRINGLY_ERROR
             | ItemFlags::FROM_MACRO
-            | ItemFlags::CLI_DTO;
+            | ItemFlags::CLI_DTO
+            | ItemFlags::DOC_HIDDEN;
         let all_flags_item = RawItem {
             parent: Some(k_type.clone()),
             file: Some("src/net/http.rs".to_owned()),
@@ -812,7 +813,8 @@ mod tests {
                 flags: RefFlags::TEST
                     | RefFlags::OFFLOADED
                     | RefFlags::FOREIGN_MACRO
-                    | RefFlags::DEBUG_ONLY,
+                    | RefFlags::DEBUG_ONLY
+                    | RefFlags::IN_ASYNC,
             },
             RawRef {
                 file: "src/net/mod.rs".to_owned(),

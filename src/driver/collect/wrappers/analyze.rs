@@ -641,6 +641,10 @@ impl<'tcx> Function<'_, 'tcx> {
             .skip_normalization()
             .skip_binder();
         let ret_ty = sig.output();
+        let self_base = sig.inputs().first().map(|ty| ty.peel_refs());
+        let chaining_builder = effects.lending != Lending::Parameter
+            && self_base
+                .is_some_and(|base| crate::hir_util::returns_self_or_mut_self(base, ret_ty));
         let ret = (!ret_ty.is_unit()).then_some(ret_ty);
         let held = ret.map_or_default(types::held_parts);
         let mut written = ret.map_or_default(types::parts);
@@ -683,6 +687,11 @@ impl<'tcx> Function<'_, 'tcx> {
                 .type_of(field_did)
                 .instantiate_identity()
                 .skip_normalization();
+            if chaining_builder
+                && self_base.is_some_and(|base| !types::mentioned(self.tcx, &[base], field_ty))
+            {
+                return None;
+            }
             if !types::mentioned(self.tcx, &written, field_ty) {
                 return None;
             }

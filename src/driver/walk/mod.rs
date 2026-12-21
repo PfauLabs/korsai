@@ -395,7 +395,8 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             scope.flags.insert(ScopeFlags::DEBUG_ONLY);
         }
         match &item.kind {
-            // An impl holds nothing itself: its members do.
+            // An impl header holds its own references (for `where`-clause types and aliases);
+            // its members set their own holders in `impl_item`.
             ItemKind::Impl(_) => {
                 scope.flags.set(
                     ScopeFlags::IN_DROP,
@@ -423,18 +424,25 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 }
             }
         }
-        self.within(scope, |walker| walker.item_contents(item, key.as_deref()));
+        self.within(scope, |walker| walker.item_contents(item, key.as_ref()));
     }
 
-    fn item_contents(&mut self, item: &'tcx hir::Item<'tcx>, key: Option<&CanonicalKey>) {
+    fn item_contents(&mut self, item: &'tcx hir::Item<'tcx>, key: Option<&Rc<CanonicalKey>>) {
         let def_id = item.owner_id.def_id;
         match &item.kind {
             ItemKind::Impl(imp) => {
-                intravisit::walk_generics(self, imp.generics);
-                if let Some(of_trait) = imp.of_trait {
-                    self.visit_trait_ref(&of_trait.trait_ref);
+                let mut header_scope = self.scope().clone();
+                if let Some(impl_key) = key {
+                    header_scope.holder = Some(Rc::clone(impl_key));
+                    header_scope.holder_def = Some(def_id);
                 }
-                self.visit_ty_unambig(imp.self_ty);
+                self.within(header_scope, |walker| {
+                    intravisit::walk_generics(walker, imp.generics);
+                    if let Some(of_trait) = imp.of_trait {
+                        walker.visit_trait_ref(&of_trait.trait_ref);
+                    }
+                    walker.visit_ty_unambig(imp.self_ty);
+                });
                 for &impl_item in imp.items {
                     self.impl_item(self.tcx.hir_impl_item(impl_item), imp.of_trait.is_some());
                 }
@@ -459,7 +467,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 body,
                 ..
             } => {
-                self.function(def_id, key, FnOwner::Free, sig.decl, *body);
+                self.function(def_id, key.map(Rc::as_ref), FnOwner::Free, sig.decl, *body);
                 intravisit::walk_generics(self, generics);
                 intravisit::walk_fn_decl(self, sig.decl);
                 self.body(def_id, *body);

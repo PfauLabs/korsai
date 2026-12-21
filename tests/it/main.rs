@@ -275,11 +275,7 @@ fn module_cycle() {
         case(
             "requested_features",
             None,
-            &[
-                "dependency-for-one-item b -> a",
-                "module-cycle a::p,a::q",
-                "module-cycle a::x,a::y",
-            ],
+            &["module-cycle a::p,a::q", "module-cycle a::x,a::y"],
         ),
         case("two_crates", None, &[]),
         case("two_crates", Some("foreign_impl"), &[]),
@@ -2252,7 +2248,6 @@ fn error_source_erasure_reports_conversions_to_text() {
     let expected = BTreeSet::from([
         "erasure_map_err::boxed std::fs::read_to_string",
         "erasure_map_err::generic value",
-        "erasure_map_err::kind_and_text std::fs::read_to_string",
         "erasure_map_err::parse_port str::parse",
         "erasure_map_err::read_anyhow std::fs::read_to_string",
         "erasure_map_err::read_anyhow_msg std::fs::read_to_string",
@@ -7122,5 +7117,1861 @@ mod tests {
     assert_eq!(
         keys(root),
         BTreeSet::from(["unwired-code clean::only_tested".to_owned()])
+    );
+}
+
+// === Audit Batch 1 ===
+
+#[test]
+fn audit_b1_fp1_publishable_self_dev_dep_features() {
+    // Publishable registry libraries that enable their own features via `[dev-dependencies]`
+    // must not be flagged for `test-only-api` (feature gate), while `#[cfg(test)]` cross-module
+    // leaks and unpublished internal libraries with dev-only features are still caught.
+    check(&[case(
+        "audit_b1_fp1_self_dev_dep",
+        None,
+        &[
+            "test-only-api intern::reset_for_test",
+            "test-only-api publib::inner::leaked_cfg_test",
+        ],
+    )]);
+}
+
+#[test]
+fn audit_b1_fp2_unwired_allow_impl_header_and_gated_bin() {
+    // (a) `#[allow(dead_code)]` on exported API of a publishable lib is exempt, while private
+    //     `#[allow(dead_code)]` items are still flagged.
+    // (b) Type aliases and `where`-clause types referenced in live `impl` headers stay live,
+    //     inherent methods on live types are still judged, and dead `impl` headers stay dead.
+    // (c) Packages declaring a `[[bin]]` with `required-features` whose binary was not compiled
+    //     treat exported library items as roots, while truly dead private items are still caught.
+    check(&[case(
+        "audit_b1_fp2_unwired",
+        None,
+        &[
+            "unwired-code app::DeadAlias",
+            "unwired-code app::DeadBox",
+            "unwired-code app::DeadBox::dead_method",
+            "unwired-code app::DeadTag",
+            "unwired-code app::LiveBox::unused_inherent",
+            "unwired-code gated_tool::truly_dead",
+            "unwired-code publib::private_allowed",
+        ],
+    )]);
+}
+
+#[test]
+fn audit_b1_fn1_registry_packages_and_library_only_fallback() {
+    // In a workspace containing a binary, libraries omitting both `publish = false` and
+    // crates.io metadata (`description`/`license`) are analyzed across all 5 rules, while
+    // registry-ready libraries stay exempt.
+    let found = diagnostics(workspace("audit_b1_fn1_mixed", None));
+    let actual: BTreeSet<String> = found
+        .iter()
+        .map(|d| format!("{} {}", d.lint.name(), d.key))
+        .collect();
+    let expected: BTreeSet<String> = [
+        "pub-without-workspace-user internal::only_internal",
+        "single-impl-trait internal::BoundTrait",
+        "single-impl-trait internal::OnlyOne",
+        "single-instantiation-generic internal::SingleGen<T>",
+        "unwired-code internal::dead_exported",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(actual, expected);
+
+    // Verify `pub-without-workspace-user` evidence accurately cites missing crates.io metadata
+    // instead of falsely claiming `publish = false`.
+    let vis = report(&found, "internal::only_internal");
+    assert!(
+        vis.evidence
+            .iter()
+            .any(|e| e.contains("description") && e.contains("license")),
+        "expected crates.io metadata evidence, got: {:?}",
+        vis.evidence
+    );
+    assert!(
+        !vis.evidence.iter().any(|e| e.contains("publish = false")),
+        "must not falsely claim `publish = false`: {:?}",
+        vis.evidence
+    );
+
+    // Pure library workspaces with zero `[[bin]]` targets fall back conservatively to
+    // `publishable_packages`, producing no findings on exported API.
+    check(&[case("audit_b1_fn1_lib_only", None, &[])]);
+}
+
+#[test]
+fn audit_b1_fp4_dependency_for_one_item_coupling_and_macro_refs() {
+    // Only `dep_clean` is self-contained and genuinely movable:
+    // - `dep_in::shared` is referenced by `dep_in::other_consumer` inside `dep_in` (inbound).
+    // - `dep_out::entry` references `dep_out::PRIVATE_BASE` inside `dep_out` (outbound).
+    // - `dep_macro` has both `init` (indexed) and `EnvFlags::ENABLED` (unindexed macro item).
+    check(&[case(
+        "audit_b1_fp4_deps",
+        None,
+        &["dependency-for-one-item app -> dep_clean"],
+    )]);
+}
+
+// === Audit Batch 2 ===
+
+#[test]
+fn audit_batch_2_error_source_erasure_precision() {
+    let found = reports(
+        workspace("audit2_source_erasure", None),
+        "error-source-erasure",
+    );
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "audit2_source_erasure::pos_constructed_variant_has_source std::fs::read_to_string",
+            "audit2_source_erasure::pos_dyn_error_catch_all std::fs::read_to_string",
+            "audit2_source_erasure::pos_io_new_other_bare str::parse",
+            "audit2_source_erasure::pos_io_other_bare str::parse",
+            "audit2_source_erasure::pos_io_other_bare_format str::parse",
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_silent_error_fp_and_fn_fixes() {
+    let found = reports(workspace("audit2_silent_error", None), "silent-error");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "app::pos_err_arm_returns_ok_not_propagating",
+            "app::pos_group_broken_by_blank_line",
+            "app::pos_let_ok_else_bare_return",
+            "app::pos_let_ok_else_continue",
+            "app::pos_let_ok_else_return_empty",
+            "app::pos_let_ok_else_return_ok",
+            "app::pos_match_bare_return",
+            "app::pos_match_expr_default",
+            "app::pos_match_expr_vec_new",
+            "app::pos_non_unit_recv_discarded",
+            "app::pos_returns_err_after_intervening_ok",
+            "app::pos_trailing_catchall_after_fallback_err",
+            "app::pos_unwrap_or_else_return_value",
+            "app::pos_write_file_ok",
+            "app::pos_writeln_file_discarded",
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_stringly_matched_error_params_and_helpers() {
+    let found = reports(
+        workspace("audit2_stringly_matched", None),
+        "stringly-matched-error",
+    );
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "audit2_stringly_matched::AppError",
+            "audit2_stringly_matched::BoxedErr",
+            "audit2_stringly_matched::SharedErr",
+            "audit2_stringly_matched::fetch",
+            "audit2_stringly_matched::fetch_two",
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_stringly_error_from_str_and_try_from() {
+    let found = reports(workspace("audit2_stringly_error", None), "stringly-error");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "audit2_stringly_error::<PublicCode as TryFrom<u32>>::try_from",
+            "audit2_stringly_error::<PublicCow as FromStr>::from_str",
+            "audit2_stringly_error::<PublicId as FromStr>::from_str",
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_2_log_and_swallow_benign_output_main_effect() {
+    let found = reports(workspace("audit2_log_swallow", None), "log-and-swallow");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "audit2_log_swallow::pos_followed_by_fmt_write std::fs::read_to_string",
+            "audit2_log_swallow::pos_followed_by_stderr_write_all std::fs::remove_file",
+            "audit2_log_swallow::pos_followed_by_stdout_writeln std::fs::write",
+        ])
+    );
+}
+
+// === Audit Batch 3 ===
+
+fn scratch_workspace(tag: &str) -> PathBuf {
+    let at = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("audit-b3-{tag}-{}-{at}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn write_ws_file(root: &Path, rel: &str, content: &str) {
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+const RAYON_CORE_STUB_SRC: &str = r"
+pub mod spawn {
+    pub fn spawn<F: FnOnce() + Send + 'static>(f: F) { f(); }
+    pub fn spawn_fifo<F: FnOnce() + Send + 'static>(f: F) { f(); }
+}
+
+pub mod broadcast {
+    pub struct BroadcastContext;
+    pub fn spawn_broadcast<F: Fn(BroadcastContext) + Send + Sync + 'static>(f: F) {
+        f(BroadcastContext);
+    }
+}
+
+pub mod thread_pool {
+    use super::broadcast::BroadcastContext;
+
+    pub struct ThreadPool;
+
+    impl ThreadPool {
+        pub fn spawn<F: FnOnce() + Send + 'static>(&self, f: F) { f(); }
+        pub fn spawn_fifo<F: FnOnce() + Send + 'static>(&self, f: F) { f(); }
+        pub fn spawn_broadcast<F: Fn(BroadcastContext) + Send + Sync + 'static>(&self, f: F) {
+            f(BroadcastContext);
+        }
+        pub fn install<F: FnOnce() -> R + Send, R: Send>(&self, f: F) -> R { f() }
+    }
+}
+
+pub mod scope {
+    use std::marker::PhantomData;
+
+    pub struct Scope<'s>(PhantomData<&'s ()>);
+    impl<'s> Scope<'s> {
+        pub fn spawn<F: FnOnce(&Scope<'s>) + Send + 's>(&self, f: F) { f(self); }
+        pub fn spawn_fifo<F: FnOnce(&Scope<'s>) + Send + 's>(&self, f: F) { f(self); }
+    }
+
+    pub struct ScopeFifo<'s>(PhantomData<&'s ()>);
+    impl<'s> ScopeFifo<'s> {
+        pub fn spawn_fifo<F: FnOnce(&ScopeFifo<'s>) + Send + 's>(&self, f: F) { f(self); }
+    }
+
+    pub fn scope<'s, F: FnOnce(&Scope<'s>) -> R + Send, R: Send>(f: F) -> R {
+        f(&Scope(PhantomData))
+    }
+}
+
+pub mod join {
+    pub fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
+    where
+        A: FnOnce() -> RA + Send,
+        B: FnOnce() -> RB + Send,
+        RA: Send,
+        RB: Send,
+    {
+        (a(), b())
+    }
+}
+
+pub use broadcast::{BroadcastContext, spawn_broadcast};
+pub use join::join;
+pub use scope::{Scope, ScopeFifo, scope};
+pub use spawn::{spawn, spawn_fifo};
+pub use thread_pool::ThreadPool;
+";
+
+#[test]
+fn blocking_in_async_rayon_core_offload_and_blocking_calls() {
+    let root = scratch_workspace("rayon-core");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/rayon-core/Cargo.toml",
+        "[package]\nname = \"rayon-core\"\nversion = \"1.12.1\"\nedition = \"2024\"\n",
+    );
+    write_ws_file(&root, "stubs/rayon-core/src/lib.rs", RAYON_CORE_STUB_SRC);
+    write_ws_file(
+        &root,
+        "stubs/rayon/Cargo.toml",
+        "[package]\nname = \"rayon\"\nversion = \"1.10.0\"\nedition = \"2024\"\n\n[dependencies]\nrayon-core = { path = \"../rayon-core\" }\n",
+    );
+    write_ws_file(&root, "stubs/rayon/src/lib.rs", "pub use rayon_core::*;\n");
+    write_ws_file(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nrayon = { path = \"../stubs/rayon\" }\n",
+    );
+    write_ws_file(
+        &root,
+        "app/src/lib.rs",
+        r#"fn read_disk() -> usize {
+    std::fs::read("data").map_or(0, |v| v.len())
+}
+
+pub async fn ok_rayon_spawn() {
+    rayon::spawn(|| {
+        let _ = std::fs::read("a");
+        let _ = read_disk();
+    });
+}
+
+pub async fn ok_rayon_spawn_fifo() {
+    rayon::spawn_fifo(|| {
+        let _ = std::fs::read("a");
+    });
+}
+
+pub async fn ok_rayon_spawn_broadcast() {
+    rayon::spawn_broadcast(|_| {
+        let _ = std::fs::read("a");
+    });
+}
+
+pub async fn ok_pool_spawns(pool: &rayon::ThreadPool) {
+    pool.spawn(|| {
+        let _ = std::fs::read("a");
+    });
+    pool.spawn_fifo(|| {
+        let _ = std::fs::read("a");
+    });
+    pool.spawn_broadcast(|_| {
+        let _ = std::fs::read("a");
+    });
+}
+
+pub async fn ok_scope_spawns(s: &rayon::Scope<'_>, sf: &rayon::ScopeFifo<'_>) {
+    s.spawn(|_| {
+        let _ = std::fs::read("a");
+    });
+    s.spawn_fifo(|_| {
+        let _ = std::fs::read("a");
+    });
+    sf.spawn_fifo(|_| {
+        let _ = std::fs::read("a");
+    });
+}
+
+pub async fn bad_rayon_join() -> (usize, usize) {
+    rayon::join(read_disk, || 1)
+}
+
+pub async fn bad_rayon_scope() -> usize {
+    rayon::scope(|_| read_disk())
+}
+
+pub async fn bad_pool_install(pool: &rayon::ThreadPool) -> usize {
+    pool.install(|| std::fs::read("a").map_or(0, |v| v.len()))
+}
+"#,
+    );
+
+    let found: BTreeSet<String> = reports(root, "blocking-in-async")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "app::bad_pool_install".to_owned(),
+            "app::bad_rayon_join".to_owned(),
+            "app::bad_rayon_scope".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn blocking_in_async_ignores_async_like_sync_preamble() {
+    let root = scratch_workspace("async-preamble");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    );
+    write_ws_file(
+        &root,
+        "src/lib.rs",
+        r"use std::future::Future;
+use std::pin::Pin;
+
+fn sync_read_helper(path: &str) -> usize {
+    std::fs::read(path).map_or(0, |v| v.len())
+}
+
+// Negative: blocking work happens in the synchronous preamble before returning the future.
+pub fn ok_preamble_direct(path: &str) -> Pin<Box<dyn Future<Output = usize> + Send>> {
+    let len = std::fs::read(path).map_or(0, |v| v.len());
+    Box::pin(async move { len })
+}
+
+pub fn ok_preamble_transitive_boxed(path: &str) -> Pin<Box<dyn Future<Output = usize> + Send>> {
+    let len = sync_read_helper(path);
+    Box::pin(async move { len })
+}
+
+pub fn ok_preamble_transitive_impl_future(path: &str) -> impl Future<Output = usize> {
+    let len = sync_read_helper(path);
+    async move { len }
+}
+
+// Positive: blocking work runs inside the returned `async move` block.
+pub fn bad_boxed_body_transitive(path: String) -> Pin<Box<dyn Future<Output = usize> + Send>> {
+    Box::pin(async move { sync_read_helper(&path) })
+}
+
+pub fn bad_impl_future_body_transitive(path: String) -> impl Future<Output = usize> {
+    async move { sync_read_helper(&path) }
+}
+
+pub fn bad_preamble_plus_body(path: String) -> impl Future<Output = usize> {
+    let before = sync_read_helper(&path);
+    async move { before + sync_read_helper(&path) }
+}
+
+// Positive: an `async fn` calling `ok_preamble_transitive_impl_future` executes its sync
+// preamble on the async executor.
+pub async fn bad_async_caller_of_preamble(path: &str) -> usize {
+    ok_preamble_transitive_impl_future(path).await
+}
+",
+    );
+
+    let found: BTreeSet<String> = reports(root, "blocking-in-async")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "app::bad_async_caller_of_preamble".to_owned(),
+            "app::bad_boxed_body_transitive".to_owned(),
+            "app::bad_impl_future_body_transitive".to_owned(),
+            "app::bad_preamble_plus_body".to_owned(),
+        ])
+    );
+}
+
+const WALKDIR_STUB_SRC: &str = r"pub struct DirEntry;
+pub struct WalkDir;
+pub struct IntoIter;
+
+impl WalkDir {
+    pub fn new(_root: &str) -> Self { Self }
+}
+
+impl IntoIterator for WalkDir {
+    type Item = Result<DirEntry, ()>;
+    type IntoIter = IntoIter;
+
+    fn into_iter(self) -> IntoIter { IntoIter }
+}
+
+impl Iterator for IntoIter {
+    type Item = Result<DirEntry, ()>;
+
+    fn next(&mut self) -> Option<Self::Item> { None }
+}
+";
+
+const GLOBWALK_STUB_SRC: &str = r"pub struct GlobWalker;
+pub struct GlobWalkerBuilder;
+
+impl GlobWalkerBuilder {
+    pub fn from_patterns(_base: &str, _patterns: &[&str]) -> Self { Self }
+    pub fn build(self) -> Result<GlobWalker, ()> { Ok(GlobWalker) }
+}
+";
+
+const BLOCKING_IO_WALK_APP_SRC: &str = r#"use std::io::{BufRead as _, BufReader, BufWriter, Cursor, LineWriter, Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::process::{ChildStderr, ChildStdin, ChildStdout};
+use std::time::Duration;
+
+// Positive: blocking std::io handles (direct and buffered).
+pub async fn bad_stdin_read(stdin: &mut std::io::Stdin) -> usize {
+    let mut s = String::new();
+    stdin.read_to_string(&mut s).unwrap_or(0)
+}
+
+pub async fn bad_stdin_lock_read_line(lock: &mut std::io::StdinLock<'_>) -> usize {
+    let mut s = String::new();
+    lock.read_line(&mut s).unwrap_or(0)
+}
+
+pub async fn bad_child_stdin_write(stdin: &mut ChildStdin) {
+    let _ = stdin.write_all(b"cmd\n");
+}
+
+pub async fn bad_child_stdout_read(stdout: &mut ChildStdout) -> usize {
+    let mut s = String::new();
+    stdout.read_to_string(&mut s).unwrap_or(0)
+}
+
+pub async fn bad_child_stderr_read(stderr: &mut ChildStderr) -> usize {
+    let mut s = String::new();
+    stderr.read_to_string(&mut s).unwrap_or(0)
+}
+
+pub async fn bad_tcp_stream_read(stream: &mut TcpStream) -> usize {
+    let mut buf = [0u8; 8];
+    stream.read(&mut buf).unwrap_or(0)
+}
+
+pub async fn bad_buf_reader_tcp(reader: &mut BufReader<TcpStream>) -> usize {
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap_or(0)
+}
+
+pub async fn bad_buf_writer_child(writer: &mut BufWriter<ChildStdin>) {
+    let _ = writer.write_all(b"hi");
+}
+
+pub async fn bad_line_writer_tcp(writer: &mut LineWriter<TcpStream>) {
+    let _ = writer.write_all(b"hi\n");
+}
+
+pub async fn bad_tcp_connect_timeout(addr: SocketAddr) -> bool {
+    TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok()
+}
+
+pub async fn bad_tcp_listener_accept(listener: &TcpListener) -> bool {
+    listener.accept().is_ok()
+}
+
+pub async fn bad_walkdir_iter() -> usize {
+    walkdir::WalkDir::new(".").into_iter().count()
+}
+
+pub async fn bad_walkdir_for_loop() -> usize {
+    let mut n = 0;
+    for _ in walkdir::WalkDir::new(".") {
+        n += 1;
+    }
+    n
+}
+
+pub async fn bad_walkdir_next(iter: &mut walkdir::IntoIter) -> bool {
+    iter.next().is_some()
+}
+
+pub async fn bad_globwalk_build() -> bool {
+    globwalk::GlobWalkerBuilder::from_patterns(".", &["*.rs"])
+        .build()
+        .is_ok()
+}
+
+// Negative: in-memory I/O, stdout/stderr, and WalkDir::new constructed before offload.
+pub async fn ok_stdout_write() {
+    let _ = std::io::stdout().write_all(b"ok\n");
+}
+
+pub async fn ok_stderr_write() {
+    let _ = std::io::stderr().write_all(b"ok\n");
+}
+
+pub async fn ok_cursor_read(cursor: &mut Cursor<Vec<u8>>) -> usize {
+    let mut s = String::new();
+    cursor.read_to_string(&mut s).unwrap_or(0)
+}
+
+pub async fn ok_slice_read(mut slice: &[u8]) -> usize {
+    let mut s = String::new();
+    slice.read_to_string(&mut s).unwrap_or(0)
+}
+
+pub async fn ok_vec_write(buf: &mut Vec<u8>) {
+    let _ = buf.write_all(b"ok");
+}
+
+pub async fn ok_walkdir_new_before_offload() {
+    let walker = walkdir::WalkDir::new(".");
+    let _ = std::thread::spawn(move || walker.into_iter().count());
+}
+"#;
+
+#[test]
+fn blocking_in_async_catches_std_io_handles_net_and_walk_models() {
+    let root = scratch_workspace("blocking-io-walk");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/walkdir/Cargo.toml",
+        "[package]\nname = \"walkdir\"\nversion = \"2.5.0\"\nedition = \"2024\"\n",
+    );
+    write_ws_file(&root, "stubs/walkdir/src/lib.rs", WALKDIR_STUB_SRC);
+    write_ws_file(
+        &root,
+        "stubs/globwalk/Cargo.toml",
+        "[package]\nname = \"globwalk\"\nversion = \"0.9.1\"\nedition = \"2024\"\n",
+    );
+    write_ws_file(&root, "stubs/globwalk/src/lib.rs", GLOBWALK_STUB_SRC);
+    write_ws_file(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nwalkdir = { path = \"../stubs/walkdir\" }\nglobwalk = { path = \"../stubs/globwalk\" }\n",
+    );
+    let mut app_src = BLOCKING_IO_WALK_APP_SRC.to_owned();
+    if cfg!(unix) {
+        app_src.push_str(
+            "\npub async fn bad_unix_stream_read(stream: &mut std::os::unix::net::UnixStream) -> usize {\n    let mut buf = [0u8; 8];\n    stream.read(&mut buf).unwrap_or(0)\n}\n",
+        );
+    }
+    write_ws_file(&root, "app/src/lib.rs", &app_src);
+
+    let diags = reports(root, "blocking-in-async");
+    let found: BTreeSet<String> = diags.iter().map(|d| d.key.clone()).collect();
+    let mut expected = BTreeSet::from([
+        "app::bad_buf_reader_tcp".to_owned(),
+        "app::bad_buf_writer_child".to_owned(),
+        "app::bad_child_stderr_read".to_owned(),
+        "app::bad_child_stdin_write".to_owned(),
+        "app::bad_child_stdout_read".to_owned(),
+        "app::bad_globwalk_build".to_owned(),
+        "app::bad_line_writer_tcp".to_owned(),
+        "app::bad_stdin_lock_read_line".to_owned(),
+        "app::bad_stdin_read".to_owned(),
+        "app::bad_tcp_connect_timeout".to_owned(),
+        "app::bad_tcp_listener_accept".to_owned(),
+        "app::bad_tcp_stream_read".to_owned(),
+        "app::bad_walkdir_for_loop".to_owned(),
+        "app::bad_walkdir_iter".to_owned(),
+        "app::bad_walkdir_next".to_owned(),
+    ]);
+    if cfg!(unix) {
+        expected.insert("app::bad_unix_stream_read".to_owned());
+    }
+    assert_eq!(found, expected);
+    assert!(
+        report(&diags, "app::bad_tcp_stream_read")
+            .message
+            .contains("<std::net::TcpStream as std::io::Read>::read"),
+        "{}",
+        report(&diags, "app::bad_tcp_stream_read").message
+    );
+}
+
+const GPUI_SCHEDULER_STUB_SRC: &str = r"pub struct Task<R>(pub Option<R>);
+
+impl<R> Task<R> {
+    pub fn detach(self) {}
+}
+
+pub struct Scheduler;
+
+impl Scheduler {
+    pub fn spawn<R>(&self, _fut: impl core::future::Future<Output = R> + 'static) -> Task<R> {
+        Task(None)
+    }
+}
+";
+
+const GPUI_DETACH_STUB_SRC: &str = r#"#[derive(Debug)]
+pub struct Released;
+
+impl std::fmt::Display for Released {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("released")
+    }
+}
+
+impl std::error::Error for Released {}
+
+pub struct WeakEntity<T>(pub Option<T>);
+impl<T> WeakEntity<T> {
+    pub fn update<R>(&mut self, f: impl FnOnce(&mut T) -> R) -> Result<R, Released> {
+        self.0.as_mut().map(f).ok_or(Released)
+    }
+}
+
+pub struct AsyncWindowContext;
+impl AsyncWindowContext {
+    pub fn update<R>(&self, f: impl FnOnce(&mut u32) -> R) -> Result<R, Released> {
+        let mut v = 0;
+        Ok(f(&mut v))
+    }
+}
+
+pub struct Task<R>(pub Option<R>);
+impl<R> Task<R> {
+    pub fn detach(self) {}
+}
+
+pub struct Context;
+impl Context {
+    pub fn spawn<Fut, R>(&self, _f: impl FnOnce(WeakEntity<u32>, AsyncWindowContext) -> Fut) -> Task<R>
+    where
+        Fut: core::future::Future<Output = R> + 'static,
+    {
+        Task(None)
+    }
+
+    pub fn spawn_in<Fut, R>(
+        &self,
+        _window: u32,
+        _f: impl FnOnce(WeakEntity<u32>, AsyncWindowContext) -> Fut,
+    ) -> Task<R>
+    where
+        Fut: core::future::Future<Output = R> + 'static,
+    {
+        Task(None)
+    }
+}
+
+pub struct BackgroundExecutor;
+impl BackgroundExecutor {
+    pub fn spawn<R>(&self, _fut: impl core::future::Future<Output = R> + 'static) -> Task<R> {
+        Task(None)
+    }
+}
+"#;
+
+const GPUI_DETACH_APP_SRC: &str = r#"async fn fallible_job() -> std::io::Result<usize> {
+    Ok(std::fs::read("a")?.len())
+}
+
+// Positive: real fallible errors detached via gpui::Task::detach / gpui_scheduler::Task::detach.
+pub fn bad_detach_io(cx: &gpui::Context) {
+    cx.spawn(async move |_, _| -> std::io::Result<()> {
+        let _ = std::fs::read("a")?;
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn bad_detach_mixed_normal_and_io(cx: &gpui::Context) {
+    cx.spawn(async move |mut e, _| -> Result<(), Box<dyn std::error::Error>> {
+        let _ = std::fs::read("a")?;
+        e.update(|n| *n += 1)?;
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn bad_detach_double_try(cx: &gpui::Context) {
+    cx.spawn(async move |mut e, _| -> Result<(), Box<dyn std::error::Error>> {
+        let _ = e.update(|_| std::fs::read("a"))??;
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn bad_detach_explicit_err(cx: &gpui::Context) {
+    cx.spawn(async move |mut e, _| -> Result<(), &'static str> {
+        if e.update(|n| *n += 1).is_err() {
+            return Err("failed");
+        }
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn bad_detach_scheduler_task(sched: &gpui_scheduler::Scheduler) {
+    sched
+        .spawn(async move { std::fs::read("a") })
+        .detach();
+}
+
+pub fn bad_detach_fn_call(bg: &gpui::BackgroundExecutor) {
+    bg.spawn(fallible_job()).detach();
+}
+
+pub fn bad_detach_spawn_in_fallible(cx: &gpui::Context) {
+    cx.spawn_in(0, async move |_, _| std::fs::read("a")).detach();
+}
+
+// Negative: detached tasks whose Result errors come ONLY from gpui normal_err calls,
+// plus infallible unit tasks and kept tasks.
+pub fn ok_detach_only_weak_update_try(cx: &gpui::Context) {
+    cx.spawn(async move |mut e, _| -> Result<(), gpui::Released> {
+        e.update(|n| *n += 1)?;
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn ok_detach_only_weak_update_tail(cx: &gpui::Context) {
+    cx.spawn(async move |mut e, _| e.update(|n| *n += 1))
+        .detach();
+}
+
+pub fn ok_detach_closure_async_block_only_normal_err(cx: &gpui::Context) {
+    cx.spawn(|mut e, _| async move {
+        e.update(|n| *n += 1)?;
+        Ok::<(), gpui::Released>(())
+    })
+    .detach();
+}
+
+pub fn ok_detach_spawn_in_only_window_update(cx: &gpui::Context) {
+    cx.spawn_in(0, async move |_, win| -> Result<(), gpui::Released> {
+        win.update(|n| *n += 1)?;
+        Ok(())
+    })
+    .detach();
+}
+
+pub fn ok_detach_let_bound_only_normal_err(cx: &gpui::Context) {
+    let task = cx.spawn(async move |mut e, _| -> Result<(), gpui::Released> {
+        e.update(|n| *n += 1)?;
+        Ok(())
+    });
+    task.detach();
+}
+
+pub fn ok_detach_unit(cx: &gpui::Context) {
+    cx.spawn(async move |_, _| {}).detach();
+}
+
+pub fn ok_kept_fallible(cx: &gpui::Context) -> gpui::Task<std::io::Result<Vec<u8>>> {
+    cx.spawn(async move |_, _| std::fs::read("a"))
+}
+"#;
+
+#[test]
+fn detached_fallible_task_gpui_detach_and_normal_err_guardrail() {
+    let root = scratch_workspace("gpui-detach");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/gpui-scheduler/Cargo.toml",
+        "[package]\nname = \"gpui-scheduler\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/gpui-scheduler/src/lib.rs",
+        GPUI_SCHEDULER_STUB_SRC,
+    );
+    write_ws_file(
+        &root,
+        "stubs/gpui/Cargo.toml",
+        "[package]\nname = \"gpui\"\nversion = \"0.3.0\"\nedition = \"2024\"\n\n[dependencies]\ngpui-scheduler = { path = \"../gpui-scheduler\" }\n",
+    );
+    write_ws_file(&root, "stubs/gpui/src/lib.rs", GPUI_DETACH_STUB_SRC);
+    write_ws_file(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ngpui = { path = \"../stubs/gpui\" }\ngpui-scheduler = { path = \"../stubs/gpui-scheduler\" }\n",
+    );
+    write_ws_file(&root, "app/src/lib.rs", GPUI_DETACH_APP_SRC);
+
+    let found: BTreeSet<String> = reports(root, "detached-fallible-task")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "app::bad_detach_double_try".to_owned(),
+            "app::bad_detach_explicit_err".to_owned(),
+            "app::bad_detach_fn_call".to_owned(),
+            "app::bad_detach_io".to_owned(),
+            "app::bad_detach_mixed_normal_and_io".to_owned(),
+            "app::bad_detach_scheduler_task".to_owned(),
+            "app::bad_detach_spawn_in_fallible".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn held_across_await_catches_tokio_watch_ref() {
+    let root = scratch_workspace("tokio-watch-ref");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/tokio/Cargo.toml",
+        "[package]\nname = \"tokio\"\nversion = \"1.40.0\"\nedition = \"2024\"\n",
+    );
+    write_ws_file(
+        &root,
+        "stubs/tokio/src/lib.rs",
+        r"pub mod sync {
+    pub mod watch {
+        use std::ops::Deref;
+
+        pub struct Receiver<T>(pub T);
+        pub struct Ref<'a, T>(&'a T);
+
+        impl<T> Receiver<T> {
+            pub fn borrow(&self) -> Ref<'_, T> {
+                Ref(&self.0)
+            }
+        }
+
+        impl<T> Deref for Ref<'_, T> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                self.0
+            }
+        }
+    }
+}
+",
+    );
+    write_ws_file(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ntokio = { path = \"../stubs/tokio\" }\n",
+    );
+    write_ws_file(
+        &root,
+        "app/src/lib.rs",
+        r"use tokio::sync::watch::Receiver;
+
+async fn yield_now() {}
+
+pub async fn bad_watch_ref_held(rx: &Receiver<u32>) -> u32 {
+    let r = rx.borrow();
+    yield_now().await;
+    *r
+}
+
+pub async fn ok_watch_ref_dropped(rx: &Receiver<u32>) -> u32 {
+    let val = *rx.borrow();
+    yield_now().await;
+    val
+}
+",
+    );
+
+    let found: BTreeSet<String> = reports(root, "held-across-await")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from(["app::bad_watch_ref_held:tokio::sync::watch::Ref".to_owned()])
+    );
+}
+
+// === Audit Batch 4 ===
+
+#[test]
+fn audit_b4_fp5_clap_parse_flags_and_initialized_serialize_outputs() {
+    let found = only(
+        "audit_b4_config_fields",
+        None,
+        korsai::Lint::InertConfigField,
+    );
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "inert-config-field b4_config::Cli::truly_inert_flag".to_owned(),
+            "inert-config-field b4_config::DeserOnlyConfig::deser_only_unused".to_owned(),
+            "inert-config-field b4_config::LockConfig::unused_default".to_owned(),
+            "inert-config-field b4_config::LockConfig::unused_opt".to_owned(),
+            "inert-config-field b4_config::RoundTripConfig::dead_roundtrip".to_owned(),
+            "inert-config-field b4_config::VcsEntry::unused_vcs_field".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_b4_fp7_dyn_unit_structs_and_cfg_gated_single_impls() {
+    let found = only("audit_b4_traits", None, korsai::Lint::SingleImplTrait);
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "single-impl-trait b4_traits::BadSingleDyn".to_owned(),
+            "single-impl-trait b4_traits::PlainSingle".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_b4_fp15b_and_fn10a_generics_parens_and_own_trait_impls() {
+    let found = only_found(
+        "audit_b4_generics",
+        None,
+        korsai::Lint::SingleInstantiationGeneric,
+    );
+    assert_eq!(
+        keyed(&found),
+        BTreeSet::from([
+            "single-instantiation-generic b4_generics::LayeredMap<K>".to_owned(),
+            "single-instantiation-generic b4_generics::LayeredMap<V>".to_owned(),
+            "single-instantiation-generic b4_generics::MultiMap<V>".to_owned(),
+            "single-instantiation-generic b4_generics::take_stream<R>".to_owned(),
+        ])
+    );
+    let stream_diag = found
+        .iter()
+        .find(|d| d.key == "b4_generics::take_stream<R>")
+        .expect("expected single-instantiation-generic finding for take_stream<R>");
+    assert!(
+        stream_diag.message.contains("&mut (dyn ") && stream_diag.message.contains(" + "),
+        "expected parenthesized multi-bound dyn ref in message, got: {}",
+        stream_diag.message
+    );
+    assert!(
+        stream_diag.fix.contains("&mut (dyn "),
+        "expected parenthesized multi-bound dyn ref in fix, got: {}",
+        stream_diag.fix
+    );
+}
+
+#[test]
+fn audit_b4_fn8_constant_struct_and_json_stubs() {
+    let found = only_found("audit_b4_stubs", None, korsai::Lint::FakeImplementation);
+    assert_eq!(
+        keyed(&found),
+        BTreeSet::from([
+            "fake-implementation b4_stubs::Client::build_receipt".to_owned(),
+            "fake-implementation b4_stubs::Client::fetch_profile".to_owned(),
+            "fake-implementation b4_stubs::Client::query_metrics".to_owned(),
+            "fake-implementation b4_stubs::Client::sync_remote".to_owned(),
+        ])
+    );
+    let from_string = found
+        .iter()
+        .find(|d| d.key == "b4_stubs::Client::sync_remote")
+        .expect("expected finding for sync_remote");
+    assert!(
+        from_string
+            .evidence
+            .iter()
+            .any(|e| e.contains("return value calls it a placeholder")),
+        "expected return-value marker evidence, got: {:?}",
+        from_string.evidence
+    );
+}
+
+// === Audit Batch 5 ===
+
+const AUDIT_BATCH_5_CLOCK_APP_SRC: &str = r#"use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MyInstant(Instant);
+
+impl MyInstant {
+    pub fn now() -> Self {
+        Self(Instant::now())
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    pub fn saturating_duration_since(&self, earlier: Self) -> Duration {
+        self.0.saturating_duration_since(earlier.0)
+    }
+
+    pub fn checked_add(&self, d: Duration) -> Option<Self> {
+        self.0.checked_add(d).map(Self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MyInstant;
+    use std::time::Duration;
+    use test_macro::custom_test;
+
+    fn ready() -> bool {
+        true
+    }
+
+    // ---- positive cases (must NOT be flagged) ----
+
+    #[test]
+    fn ok_wrapper_instant_elapsed_poll() {
+        let start = MyInstant::now();
+        loop {
+            if ready() {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                panic!("timed out");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ok_wrapper_instant_now_while_poll() {
+        let start = MyInstant::now();
+        let deadline = start.checked_add(Duration::from_secs(5)).unwrap_or(start);
+        while !ready() && MyInstant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ok_wrapper_saturating_duration_since_poll() {
+        let start = MyInstant::now();
+        loop {
+            if ready() {
+                break;
+            }
+            if MyInstant::now().saturating_duration_since(start) > Duration::from_secs(5) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ok_counter_bounded_loop_panic() {
+        let mut attempts = 0usize;
+        loop {
+            if ready() {
+                break;
+            }
+            attempts += 1;
+            if attempts >= 10 {
+                panic!("timed out");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ok_counter_bounded_while_conjunct() {
+        let mut attempts = 0usize;
+        while !ready() && attempts < 10 {
+            attempts += 1;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ok_counter_bounded_while_inner_break() {
+        let mut attempts = 0usize;
+        while attempts < 10 {
+            if ready() {
+                break;
+            }
+            attempts = attempts + 1;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[custom_test]
+    #[ignore]
+    fn ok_custom_macro_ignore_below() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    #[ignore = "slow"]
+    #[custom_test]
+    fn ok_custom_macro_ignore_above() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // ---- negative cases (MUST be flagged) ----
+
+    #[test]
+    fn bad_pure_counter_while_delay() {
+        let mut i = 0usize;
+        while i < 5 {
+            i += 1;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn bad_pure_counter_loop_delay() {
+        let mut i = 0usize;
+        loop {
+            i += 1;
+            if i >= 5 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn bad_unbounded_counter_never_checked() {
+        let mut i = 0usize;
+        loop {
+            if ready() {
+                break;
+            }
+            i += 1;
+            let _ = i;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    // Mentioning #[ignore] in a comment must not hide a real test.
+    #[custom_test]
+    fn bad_custom_macro_not_ignored() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+"#;
+
+const AUDIT_BATCH_5_PANIC_PROOFS_SRC: &str = r#"// ---- FP-13(a): floor_char_boundary / ceil_char_boundary ----
+
+pub fn ok_floor_prefix(s: &str, n: usize) -> &str {
+    let safe_pos = s.floor_char_boundary(n);
+    &s[..safe_pos]
+}
+
+pub fn ok_floor_inline(s: &str, n: usize) -> &str {
+    &s[..s.floor_char_boundary(n)]
+}
+
+pub fn ok_ceil_suffix(s: &str, n: usize) -> &str {
+    let safe_pos = s.ceil_char_boundary(n);
+    &s[safe_pos..]
+}
+
+pub fn ok_floor_range_ordered(s: &str, a: usize, b: usize) -> Option<&str> {
+    let start = s.floor_char_boundary(a);
+    let end = s.ceil_char_boundary(b);
+    if start <= end {
+        Some(&s[start..end])
+    } else {
+        None
+    }
+}
+
+pub fn ok_floor_from_zero(s: &str, n: usize) -> &str {
+    &s[0..s.floor_char_boundary(n)]
+}
+
+pub fn bad_floor_range_unordered(s: &str, a: usize, b: usize) -> &str {
+    let start = s.floor_char_boundary(a);
+    let end = s.ceil_char_boundary(b);
+    &s[start..end]
+}
+
+pub fn bad_floor_other_string<'a>(s: &'a str, other: &str, n: usize) -> &'a str {
+    let pos = other.floor_char_boundary(n);
+    &s[..pos]
+}
+
+// ---- FP-13(b): searched_cut with str::len and non-ASCII exact length ----
+
+pub fn ok_find_plus_lit_len(s: &str) -> Option<&str> {
+    let start = s.find(" [env: ")?;
+    Some(&s[start + " [env: ".len()..])
+}
+
+pub fn ok_find_plus_pat_len<'a>(s: &'a str, pat: &str) -> Option<&'a str> {
+    let start = s.find(pat)?;
+    Some(&s[start + pat.len()..])
+}
+
+pub fn ok_find_non_ascii_exact_len(s: &str) -> Option<&str> {
+    let start = s.find("—")?;
+    Some(&s[start + "—".len()..])
+}
+
+pub fn ok_find_non_ascii_exact_bytes(s: &str) -> Option<&str> {
+    let start = s.find("—")?;
+    Some(&s[start + 3..])
+}
+
+pub fn bad_find_non_ascii_partial_bytes(s: &str) -> Option<&str> {
+    let start = s.find("—")?;
+    Some(&s[start + 1..])
+}
+
+pub fn bad_find_plus_other_pat_len<'a>(s: &'a str, pat: &str, other: &str) -> Option<&'a str> {
+    let start = s.find(pat)?;
+    Some(&s[start + other.len()..])
+}
+
+// ---- FP-13(c): Option::is_some_and / Option::map + as_bytes ----
+
+pub fn ok_is_some_and_as_bytes(after: &str) -> bool {
+    after.find("foo").is_some_and(|pos| after.as_bytes()[pos] == b'f')
+}
+
+pub fn ok_map_slice_and_bytes(after: &str) -> Option<(&str, u8)> {
+    after.find("foo").map(|pos| (&after[pos..], after.as_bytes()[pos]))
+}
+
+pub fn bad_is_some_and_plus_one(after: &str) -> bool {
+    after.find("foo").is_some_and(|pos| after.as_bytes()[pos + 1] == b'o')
+}
+
+pub fn bad_is_some_and_mutated(mut after: String) -> bool {
+    after.find("foo").is_some_and(|pos| {
+        after.clear();
+        after.as_bytes()[pos] == b'f'
+    })
+}
+
+// ---- FP-13(d): #[doc(hidden)] ----
+
+#[doc(hidden)]
+pub fn ok_doc_hidden_fn() {
+    panic!("macro support");
+}
+
+#[doc(hidden)]
+pub mod __private {
+    pub fn ok_hidden_mod_fn() {
+        panic!("private macro helper");
+    }
+
+    pub fn called_by_public_api() {
+        panic!("reached from real pub");
+    }
+}
+
+#[doc(hidden)]
+pub struct HiddenHelper;
+
+impl HiddenHelper {
+    pub fn ok_hidden_type_method(&self) {
+        panic!("hidden type");
+    }
+}
+
+pub fn bad_pub_reaches_doc_hidden() {
+    __private::called_by_public_api();
+}
+"#;
+
+const AUDIT_BATCH_5_LOOKUP_PROOFS_SRC: &str = r"use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
+// ---- positive cases (must NOT be flagged) ----
+
+pub fn ok_vec_pop_after_is_empty(mut v: Vec<i32>) -> i32 {
+    if !v.is_empty() {
+        v.pop().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_vec_pop_in_while(mut v: Vec<i32>) -> i32 {
+    let mut sum = 0;
+    while !v.is_empty() {
+        sum += v.pop().unwrap();
+    }
+    sum
+}
+
+pub fn ok_vec_deque_ends(mut d: VecDeque<i32>) -> (i32, i32, i32, i32) {
+    if d.is_empty() {
+        return (0, 0, 0, 0);
+    }
+    let a = *d.front().unwrap();
+    let b = *d.back().unwrap();
+    *d.front_mut().unwrap() += 1;
+    *d.back_mut().unwrap() += 1;
+    let c = d.pop_front().unwrap();
+    (a, b, c, 0)
+}
+
+pub fn ok_vec_deque_pop_back(mut d: VecDeque<i32>) -> i32 {
+    if !d.is_empty() {
+        d.pop_back().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_vec_into_iter_next(v: Vec<i32>) -> i32 {
+    if v.len() == 1 {
+        v.into_iter().next().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_deque_iter_next(d: &VecDeque<i32>) -> i32 {
+    if !d.is_empty() {
+        *d.iter().next().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_hash_set_iter_next(s: &HashSet<i32>) -> i32 {
+    if !s.is_empty() {
+        *s.iter().next().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_btree_set_iter_next(s: &BTreeSet<i32>) -> i32 {
+    if s.len() == 1 {
+        *s.iter().next().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn ok_hash_map_iter_next(m: &HashMap<i32, i32>) -> i32 {
+    if !m.is_empty() {
+        *m.iter().next().unwrap().0
+    } else {
+        0
+    }
+}
+
+pub fn ok_btree_map_iter_next(m: &BTreeMap<i32, i32>) -> i32 {
+    if m.len() == 1 {
+        *m.iter().next().unwrap().0
+    } else {
+        0
+    }
+}
+
+// ---- negative cases (MUST be flagged) ----
+
+pub fn bad_unchecked_pop(mut v: Vec<i32>) -> i32 {
+    v.pop().unwrap()
+}
+
+pub fn bad_double_pop_after_single_check(mut v: Vec<i32>) -> i32 {
+    if !v.is_empty() {
+        let _ = v.pop().unwrap();
+        v.pop().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn bad_pop_after_pop_is_some(mut v: Vec<i32>) -> i32 {
+    if v.pop().is_some() {
+        v.pop().unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn bad_unchecked_set_iter(s: &HashSet<i32>) -> i32 {
+    *s.iter().next().unwrap()
+}
+";
+
+const AUDIT_BATCH_5_TL_SORT_SRC: &str = r#"use std::cell::Cell;
+use std::cmp::{Ordering, Reverse};
+
+// ---- FN-6a(a): std::thread_local! ----
+
+thread_local! {
+    static SAFE_TL: Cell<u32> = Cell::new(42);
+    static SAFE_CONST_TL: Cell<u32> = const { Cell::new(7) };
+    static DIRECT_PANIC_TL: Cell<u32> = Cell::new(std::env::var("KORSAI_TL").unwrap().len() as u32);
+    static HELPER_PANIC_TL: Cell<u32> = Cell::new(tl_helper_panic());
+    static PRIVATE_PANIC_TL: Cell<u32> = Cell::new(private_tl_panic());
+}
+
+fn tl_helper_panic() -> u32 {
+    panic!("thread_local helper boom")
+}
+
+fn private_tl_panic() -> u32 {
+    panic!("private thread_local boom")
+}
+
+#[allow(dead_code)]
+fn unused_private_caller() -> u32 {
+    PRIVATE_PANIC_TL.with(Cell::get)
+}
+
+pub fn ok_use_safe_thread_locals() -> u32 {
+    SAFE_TL.with(Cell::get) + SAFE_CONST_TL.with(Cell::get)
+}
+
+pub fn bad_use_direct_panic_tl() -> u32 {
+    DIRECT_PANIC_TL.with(Cell::get)
+}
+
+pub fn bad_use_helper_panic_tl() -> u32 {
+    HELPER_PANIC_TL.with(Cell::get)
+}
+
+// ---- FN-6a(b): slice::sort* -> workspace Ord / PartialOrd ----
+
+#[derive(PartialEq)]
+struct PanicOrd(f64);
+
+impl Eq for PanicOrd {}
+
+impl PartialOrd for PanicOrd {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PanicOrd {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.partial_cmp(&other.0).unwrap()
+    }
+}
+
+#[derive(PartialEq)]
+struct PanicKey(f64);
+
+impl Eq for PanicKey {}
+
+impl PartialOrd for PanicKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PanicKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.partial_cmp(&other.0).unwrap()
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct SafeDerived(u32);
+
+pub fn bad_sort_calls_ord(raw: &[f64]) {
+    let mut items: Vec<PanicOrd> = raw.iter().copied().map(PanicOrd).collect();
+    items.sort();
+}
+
+pub fn bad_sort_unstable_by_key_calls_ord(items: &mut [(u32, f64)]) {
+    items.sort_unstable_by_key(|x| Reverse(PanicKey(x.1)));
+}
+
+pub fn ok_sort_derived(items: &mut [SafeDerived]) {
+    items.sort();
+    items.sort_unstable();
+}
+"#;
+
+#[test]
+fn audit_batch_5_time_in_test_wrappers_counters_and_macro_ignore() {
+    let root = scratch_workspace("audit-b5-clock");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"test-macro\", \"app\"]\nresolver = \"2\"\n",
+    );
+    write_ws_file(
+        &root,
+        "test-macro/Cargo.toml",
+        "[package]\nname = \"test-macro\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
+    );
+    // A custom `#[test]` proc-macro that strips `#[ignore]` before emitting `#[test]`,
+    // matching how `nu_test_support::prelude::test` consumes `#[ignore]`.
+    write_ws_file(
+        &root,
+        "test-macro/src/lib.rs",
+        r##"
+use proc_macro::TokenStream;
+
+#[proc_macro_attribute]
+pub fn custom_test(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let text = item.to_string();
+    let stripped = text
+        .replace("#[ignore = \"slow\"]", "")
+        .replace("#[ignore]", "");
+    let mut out = "#[test]\n".to_owned();
+    out.push_str(&stripped);
+    out.parse().unwrap()
+}
+"##,
+    );
+    write_ws_file(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dev-dependencies]\ntest-macro = { path = \"../test-macro\" }\n",
+    );
+    write_ws_file(&root, "app/src/lib.rs", AUDIT_BATCH_5_CLOCK_APP_SRC);
+
+    let found: BTreeSet<String> = reports(root, "time-in-test")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "app::tests::bad_custom_macro_not_ignored".to_owned(),
+            "app::tests::bad_pure_counter_loop_delay".to_owned(),
+            "app::tests::bad_pure_counter_while_delay".to_owned(),
+            "app::tests::bad_unbounded_counter_never_checked".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_5_panic_proofs_and_doc_hidden() {
+    let root = workspace("clean", None);
+    fs::write(root.join("src/lib.rs"), AUDIT_BATCH_5_PANIC_PROOFS_SRC).unwrap();
+
+    let panic_keys: BTreeSet<String> = reports(root.clone(), "panic-reachable-from-pub")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        panic_keys,
+        BTreeSet::from([
+            "clean::__private::called_by_public_api".to_owned(),
+            "clean::bad_find_non_ascii_partial_bytes".to_owned(),
+            "clean::bad_find_plus_other_pat_len".to_owned(),
+            "clean::bad_floor_other_string".to_owned(),
+            "clean::bad_floor_range_unordered".to_owned(),
+            "clean::bad_is_some_and_mutated".to_owned(),
+            "clean::bad_is_some_and_plus_one".to_owned(),
+        ])
+    );
+
+    // Guardrail: `#[doc(hidden)]` must NOT clear `ItemFlags::EXPORTED`, so `unwired-code`
+    // must not falsely report doc-hidden public items.
+    let unwired_keys: BTreeSet<String> = reports(root, "unwired-code")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(unwired_keys, BTreeSet::new());
+}
+
+#[test]
+fn audit_batch_5_unwrap_on_lookup_proof_consistency() {
+    let root = workspace("clean", None);
+    fs::write(root.join("src/lib.rs"), AUDIT_BATCH_5_LOOKUP_PROOFS_SRC).unwrap();
+
+    let found: BTreeSet<String> = reports(root, "unwrap-on-lookup")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "clean::bad_double_pop_after_single_check".to_owned(),
+            "clean::bad_pop_after_pop_is_some".to_owned(),
+            "clean::bad_unchecked_pop".to_owned(),
+            "clean::bad_unchecked_set_iter".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_5_thread_local_and_slice_sort_dispatch() {
+    let root = workspace("clean", None);
+    fs::write(root.join("src/lib.rs"), AUDIT_BATCH_5_TL_SORT_SRC).unwrap();
+
+    let found = reports(root.clone(), "panic-reachable-from-pub");
+    let panic_keys: BTreeSet<String> = found.iter().map(|d| d.key.clone()).collect();
+    assert_eq!(
+        panic_keys,
+        BTreeSet::from([
+            "clean::<PanicKey as Ord>::cmp".to_owned(),
+            "clean::<PanicOrd as Ord>::cmp".to_owned(),
+            "clean::DIRECT_PANIC_TL".to_owned(),
+            "clean::tl_helper_panic".to_owned(),
+        ])
+    );
+    assert!(
+        report(&found, "clean::<PanicOrd as Ord>::cmp")
+            .evidence
+            .iter()
+            .any(|e| e.contains("clean::bad_sort_calls_ord")),
+        "{:?}",
+        report(&found, "clean::<PanicOrd as Ord>::cmp").evidence
+    );
+    assert!(
+        report(&found, "clean::<PanicKey as Ord>::cmp")
+            .evidence
+            .iter()
+            .any(|e| e.contains("clean::bad_sort_unstable_by_key_calls_ord")),
+        "{:?}",
+        report(&found, "clean::<PanicKey as Ord>::cmp").evidence
+    );
+    assert!(
+        report(&found, "clean::DIRECT_PANIC_TL")
+            .evidence
+            .iter()
+            .any(|e| e.contains("clean::bad_use_direct_panic_tl")),
+        "{:?}",
+        report(&found, "clean::DIRECT_PANIC_TL").evidence
+    );
+    assert!(
+        report(&found, "clean::tl_helper_panic")
+            .evidence
+            .iter()
+            .any(|e| e.contains("clean::bad_use_helper_panic_tl")),
+        "{:?}",
+        report(&found, "clean::tl_helper_panic").evidence
+    );
+
+    // Ensure `thread_local!` does not introduce synthetic helper `unwired-code` FPs.
+    let unwired_keys: BTreeSet<String> = reports(root, "unwired-code")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert!(
+        !unwired_keys.iter().any(|k| {
+            k.contains("__rust_std_internal")
+                || k.contains("SAFE_TL")
+                || k.contains("SAFE_CONST_TL")
+        }),
+        "unexpected unwired-code findings from thread_local!: {unwired_keys:?}"
+    );
+}
+
+// === Audit Batch 6 ===
+
+#[test]
+fn audit_batch_6_accessor_beside_pub_field_guards_wider_fields_and_dev_only_packages() {
+    let found = reports(
+        workspace("audit_b6_accessor_pub", None),
+        "accessor-beside-pub-field",
+    );
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "app::sub::Entry::same_crate",
+            "app::sub::Entry::same_pub",
+            "app::sub::Entry::wider_crate",
+            "app::sub::Entry::wider_pub",
+        ])
+    );
+
+    let same_pub = report(&found, "app::sub::Entry::same_pub");
+    assert!(
+        !same_pub.edits.is_empty(),
+        "matching pub/pub should still emit narrow_pub auto-fix"
+    );
+    assert!(
+        same_pub.fix.contains("make the field `same_pub` private"),
+        "{}",
+        same_pub.fix
+    );
+
+    let same_crate = report(&found, "app::sub::Entry::same_crate");
+    assert!(
+        same_crate
+            .fix
+            .contains("make the field `same_crate` private"),
+        "{}",
+        same_crate.fix
+    );
+
+    for key in ["app::sub::Entry::wider_pub", "app::sub::Entry::wider_crate"] {
+        let diag = report(&found, key);
+        assert!(
+            diag.edits.is_empty(),
+            "{key} must not emit destructive narrow_pub edit: {:?}",
+            diag.edits
+        );
+        assert!(
+            !diag.fix.contains("make the field"),
+            "{key} fix must not suggest privatizing wider field: {}",
+            diag.fix
+        );
+        assert!(
+            diag.fix.contains("delete"),
+            "{key} fix should suggest deleting the narrower accessor: {}",
+            diag.fix
+        );
+        assert_finding_quality(diag);
+    }
+}
+
+#[test]
+fn audit_batch_6_bool_literal_argument_exempts_builders_and_setters_only() {
+    let found: BTreeSet<String> = reports(
+        workspace("audit_b6_bool_arg", None),
+        "bool-literal-argument",
+    )
+    .into_iter()
+    .map(|d| d.key)
+    .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "fx::Engine::run(fast)".to_owned(),
+            "fx::Scene::draw(wireframe)".to_owned(),
+            "fx::free_fn(flag)".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_6_shim_reexport_skips_private_module_pub_use_and_type() {
+    let found: BTreeSet<String> =
+        reports(workspace("audit_b6_shim_reexport", None), "shim-reexport")
+            .into_iter()
+            .map(|d| d.key)
+            .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "facade::PublicAlias".to_owned(),
+            "facade::PublicUse".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn audit_batch_6_field_leak_skips_chaining_lock_setters_and_phrases_private_fix() {
+    let found = reports(workspace("audit_b6_field_leak", None), "field-leak");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "fx::proc::ChildProcess::exposed",
+            "fx::proc::ChildProcess::ticks",
+        ])
+    );
+
+    let ticks = report(&found, "fx::proc::ChildProcess::ticks");
+    assert!(
+        !ticks.fix.contains("make `ChildProcess::ticks` private"),
+        "already-private field fix should not tell user to make it private: {}",
+        ticks.fix
+    );
+    assert!(
+        ticks.fix.contains("ChildProcess::ticks_mut"),
+        "already-private field fix should mention the exposing accessor: {}",
+        ticks.fix
+    );
+    assert_finding_quality(ticks);
+
+    let exposed = report(&found, "fx::proc::ChildProcess::exposed");
+    assert!(
+        exposed.fix.contains("make `ChildProcess::exposed` private"),
+        "{}",
+        exposed.fix
+    );
+    assert_finding_quality(exposed);
+}
+
+#[test]
+fn audit_batch_6_duplicate_body_matches_cross_crate_methods_not_touching_self() {
+    let found: BTreeSet<String> = reports(workspace("audit_b6_dup_body", None), "duplicate-body")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from(["crate_a::Alpha::compute,crate_b::Beta::compute".to_owned()])
     );
 }

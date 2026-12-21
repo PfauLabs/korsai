@@ -36,13 +36,30 @@ fn report(program: &Program, stub: &StubFn) -> Option<Diagnostic> {
         .iter()
         .map(|param| format!("`{param}`"))
         .collect();
-    let mut evidence = vec![format!(
-        "its comment calls it a placeholder: \"{}\"",
-        stub.marker
-    )];
+    let mut evidence = vec![if stub.from_string {
+        format!(
+            "its return value calls it a placeholder: \"{}\"",
+            stub.marker
+        )
+    } else {
+        format!("its comment calls it a placeholder: \"{}\"", stub.marker)
+    }];
     if stub.trait_impl {
         evidence.push("it implements a trait method that has no default body".to_owned());
     }
+    let legit_if = if stub.from_string {
+        format!(
+            "returning `{}` is the intended behavior, such as a deliberate no-op; then add `{}`",
+            stub.returns,
+            Lint::FakeImplementation.rule().suppression(),
+        )
+    } else {
+        format!(
+            "returning `{}` is the intended behavior, such as a deliberate no-op; then reword the comment to say so instead of calling it a placeholder, or add `{}`",
+            stub.returns,
+            Lint::FakeImplementation.rule().suppression(),
+        )
+    };
     Some(Diagnostic {
         edits: Vec::new(),
         lint: Lint::FakeImplementation,
@@ -62,10 +79,6 @@ fn report(program: &Program, stub: &StubFn) -> Option<Diagnostic> {
             "implement `{name}` so that it uses {}; until then, make the placeholder fail loudly with `todo!()` or an error",
             and_list(&unused)
         ),
-        legit_if: format!(
-            "returning `{}` is the intended behavior, such as a deliberate no-op; then reword the comment to say so instead of calling it a placeholder, or add `{}`",
-            stub.returns,
-            Lint::FakeImplementation.rule().suppression(),
-        ),
+        legit_if,
     })
 }

@@ -204,7 +204,10 @@ fn is_structural(program: &Program, reference: &Reference) -> bool {
     !reference
         .flags
         .intersects(RefFlags::TEST | RefFlags::FOREIGN_MACRO)
-        && reference.holder.is_some()
+        && reference
+            .holder
+            .and_then(|holder| program.item(holder))
+            .is_some_and(|holder| holder.kind != ItemKind::Impl)
         && program
             .item(reference.item)
             .is_some_and(|item| !item.is_test() && item.kind != ItemKind::Impl)

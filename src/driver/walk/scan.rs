@@ -41,6 +41,45 @@ pub fn hir_cfg_gate(tcx: TyCtxt<'_>, hir_id: hir::HirId) -> (bool, Vec<String>) 
     (debug_only, features.into_iter().collect())
 }
 
+/// Whether `local_did` or any enclosing module carries a target or feature `#[cfg(...)]` gate.
+pub fn has_cfg_gate(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
+    std::iter::successors(Some(local_did), |&local| tcx.opt_local_parent(local)).any(|local| {
+        tcx.hir_attrs(tcx.local_def_id_to_hir_id(local))
+            .iter()
+            .any(|attr| match attr {
+                Attribute::Parsed(AttributeKind::CfgTrace(entries)) => entries
+                    .iter()
+                    .any(|(entry, _)| names_target_or_feature(entry)),
+                _ => false,
+            })
+    })
+}
+
+fn names_target_or_feature(entry: &CfgEntry) -> bool {
+    const GATES: [&str; 12] = [
+        "unix",
+        "windows",
+        "target_os",
+        "target_arch",
+        "target_family",
+        "target_env",
+        "target_abi",
+        "target_endian",
+        "target_pointer_width",
+        "target_vendor",
+        "target_feature",
+        "feature",
+    ];
+    match entry {
+        CfgEntry::All(entries, _) | CfgEntry::Any(entries, _) => {
+            entries.iter().any(names_target_or_feature)
+        }
+        CfgEntry::Not(inner, _) => names_target_or_feature(inner),
+        CfgEntry::NameValue { name, .. } => GATES.contains(&name.as_str()),
+        CfgEntry::Bool(..) | CfgEntry::Version(..) => false,
+    }
+}
+
 /// The features that make `entry` true in a build without `cfg(test)`; `None` when nothing does.
 fn required_features(entry: &CfgEntry) -> Option<BTreeSet<String>> {
     match entry {
@@ -127,12 +166,15 @@ impl CrateScan {
         };
         // Free functions by module and name, and the test markers naming them.
         let mut fns: HashMap<(DefId, Symbol), LocalDefId> = HashMap::new();
+        let mut fn_spans: HashMap<LocalDefId, (rustc_span::Span, rustc_span::Span)> =
+            HashMap::new();
         let mut markers: Vec<(DefId, Symbol, bool)> = Vec::new();
         for item_id in tcx.hir_crate_items(()).free_items() {
             let item = tcx.hir_item(item_id);
             let local_did = item.owner_id.def_id;
             if let ItemKind::Fn { ident, .. } = item.kind {
                 fns.insert((tcx.parent(local_did.to_def_id()), ident.name), local_did);
+                fn_spans.insert(local_did, (item.span, ident.span));
                 if has_attr_macro(
                     tcx,
                     item.hir_id(),
@@ -184,6 +226,19 @@ impl CrateScan {
                 }
             }
         }
+        // Custom `#[test]` proc-macros may consume `#[ignore]` before emitting `#[rustc_test_marker]`.
+        for &def_id in &scan.test_fns {
+            if !scan.ignored_test_fns.contains(&def_id)
+                && fn_spans
+                    .get(&def_id)
+                    .is_some_and(|&(item_span, ident_span)| {
+                        source_has_ignore_attr(tcx, item_span)
+                            || source_has_ignore_attr(tcx, ident_span)
+                    })
+            {
+                scan.ignored_test_fns.insert(def_id);
+            }
+        }
         scan
     }
 
@@ -214,7 +269,7 @@ impl CrateScan {
                 }
             }
             ItemKind::Mod(_, module)
-                if !is_external_bang_macro_item(keys, item)
+                if !is_external_bang_macro_item(tcx, keys, item)
                     && keys.is_top_level_def(local_did.to_def_id()) =>
             {
                 self.module(tcx, keys, paths, item, module, test_only);
@@ -417,11 +472,38 @@ fn wasm_bindgen_exports(tcx: TyCtxt<'_>) -> Vec<String> {
 /// Code a derive wrote, or an item macro of another package: the walk records only which
 /// workspace items it uses (they stay alive), no facts of its own.
 pub fn is_generated(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, item: &hir::Item<'_>) -> bool {
-    is_derived_impl(tcx, item) || is_external_bang_macro_item(keys, item)
+    is_derived_impl(tcx, item) || is_external_bang_macro_item(tcx, keys, item)
 }
 
-fn is_external_bang_macro_item(keys: &KeyBuilder<'_, '_>, item: &hir::Item<'_>) -> bool {
-    if !item.span.from_expansion() {
+/// Whether `span` expands from `std::thread_local!` (and only `std` / workspace macros).
+fn is_std_thread_local(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, span: rustc_span::Span) -> bool {
+    let mut saw_thread_local = false;
+    for expn in hir_util::expn_chain(span, 8) {
+        let Some(did) = expn.macro_def_id else {
+            return false;
+        };
+        let is_std = paths::is_std_crate(tcx, did.krate);
+        if !is_std && !keys.is_workspace_def(did) {
+            return false;
+        }
+        if is_std
+            && matches!(
+                expn.kind,
+                ExpnKind::Macro(MacroKind::Bang, name) if name.as_str() == "thread_local"
+            )
+        {
+            saw_thread_local = true;
+        }
+    }
+    saw_thread_local
+}
+
+fn is_external_bang_macro_item(
+    tcx: TyCtxt<'_>,
+    keys: &KeyBuilder<'_, '_>,
+    item: &hir::Item<'_>,
+) -> bool {
+    if !item.span.from_expansion() || is_std_thread_local(tcx, keys, item.span) {
         return false;
     }
     let expn = item.span.ctxt().outer_expn_data();
@@ -492,4 +574,97 @@ fn marker_is_ignored(tcx: TyCtxt<'_>, body_id: BodyId) -> bool {
     let mut finder = IgnoreField { found: false };
     finder.visit_expr(tcx.hir_body(body_id).value);
     finder.found
+}
+
+/// Whether the source lines directly adjacent to a test `fn` carry `#[ignore]` or
+/// `#[ignore = "..."]` (catching cases where a custom `#[test]` proc-macro consumes it).
+fn source_has_ignore_attr(tcx: TyCtxt<'_>, span: rustc_span::Span) -> bool {
+    let span = span.source_callsite();
+    if span.is_dummy() {
+        return false;
+    }
+    let lo = tcx.sess.source_map().lookup_char_pos(span.lo());
+    if lo.file.src.is_none() {
+        return false;
+    }
+    let start_line = lo.line.saturating_sub(1);
+    let Some(line_text) = lo.file.get_line(start_line) else {
+        return false;
+    };
+    let start_trimmed = line_text.trim();
+    if line_has_ignore_attr(start_trimmed) {
+        return true;
+    }
+    let mut cur = start_line;
+    let mut in_block_comment = false;
+    while let Some(above) = cur.checked_sub(1).and_then(|at| lo.file.get_line(at)) {
+        let trimmed = above.trim();
+        if in_block_comment {
+            cur -= 1;
+            if trimmed.contains("/*") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if trimmed.ends_with("*/") && !trimmed.contains("/*") {
+            in_block_comment = true;
+            cur -= 1;
+        } else if trimmed.starts_with("#[") {
+            if line_has_ignore_attr(trimmed) {
+                return true;
+            }
+            cur -= 1;
+        } else if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*')
+        {
+            cur -= 1;
+        } else {
+            break;
+        }
+    }
+    if start_trimmed.starts_with("#[") {
+        let mut cur = start_line + 1;
+        while let Some(below) = lo.file.get_line(cur) {
+            let trimmed = below.trim();
+            if trimmed.starts_with("#[") {
+                if line_has_ignore_attr(trimmed) {
+                    return true;
+                }
+                cur += 1;
+            } else if trimmed.starts_with("//")
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with('*')
+            {
+                cur += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    false
+}
+
+fn line_has_ignore_attr(trimmed: &str) -> bool {
+    if !trimmed.starts_with("#[") {
+        return false;
+    }
+    let mut rest = trimmed;
+    while let Some(after_hash) = rest.strip_prefix("#[") {
+        let inner = after_hash.trim_start();
+        if let Some(tail) = inner.strip_prefix("ignore")
+            && tail
+                .chars()
+                .next()
+                .is_some_and(|ch| matches!(ch, ']' | '=' | ' ' | '\t'))
+        {
+            return true;
+        }
+        let Some(end) = after_hash.find(']') else {
+            break;
+        };
+        let Some(next) = after_hash.get(end + 1..) else {
+            break;
+        };
+        rest = next.trim_start();
+    }
+    false
 }

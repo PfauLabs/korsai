@@ -39,6 +39,11 @@ pub fn is_stringly_error_fn(tcx: TyCtxt<'_>, local_did: LocalDefId, is_async: bo
     let Some(err_ty) = result_err_ty(tcx, output) else {
         return false;
     };
+    let typing_env = ty::TypingEnv::non_body_analysis(tcx, local_did);
+    // Normalization can fail on generic projections; ignore and inspect the raw error type.
+    let err_ty = tcx
+        .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(err_ty))
+        .unwrap_or(err_ty);
     is_string_type(tcx, err_ty)
 }
 
@@ -256,7 +261,10 @@ pub fn is_ignored_err_type<'tcx>(
                         | "TryReserveError"
                 ))
                 || (is_channel_crate(tcx, adt.did().krate, models)
-                    && matches!(name, "SendError" | "TrySendError" | "TryRecvError"))
+                    && matches!(
+                        name,
+                        "SendError" | "TrySendError" | "SendTimeoutError" | "TryRecvError"
+                    ))
                 || (is_std && name == "Error" && in_module(tcx, adt.did(), "fmt"))
                 || paths::lookup_set(tcx, adt.did(), &models.silent_error.normal_err_types)
                     .is_some()
@@ -514,11 +522,11 @@ pub fn is_benign_discarded_expr<'tcx>(
                 return true;
             }
             if matches!(method, "write_all" | "write" | "write_fmt")
-                && is_stdio_ty(tcx, typeck.expr_ty_adjusted(receiver))
+                && is_infallible_writer_ty(tcx, typeck.expr_ty_adjusted(receiver))
             {
                 return true;
             }
-            if matches!(method, "send" | "try_send")
+            if matches!(method, "send" | "try_send" | "send_timeout")
                 && is_channel_sender_ty(tcx, typeck.expr_ty_adjusted(receiver), models)
             {
                 return true;
@@ -564,7 +572,8 @@ fn is_std_flush(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, call: &Expr<'_>) ->
             .is_some_and(|did| paths::is_std_crate(tcx, did.krate))
 }
 
-fn is_stdio_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+/// `std::io::{Stdout, Stderr, StdoutLock, StderrLock}`: standard output/error handles.
+pub(crate) fn is_stdout_or_stderr_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     let ty::Adt(adt, _) = ty.peel_refs().kind() else {
         return false;
     };
@@ -572,6 +581,55 @@ fn is_stdio_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
         && matches!(
             tcx.item_name(adt.did()).as_str(),
             "Stdout" | "Stderr" | "StdoutLock" | "StderrLock"
+        )
+}
+
+/// Writers whose `io::Write` methods are best-effort stdio or infallible in-memory sinks
+/// (`Stdout`, `Stderr`, `std::io::Sink`, and `Vec<u8>`).
+fn is_infallible_writer_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    if is_stdout_or_stderr_ty(tcx, ty) {
+        return true;
+    }
+    let ty::Adt(adt, args) = ty.peel_refs().kind() else {
+        return false;
+    };
+    if paths::is_std_crate(tcx, adt.did().krate)
+        && tcx.item_name(adt.did()).as_str() == "Sink"
+        && in_module(tcx, adt.did(), "io")
+    {
+        return true;
+    }
+    tcx.is_diagnostic_item(sym::Vec, adt.did())
+        && args
+            .types()
+            .next()
+            .is_some_and(|elem| matches!(elem.kind(), ty::Uint(ty::UintTy::U8)))
+}
+
+/// A unit-typed channel receive (`Result<(), RecvError>` / `Result<(), Canceled>`) used as a
+/// drop/shutdown barrier: the sender dropping is the signal itself. Non-unit `Result<T, RecvError>`
+/// carries a payload and remains reported when discarded.
+pub(crate) fn is_unit_channel_recv<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    result_ty: Ty<'tcx>,
+    err_ty: Ty<'tcx>,
+    models: &ActiveModels,
+) -> bool {
+    let ty::Adt(res_adt, args) = result_ty.kind() else {
+        return false;
+    };
+    if !tcx.is_diagnostic_item(sym::Result, res_adt.did())
+        || !args.types().next().is_some_and(Ty::is_unit)
+    {
+        return false;
+    }
+    let ty::Adt(err_adt, _) = err_ty.kind() else {
+        return false;
+    };
+    is_channel_crate(tcx, err_adt.did().krate, models)
+        && matches!(
+            tcx.item_name(err_adt.did()).as_str(),
+            "RecvError" | "Canceled"
         )
 }
 

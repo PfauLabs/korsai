@@ -88,17 +88,17 @@ pub fn struct_field(path: &Path) -> Result<Vec<u8>, AppError> {
     })
 }
 
-/// Keeps the kind, drops the error.
-pub fn kind_and_text(path: &Path) -> Result<String, io::Error> {
-    fs::read_to_string(path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
-}
-
 /// Generic over an error type.
 pub fn generic<E: std::error::Error + Send + Sync + 'static>(value: Result<u8, E>) -> anyhow::Result<u8> {
     value.map_err(|e| anyhow!("generic failure: {e}"))
 }
 
 // ---- not reported ----
+
+/// Keeps the kind and attaches path context (`io::Error` has no `.context`).
+pub fn kind_and_text(path: &Path) -> Result<String, io::Error> {
+    fs::read_to_string(path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
 
 /// The error is kept as the source.
 pub fn keeps_variant(path: &Path) -> Result<String, AppError> {

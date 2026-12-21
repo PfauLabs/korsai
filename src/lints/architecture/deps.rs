@@ -22,10 +22,16 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             let Some(items) = uses.items.get(&(package, dep)) else {
                 continue;
             };
-            if items.len() == 1
+            let unindexed = program
+                .unindexed_cross_pkg_refs
+                .get(&(package, dep))
+                .copied()
+                .unwrap_or(0);
+            if items.len() + unindexed == 1
                 && let Some((&item, first)) = items.iter().next()
                 && uses.sole_user(item, package)
                 && !reach.wires_whole(program, dep, item)
+                && !reach.coupled_in_dep(program, dep, item)
             {
                 diagnostics.extend(diagnostic(program, package, dep, item, first));
             }
@@ -148,14 +154,21 @@ fn diagnostic(
     })
 }
 
-/// Production edges between items: an item to its members and to the items its body names.
+/// Production edges between items: an item to its members and to the items its body names,
+/// plus direct production reference edges in both directions for checking whether moving an
+/// item out of its dependency crate is self-contained.
 struct Reach {
     edges: HashMap<ItemId, Vec<ItemId>>,
+    prod_refs_out: HashMap<ItemId, Vec<ItemId>>,
+    prod_refs_in: HashMap<ItemId, Vec<ItemId>>,
 }
 
 impl Reach {
     fn collect(program: &Program) -> Reach {
         let mut edges: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
+        let mut prod_refs_out: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
+        let mut prod_refs_in: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
+        let tree = &program.tree;
         for (id, item) in program.iter_items() {
             if let Some(parent) = item.parent {
                 edges.entry(parent).or_default().push(id);
@@ -166,12 +179,89 @@ impl Reach {
                 && !reference.flags.contains(RefFlags::TEST)
             {
                 edges.entry(holder).or_default().push(reference.item);
+                if !tree.is_test(reference.from)
+                    && program.item(holder).is_some_and(|item| !item.is_test())
+                {
+                    prod_refs_out
+                        .entry(holder)
+                        .or_default()
+                        .push(reference.item);
+                    prod_refs_in.entry(reference.item).or_default().push(holder);
+                }
             }
         }
         for &(caller, implementation) in &program.dispatches {
             edges.entry(caller).or_default().push(implementation);
+            if program.item(caller).is_some_and(|item| !item.is_test()) {
+                prod_refs_out
+                    .entry(caller)
+                    .or_default()
+                    .push(implementation);
+                prod_refs_in.entry(implementation).or_default().push(caller);
+            }
         }
-        Reach { edges }
+        for (&owner, sig_types) in &program.item_sig_types {
+            if program.item(owner).is_some_and(|item| !item.is_test()) {
+                for &sig_ty in sig_types {
+                    prod_refs_out.entry(owner).or_default().push(sig_ty);
+                    prod_refs_in.entry(sig_ty).or_default().push(owner);
+                }
+            }
+        }
+        Reach {
+            edges,
+            prod_refs_out,
+            prod_refs_in,
+        }
+    }
+
+    /// Whether `item` is coupled to non-descendant items inside `dep`, so moving it out of
+    /// `dep` would either break `dep` or still require depending on `dep`.
+    fn coupled_in_dep(&self, program: &Program, dep: NodeId, item: ItemId) -> bool {
+        let tree = &program.tree;
+        let in_dep = |id: ItemId| {
+            program
+                .item(id)
+                .and_then(|candidate| tree.package_of(candidate.owner))
+                == Some(dep)
+        };
+        if program
+            .item(item)
+            .and_then(|it| it.parent)
+            .is_some_and(in_dep)
+        {
+            return true;
+        }
+        let mut subtree = HashSet::from([item]);
+        let mut stack = vec![item];
+        while let Some(current) = stack.pop() {
+            for &child in program.children(current) {
+                if program.item(child).is_some_and(|it| !it.is_test()) && subtree.insert(child) {
+                    stack.push(child);
+                }
+            }
+        }
+        for &member in &subtree {
+            if self
+                .prod_refs_out
+                .get(&member)
+                .into_iter()
+                .flatten()
+                .any(|&target| in_dep(target) && !subtree.contains(&target))
+            {
+                return true;
+            }
+            if self
+                .prod_refs_in
+                .get(&member)
+                .into_iter()
+                .flatten()
+                .any(|&holder| in_dep(holder) && !subtree.contains(&holder))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether `item` reaches, within `dep`, every other item that `dep` exports: the item is

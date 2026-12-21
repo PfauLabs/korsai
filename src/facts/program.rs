@@ -24,10 +24,21 @@ pub struct Program {
     /// `(test, helper)` where `test` returns early on a call to `helper`.
     pub env_gate_calls: Vec<(ItemId, ItemId)>,
     pub publishable_packages: HashSet<NodeId>,
+    /// Publishable libraries that a registry would accept (`publish` names a registry, or
+    /// `description` and `license` / `license-file` are set).
+    pub registry_packages: HashSet<NodeId>,
+    /// Whether any non-excluded workspace member declares a `[[bin]]` target.
+    pub has_binary_target: bool,
+    /// Workspace packages that declare a `[[bin]]` target with `required-features` whose
+    /// binary was not compiled in the loaded units.
+    pub uncompiled_bin_packages: BTreeSet<NodeId>,
     pub dev_only_packages: HashSet<NodeId>,
     pub build_only_packages: HashSet<NodeId>,
     /// The workspace packages each package depends on as a normal dependency.
     pub workspace_deps: HashMap<NodeId, BTreeSet<NodeId>>,
+    /// Distinct unindexed cross-package `RawRef` targets referenced by production code,
+    /// per `(from_pkg, dep_pkg)` (e.g. macro-generated public items absent from `items`).
+    pub unindexed_cross_pkg_refs: BTreeMap<(NodeId, NodeId), usize>,
     /// Features of each package that only dev-dependency edges switch on.
     pub dev_only_features: HashMap<NodeId, BTreeSet<String>>,
     pub swallowed_errors: Vec<SwallowedError>,
@@ -295,6 +306,7 @@ pub struct TraitInfo {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct TraitImpl {
     pub trait_item: ItemId,
     /// The `impl` item itself, when its block was recorded.
@@ -304,6 +316,7 @@ pub struct TraitImpl {
     pub self_key: Option<ItemId>,
     pub is_blanket: bool,
     pub test: bool,
+    pub cfg_gated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -441,6 +454,7 @@ pub struct StubFn {
     pub unused: Vec<String>,
     pub marker: String,
     pub trait_impl: bool,
+    pub from_string: bool,
 }
 
 #[derive(Debug)]
@@ -617,8 +631,23 @@ impl Program {
             .map(|(index, item)| (ItemId::new(index), item))
     }
 
-    /// An item that code outside the workspace can name: exported by a package a registry
-    /// would accept. For an impl, its type.
+    /// Whether `pkg` exposes external public API to callers outside the workspace.
+    ///
+    /// In workspaces that contain at least one binary target, only registry-ready libraries
+    /// (`registry_packages`) count as external API so internal libraries lacking both
+    /// `publish = false` and crates.io metadata are analyzed like workspace-internal code.
+    /// In library-only workspaces with zero binary targets, all libraries without
+    /// `publish = false` (`publishable_packages`) stay conservatively treated as external API.
+    pub fn is_external_api_package(&self, pkg: NodeId) -> bool {
+        if self.has_binary_target {
+            self.registry_packages.contains(&pkg)
+        } else {
+            self.publishable_packages.contains(&pkg)
+        }
+    }
+
+    /// An item that code outside the workspace can name: exported by a package with external
+    /// API. For an impl, its type.
     pub fn used_outside(&self, id: ItemId) -> bool {
         let Some(item) = self.item(id) else {
             return false;
@@ -630,7 +659,7 @@ impl Program {
             && self
                 .tree
                 .package_of(item.owner)
-                .is_some_and(|package| self.publishable_packages.contains(&package))
+                .is_some_and(|package| self.is_external_api_package(package))
     }
 
     pub fn item(&self, id: ItemId) -> Option<&Item> {

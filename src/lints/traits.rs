@@ -11,6 +11,7 @@ use crate::settings::{SelfScope, SingleImplTraitOptions};
 #[derive(Clone, Copy, Default)]
 struct ImplStats {
     prod_impls: usize,
+    cfg_gated_prod_impls: usize,
     test_impls: usize,
     has_blanket: bool,
     has_foreign: bool,
@@ -33,6 +34,9 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
             entry.test_impls += 1;
         } else {
             entry.prod_impls += 1;
+            if imp.cfg_gated {
+                entry.cfg_gated_prod_impls += 1;
+            }
         }
     }
 
@@ -58,7 +62,7 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
         let is_pub_lib = program
             .tree
             .package_of(item.owner)
-            .is_some_and(|pkg| program.publishable_packages.contains(&pkg));
+            .is_some_and(|pkg| program.is_external_api_package(pkg));
         if info.exported && is_pub_lib {
             continue;
         }
@@ -76,7 +80,9 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
             continue;
         };
         let (message, evidence, fix, legit_if) =
-            if matches!((trait_stats.prod_impls, doubles), (0, _) | (1, 0)) {
+            if trait_stats.prod_impls == 1 && trait_stats.cfg_gated_prod_impls == 1 {
+                continue;
+            } else if matches!((trait_stats.prod_impls, doubles), (0, _) | (1, 0)) {
                 let (message, evidence, fix, legit_if) = advice(&name, trait_stats);
                 (message, vec![evidence], fix, legit_if)
             } else if doubles > 0 {
@@ -389,8 +395,19 @@ impl<'p> Uses<'p> {
     }
 
     /// Moves the fieldless types that fill no parameter but the bound sites and `Self` of
-    /// `trait_item` from the selves to the fillers.
+    /// `trait_item` from the selves to the fillers. Stateless unit-struct impls dispatched via
+    /// `dyn Trait` (when two or more distinct concrete types coerce to `dyn Trait`) are kept.
     fn set_fillers_apart(&self, filled: &mut Filled, trait_item: ItemId, sites: &[&BoundSite]) {
+        let dyn_types: HashSet<u64> = sites
+            .iter()
+            .filter_map(|site| match &site.kind {
+                BoundKind::Dyn(TyArg::Type { hash, .. }) => Some(*hash),
+                _ => None,
+            })
+            .collect();
+        if dyn_types.len() >= 2 {
+            return;
+        }
         let bounded: HashSet<GenericParam> = sites
             .iter()
             .filter_map(|site| match site.kind {
@@ -521,6 +538,9 @@ impl Filled {
     fn add<'a>(&mut self, args: impl IntoIterator<Item = (&'a u64, &'a InstanceArg)>) {
         for (&hash, arg) in args {
             self.reached.extend(arg.key);
+            if is_dyn_object(&arg.text) {
+                continue;
+            }
             self.selves.entry(hash).or_insert_with(|| FilledArg {
                 text: arg.text.clone(),
                 key: arg.key,
@@ -531,6 +551,9 @@ impl Filled {
     fn add_tests(&mut self, tests: Option<&BTreeMap<u64, TestInstance>>) {
         for (&hash, test) in tests.into_iter().flatten() {
             self.reached.extend(test.key);
+            if is_dyn_object(&test.text) {
+                continue;
+            }
             self.selves.entry(hash).or_insert_with(|| FilledArg {
                 text: test.text.clone(),
                 key: test.key,
@@ -546,4 +569,8 @@ impl Filled {
                 .map(|file| (file.path.clone(), site.line, site.column));
         }
     }
+}
+
+fn is_dyn_object(text: &str) -> bool {
+    text.starts_with("dyn ") || text.starts_with("(dyn ")
 }

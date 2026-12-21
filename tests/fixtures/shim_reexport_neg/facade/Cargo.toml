@@ -2,6 +2,8 @@
 name = "facade"
 version = "0.1.0"
 edition = "2024"
+description = "fixture library"
+license = "MIT"
 
 [dependencies]
 core-lib = { path = "../core" }

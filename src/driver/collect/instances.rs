@@ -220,7 +220,7 @@ impl<'tcx> Instances<'tcx> {
             _ => None,
         };
         WireTyArg::Type {
-            text: with_no_trimmed_paths!(ty.to_string()),
+            text: parenthesize_ref_dyn(&with_no_trimmed_paths!(ty.to_string())),
             hash: hash_arg(cx.tcx, StableHash::new(), ty.into()).finish(),
             key,
             kind,
@@ -645,6 +645,7 @@ fn workspace_trait(cx: &Cx<'_, '_>, clause: Clause<'_>) -> Option<DefId> {
 /// `target` makes, and the type that becomes the trait object.
 fn unsized_into<'tcx>(source: Ty<'tcx>, target: Ty<'tcx>) -> Option<(DefId, Ty<'tcx>)> {
     match (source.kind(), target.kind()) {
+        (ty::Dynamic(..), ty::Dynamic(..)) => None,
         (_, ty::Dynamic(preds, ..)) => Some((preds.principal_def_id()?, source)),
         (ty::Ref(_, from, _), ty::Ref(_, to, _)) | (ty::RawPtr(from, _), ty::RawPtr(to, _)) => {
             unsized_into(from, to)
@@ -656,6 +657,117 @@ fn unsized_into<'tcx>(source: Ty<'tcx>, target: Ty<'tcx>) -> Option<(DefId, Ty<'
             .find_map(|(from, to)| unsized_into(from, to)),
         _ => None,
     }
+}
+
+/// Parenthesizes multi-bound trait objects directly behind `&`, `&mut`, `*const`, or `*mut`
+/// so suggested types like `&mut (dyn AsyncRead + Unpin)` are valid Rust syntax.
+fn parenthesize_ref_dyn(text: &str) -> String {
+    if !text.contains("dyn ") {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut i = 0;
+    while i < text.len() {
+        if let Some(after_prefix) = ref_or_ptr_prefix(text, i)
+            && text[after_prefix..].starts_with("dyn ")
+        {
+            out.push_str(&text[i..after_prefix]);
+            let end = dyn_type_end(text, after_prefix);
+            let inner = parenthesize_ref_dyn(&text[after_prefix..end]);
+            if has_top_level_plus(&inner) {
+                out.push('(');
+                out.push_str(&inner);
+                out.push(')');
+            } else {
+                out.push_str(&inner);
+            }
+            i = end;
+            continue;
+        }
+        let Some(ch) = text[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn ref_or_ptr_prefix(text: &str, start: usize) -> Option<usize> {
+    let rest = &text[start..];
+    if rest.starts_with("&mut ") {
+        return Some(start + 5);
+    }
+    if rest.starts_with("*const ") {
+        return Some(start + 7);
+    }
+    if rest.starts_with("*mut ") {
+        return Some(start + 5);
+    }
+    if let Some(after_amp) = rest.strip_prefix('&') {
+        if let Some(after_tick) = after_amp.strip_prefix('\'') {
+            let ident_len = after_tick
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            if ident_len > 0 {
+                let after_lt = &after_tick[ident_len..];
+                if after_lt.starts_with(" mut ") {
+                    return Some(start + 2 + ident_len + 5);
+                }
+                if after_lt.starts_with(' ') {
+                    return Some(start + 2 + ident_len + 1);
+                }
+            }
+        }
+        return Some(start + 1);
+    }
+    None
+}
+
+fn dyn_type_end(text: &str, start: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut depth: usize = 0;
+    let mut j = start;
+    while j < bytes.len() {
+        if bytes[j] == b'-' && bytes.get(j + 1) == Some(&b'>') {
+            j += 2;
+            continue;
+        }
+        match bytes[j] {
+            b'(' | b'[' | b'<' => depth += 1,
+            b')' | b']' | b'>' => {
+                if depth == 0 {
+                    return j;
+                }
+                depth -= 1;
+            }
+            b',' | b';' if depth == 0 => return j,
+            _ => {}
+        }
+        j += 1;
+    }
+    bytes.len()
+}
+
+fn has_top_level_plus(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut depth: usize = 0;
+    let mut j = 0;
+    while j < bytes.len() {
+        if bytes[j] == b'-' && bytes.get(j + 1) == Some(&b'>') {
+            j += 2;
+            continue;
+        }
+        match bytes[j] {
+            b'(' | b'[' | b'<' => depth += 1,
+            b')' | b']' | b'>' => depth = depth.saturating_sub(1),
+            b' ' if depth == 0 && bytes.get(j..j + 3) == Some(b" + ") => return true,
+            _ => {}
+        }
+        j += 1;
+    }
+    false
 }
 
 impl<'tcx> Collector<'tcx> for Instances<'tcx> {
@@ -745,5 +857,48 @@ impl<'tcx> Collector<'tcx> for Instances<'tcx> {
         facts.generic_params = params;
         facts.instantiations = self.instantiations;
         facts.bound_sites = self.bound_sites;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parenthesize_ref_dyn;
+
+    #[test]
+    fn parenthesizes_multi_bound_dyn_in_refs_and_ptrs() {
+        assert_eq!(
+            parenthesize_ref_dyn("&mut dyn tokio::io::AsyncRead + std::marker::Unpin"),
+            "&mut (dyn tokio::io::AsyncRead + std::marker::Unpin)"
+        );
+        assert_eq!(
+            parenthesize_ref_dyn("&dyn Foo + Send + Sync"),
+            "&(dyn Foo + Send + Sync)"
+        );
+        assert_eq!(parenthesize_ref_dyn("&dyn Foo"), "&dyn Foo");
+        assert_eq!(
+            parenthesize_ref_dyn("&mut (dyn Foo + Send)"),
+            "&mut (dyn Foo + Send)"
+        );
+        assert_eq!(
+            parenthesize_ref_dyn("std::option::Option<&mut dyn A + B>"),
+            "std::option::Option<&mut (dyn A + B)>"
+        );
+        assert_eq!(
+            parenthesize_ref_dyn("std::boxed::Box<dyn A + B>"),
+            "std::boxed::Box<dyn A + B>"
+        );
+        assert_eq!(
+            parenthesize_ref_dyn("&dyn std::iter::Iterator<Item = Box<dyn A + B>>"),
+            "&dyn std::iter::Iterator<Item = Box<dyn A + B>>"
+        );
+        assert_eq!(
+            parenthesize_ref_dyn("(&mut dyn A + B, *const dyn C + D)"),
+            "(&mut (dyn A + B), *const (dyn C + D))"
+        );
+        assert_eq!(parenthesize_ref_dyn("&&mut dyn A + B"), "&&mut (dyn A + B)");
+        assert_eq!(
+            parenthesize_ref_dyn("for<'a> fn(&'a mut dyn A + B) -> &dyn C + D"),
+            "for<'a> fn(&'a mut (dyn A + B)) -> &(dyn C + D)"
+        );
     }
 }

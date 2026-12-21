@@ -7,8 +7,8 @@ use crate::facts::program::{
 };
 use crate::facts::tree::NodeId;
 use crate::wire::{
-    CanonicalKey, ClockContextKind, CrateFacts, ForwardTarget, RawAccessor, RawForwarder, Role,
-    WireAccess,
+    CanonicalKey, ClockContextKind, CrateFacts, ForwardTarget, RawAccessor, RawForwarder, RawRef,
+    Role, WireAccess,
 };
 
 type RefDedupKey = (
@@ -19,6 +19,7 @@ type RefDedupKey = (
     ItemId,
     WireAccess,
     Option<WireAccess>,
+    bool,
     bool,
 );
 
@@ -33,6 +34,7 @@ struct RefAccum {
     seen_prod: HashSet<RefDedupKey>,
     seen_all: HashSet<(RefDedupKey, bool)>,
     entries: Vec<(Reference, WireAccess)>,
+    unindexed_cross_pkg: BTreeMap<(NodeId, NodeId), BTreeSet<CanonicalKey>>,
 }
 
 impl Merger {
@@ -50,6 +52,7 @@ impl Merger {
             seen_prod: HashSet::with_capacity(prod_refs),
             seen_all: HashSet::with_capacity(total_refs),
             entries: Vec::with_capacity(prod_refs),
+            unindexed_cross_pkg: BTreeMap::new(),
         };
         let mut clocks = ClockAccum::default();
         let mut raw_forwarders: Vec<&'a RawForwarder> = Vec::new();
@@ -79,6 +82,11 @@ impl Merger {
             .collect();
         self.program.env_gate_calls = clocks.env_gate_calls.into_iter().collect();
 
+        self.program.unindexed_cross_pkg_refs = refs
+            .unindexed_cross_pkg
+            .into_iter()
+            .map(|(pair, targets)| (pair, targets.len()))
+            .collect();
         refs.entries
             .sort_by_key(|(reference, _)| (reference.file, reference.line));
         let (references, accesses): (Vec<Reference>, Vec<WireAccess>) =
@@ -95,8 +103,10 @@ impl Merger {
         package: NodeId,
         accum: &mut RefAccum,
     ) {
+        let unit_is_test = role != Role::Normal || (krate.is_test_harness && has_prod_pass);
         for raw in &krate.references {
             let Some(item_id) = self.item_id(&raw.item) else {
+                self.record_unindexed_cross_pkg_ref(krate, unit_is_test, package, raw, accum);
                 continue;
             };
             let Some(&file_id) = self.file_ids.get(&raw.file) else {
@@ -113,6 +123,7 @@ impl Merger {
                 raw.access,
                 raw.result,
                 raw.flags.contains(RefFlags::FOREIGN_MACRO),
+                raw.flags.contains(RefFlags::IN_ASYNC),
             );
             if role == Role::Normal && krate.is_test_harness && accum.seen_prod.contains(&dedup_key)
             {
@@ -149,6 +160,40 @@ impl Merger {
             accum
                 .entries
                 .push((reference, raw.result.unwrap_or(raw.access)));
+        }
+    }
+
+    fn record_unindexed_cross_pkg_ref(
+        &mut self,
+        krate: &CrateFacts,
+        unit_is_test: bool,
+        package: NodeId,
+        raw: &RawRef,
+        accum: &mut RefAccum,
+    ) {
+        if unit_is_test
+            || raw.item.package == krate.package
+            || raw.flags.contains(RefFlags::TEST)
+            || !self.file_ids.contains_key(&raw.file)
+        {
+            return;
+        }
+        let from = self.ensure_module(package, &raw.from);
+        let holder = raw.holder.as_ref().and_then(|key| self.item_id(key));
+        if self.program.tree.is_test(from)
+            || holder
+                .and_then(|h| self.program.item(h))
+                .is_some_and(Item::is_test)
+        {
+            return;
+        }
+        let dep = self.package(&raw.item.package);
+        if package != dep {
+            accum
+                .unindexed_cross_pkg
+                .entry((package, dep))
+                .or_default()
+                .insert(raw.item.clone());
         }
     }
 
@@ -370,5 +415,83 @@ pub(super) fn relax(program: &mut Program, accesses: &[WireAccess]) {
         {
             reference.copies = copies;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::facts::load::WorkspacePackages;
+    use crate::wire::{
+        CanonicalKey, CrateFacts, RawModule, RawRef, RefFlags, Role, WireAccess, WireItemKind,
+    };
+
+    #[test]
+    fn counts_distinct_unindexed_cross_package_production_refs() {
+        let missing_a = CanonicalKey {
+            package: "dep".to_owned(),
+            module: Vec::new(),
+            kind: WireItemKind::Constant,
+            name: "Flags::A".to_owned(),
+        };
+        let missing_b = CanonicalKey {
+            package: "dep".to_owned(),
+            module: Vec::new(),
+            kind: WireItemKind::Constant,
+            name: "Flags::B".to_owned(),
+        };
+        let same_pkg = CanonicalKey {
+            package: "app".to_owned(),
+            module: Vec::new(),
+            kind: WireItemKind::Constant,
+            name: "Local::X".to_owned(),
+        };
+        let make_ref = |line: u32, item: CanonicalKey, flags: RefFlags| RawRef {
+            file: "app/src/main.rs".to_owned(),
+            line,
+            column: 1,
+            from: Vec::new(),
+            holder: None,
+            item,
+            access: WireAccess::CopyOrRead,
+            result: None,
+            flags,
+        };
+        let app = CrateFacts {
+            package: "app".to_owned(),
+            target_src: "app/src/main.rs".to_owned(),
+            role: Some(Role::Normal),
+            modules: vec![RawModule {
+                path: Vec::new(),
+                file: Some("app/src/main.rs".to_owned()),
+                lines: 10,
+                generated: false,
+                inline_in_file: None,
+                test_only: false,
+            }],
+            references: vec![
+                make_ref(1, missing_a.clone(), RefFlags::EMPTY),
+                make_ref(2, missing_a, RefFlags::EMPTY),
+                make_ref(3, missing_b, RefFlags::TEST),
+                make_ref(4, same_pkg, RefFlags::EMPTY),
+            ],
+            ..CrateFacts::default()
+        };
+        let program = super::super::merge(vec![app], &WorkspacePackages::default());
+        let app_pkg = program
+            .tree
+            .ids()
+            .into_iter()
+            .find(|&n| program.tree.node(n).is_some_and(|node| node.name == "app"))
+            .unwrap();
+        let dep_pkg = program
+            .tree
+            .ids()
+            .into_iter()
+            .find(|&n| program.tree.node(n).is_some_and(|node| node.name == "dep"))
+            .unwrap();
+        assert_eq!(
+            program.unindexed_cross_pkg_refs.get(&(app_pkg, dep_pkg)),
+            Some(&1)
+        );
     }
 }

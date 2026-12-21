@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::facts::{ItemFlags, ItemId, ItemKind, NodeId, Program};
+use crate::facts::{ItemFlags, ItemId, ItemKind, NodeId, Program, Visibility};
 use crate::graph::{Graph, ThingId, Use};
 use crate::lints::report::{
     HELD_IN_MIND, bare_name, clickable, counted, item_display, legit, listed, push_overflow,
@@ -234,7 +234,10 @@ fn diagnostic(
     }
     let home = tree.display(graph.thing(thing)?.home);
     let type_name = &program.item(owner_type)?.name;
-    let field_name = &program.item(field)?.name;
+    let field_item = program.item(field)?;
+    let field_name = &field_item.name;
+    let field_private =
+        !program.field(field).may_escape || field_item.visibility == Visibility::Private;
     // The first place is the finding's location, so it needs none of its own.
     let mut evidence: Vec<String> = sites
         .iter()
@@ -260,6 +263,7 @@ fn diagnostic(
         .collect();
     outsiders.sort_unstable();
     outsiders.dedup();
+    let fix = fix_message(field_private, field_name, type_name, &sites, &outsiders);
     Some(Diagnostic {
         edits: Vec::new(),
         lint: Lint::FieldLeak,
@@ -273,10 +277,7 @@ fn diagnostic(
             .first_key_value()
             .map(|((file, line), (column, _, _))| Location::at(file.clone(), *line, *column)),
         evidence,
-        fix: format!(
-            "make `{field_name}` private and move the code in {} that uses it into methods of `{type_name}`",
-            listed(&outsiders)
-        ),
+        fix,
         legit_if: legit(
             Lint::FieldLeak,
             &format!(
@@ -284,4 +285,37 @@ fn diagnostic(
             ),
         ),
     })
+}
+
+fn fix_message(
+    field_private: bool,
+    field_name: &str,
+    type_name: &str,
+    sites: &BTreeMap<(String, u32), (u32, String, Option<String>)>,
+    outsiders: &[String],
+) -> String {
+    if !field_private {
+        return format!(
+            "make `{field_name}` private and move the code in {} that uses it into methods of `{type_name}`",
+            listed(outsiders)
+        );
+    }
+    let mut accessors: Vec<String> = sites
+        .values()
+        .filter_map(|(_, _, through)| through.as_ref().map(|wrapper| format!("`{wrapper}`")))
+        .collect();
+    accessors.sort_unstable();
+    accessors.dedup();
+    if accessors.is_empty() {
+        format!(
+            "keep `{field_name}` private to `{type_name}` and move the code in {} that uses it into methods of `{type_name}`",
+            listed(outsiders)
+        )
+    } else {
+        format!(
+            "remove or narrow the accessor {} exposing `{field_name}` and move the code in {} that uses it into methods of `{type_name}`",
+            listed(&accessors),
+            listed(outsiders)
+        )
+    }
 }

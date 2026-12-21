@@ -1,0 +1,6 @@
+[package]
+name = "publib"
+version = "0.1.0"
+edition = "2024"
+description = "publishable library testing allow(dead_code) on exported API"
+license = "MIT"

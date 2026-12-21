@@ -1,0 +1,4 @@
+[package]
+name = "futures_channel"
+version = "0.3.30"
+edition = "2024"

@@ -264,6 +264,7 @@ struct Build {
 
 impl Build {
     fn record(&mut self, line: &str, progress: &mut Progress) {
+        // Ignore non-JSON lines on cargo stdout.
         let Ok(message) = serde_json::from_str::<CargoMessage>(line) else {
             return;
         };
@@ -447,6 +448,7 @@ impl Build {
             let Some(package) = members.get(&artifact.package_id) else {
                 continue;
             };
+            // Ignore artifacts whose source file is gone or cannot be canonicalized.
             let Ok(src) = crate::wire::canonicalize(Path::new(&artifact.target.src_path)) else {
                 continue;
             };

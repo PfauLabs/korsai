@@ -42,12 +42,24 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 
     // References only: a trait dispatch does not record whether it runs offloaded, such as
     // inside `spawn_blocking`.
-    let callees_of = production_call_graph(
+    let skip_flags = RefFlags::TEST | RefFlags::DEBUG_ONLY | RefFlags::OFFLOADED;
+    let callees_of =
+        production_call_graph(program, reference_edges(program, skip_flags), |target| {
+            !target.flags.contains(ItemFlags::ASYNC)
+        });
+    // For `ASYNC_LIKE` (non-`async fn`) roots, only first-hop calls inside an `async` block
+    // execute on the async executor; calls in the synchronous preamble before the `async` block
+    // run on the caller's thread.
+    let async_callees_of = production_call_graph(
         program,
-        reference_edges(
-            program,
-            RefFlags::TEST | RefFlags::DEBUG_ONLY | RefFlags::OFFLOADED,
-        ),
+        program
+            .references
+            .iter()
+            .filter(|reference| {
+                !reference.flags.intersects(skip_flags)
+                    && reference.flags.contains(RefFlags::IN_ASYNC)
+            })
+            .filter_map(|reference| Some((reference.holder?, reference.item))),
         |target| !target.flags.contains(ItemFlags::ASYNC),
     );
     let can_reach_blocking = reverse_reach(&callees_of, &sync_blocking);
@@ -77,7 +89,14 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         {
             continue;
         }
-        if let Some((chain, calls)) = find_transitive_blocking(id, &callees_of, &sync_blocking) {
+        let first_hop = if item.flags.contains(ItemFlags::ASYNC) {
+            &callees_of
+        } else {
+            &async_callees_of
+        };
+        if let Some((chain, calls)) =
+            find_transitive_blocking(id, first_hop, &callees_of, &sync_blocking)
+        {
             diagnostics.extend(report_transitive(program, id, &chain, calls));
         }
     }
@@ -114,6 +133,7 @@ fn reverse_reach(
 
 fn find_transitive_blocking<'a>(
     start: ItemId,
+    first_hop: &HashMap<ItemId, Vec<ItemId>>,
     callees_of: &HashMap<ItemId, Vec<ItemId>>,
     sync_blocking: &'a HashMap<ItemId, Vec<&'a BlockingCall>>,
 ) -> Option<(Vec<ItemId>, &'a [&'a BlockingCall])> {
@@ -125,7 +145,8 @@ fn find_transitive_blocking<'a>(
         if depth >= MAX_TRANSITIVE_DEPTH {
             continue;
         }
-        let Some(neighbors) = callees_of.get(&current) else {
+        let graph = if depth == 0 { first_hop } else { callees_of };
+        let Some(neighbors) = graph.get(&current) else {
             continue;
         };
         for &next in neighbors {

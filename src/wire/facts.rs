@@ -515,6 +515,45 @@ pub struct RawErrorTextMatch {
     pub error: String,
 }
 
+/// A call passing text derived from a workspace error to a `&str`/`String` parameter of a
+/// workspace function (1-hop `stringly-matched-error` propagation).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawErrorTextCall {
+    pub file: String,
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    /// The workspace function or method called.
+    pub callee: CanonicalKey,
+    /// Index of the parameter in `callee`'s signature, `self` included.
+    pub param_index: u32,
+    /// The workspace function or error type the error comes from.
+    pub producer: CanonicalKey,
+    /// The error type, by path.
+    pub error: String,
+}
+
+/// String matching on a `&str`/`String` parameter of a workspace function, intersected in Phase 2
+/// with [`RawErrorTextCall`] so only helpers called with workspace error text are reported.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawErrorTextParamMatch {
+    pub file: String,
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end: (u32, u32),
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    /// The workspace function or method whose parameter is matched.
+    pub callee: CanonicalKey,
+    /// Index of the parameter in `callee`'s signature, `self` included.
+    pub param_index: u32,
+    /// How the text is inspected: `contains`, `starts_with`, `ends_with`, `==`, `!=` or `match`.
+    pub method: String,
+    /// The inspection as written, on one line.
+    pub code: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawBlockingCall {
     pub file: String,
@@ -545,6 +584,7 @@ pub struct RawTraitInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct RawTraitImpl {
     pub impl_key: CanonicalKey,
     pub trait_key: CanonicalKey,
@@ -554,6 +594,9 @@ pub struct RawTraitImpl {
     /// The self type, references peeled, when it is a workspace struct, enum or union.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_key: Option<CanonicalKey>,
+    /// Whether this `impl` or an enclosing module carries a target/feature `#[cfg(...)]` gate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cfg_gated: bool,
 }
 
 /// A `pub` name in one package for a definition of another workspace package.
@@ -687,6 +730,9 @@ pub struct RawStubFn {
     pub marker: String,
     /// Implements a trait method.
     pub trait_impl: bool,
+    /// Whether `marker` came from a placeholder string in the return value rather than a comment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_string: bool,
 }
 
 /// A named field of a struct or enum variant that a derived `serde::Deserialize` or clap

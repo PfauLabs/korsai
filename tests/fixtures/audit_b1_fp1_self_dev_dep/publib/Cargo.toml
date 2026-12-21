@@ -1,0 +1,12 @@
+[package]
+name = "publib"
+version = "0.1.0"
+edition = "2024"
+description = "publishable library with self dev-dep feature"
+license = "MIT"
+
+[features]
+extra = []
+
+[dev-dependencies]
+publib = { path = ".", features = ["extra"] }

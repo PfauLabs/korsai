@@ -8,7 +8,7 @@ Catches production functions, types, and constants that no production code uses.
 
 - Items referenced only from tests.
 - Items kept alive by a bare `#[allow(dead_code)]` without a `reason`.
-- Unused `pub` items in binaries and `publish = false` crates.
+- Unused `pub` items in binaries and workspace-internal libraries (`publish = false`, or libraries alongside a binary that lack crates.io `description` and `license` metadata).
 
 ## Example
 
@@ -31,7 +31,7 @@ error[unwired-code]: `mixed::reported` is unused in production and suppressed wi
 
 ## Exemptions & limitations
 
-- **Publishable libraries:** Reachable public API of publishable library crates is exempt because external callers are invisible.
+- **Publishable libraries:** Reachable public API of publishable library crates (crates with registry metadata `description` + `license` / `publish = [...]`, or any non-`publish = false` crate in a library-only workspace with no binaries) is exempt because external callers are invisible. Also exempt are exported items of packages that declare a feature-gated `[[bin]]` (`required-features`) not compiled in the current build.
 - **Macro-written items:** Items a macro writes are not reported, including those a proc macro gives the span of a token of its input (`quote_spanned!`), recognized by a name that is not written where its span points or by a `pub` that is not written where its span points. What they use counts as used; items passed through the macro keep their names and are judged.
 - **Unlocated definitions:** Items without a source location (e.g., `include!` from `OUT_DIR`) are reported without a span and cannot be suppressed inline; use `exclude_paths`, `--ignore`, or a baseline.
 - **Active `cfg` only:** Items used only under an inactive `cfg` look unused; run with the matching `--features`/`--target` or suppress them.

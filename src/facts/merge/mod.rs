@@ -3,9 +3,9 @@ mod items;
 mod refs;
 mod sites;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
-use super::load::Dependencies;
+use super::load::WorkspacePackages;
 use super::program::{File, FileId, Item, ItemId, Program};
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{CanonicalKey, CrateFacts};
@@ -17,14 +17,7 @@ pub(super) struct Merger {
     pub(super) key_to_id: HashMap<CanonicalKey, ItemId>,
 }
 
-pub(super) fn merge(
-    mut crates: Vec<CrateFacts>,
-    publishable: &BTreeSet<String>,
-    registry: &BTreeSet<String>,
-    dev_only: &BTreeSet<String>,
-    build_only: &BTreeSet<String>,
-    dependencies: &Dependencies,
-) -> Program {
+pub(super) fn merge(mut crates: Vec<CrateFacts>, packages: &WorkspacePackages) -> Program {
     crates.sort_by(|a, b| {
         (a.target_kind, a.is_test_harness, &a.package, &a.target_src).cmp(&(
             b.target_kind,
@@ -37,24 +30,33 @@ pub(super) fn merge(
 
     let mut merger = Merger::default();
     merger.merge_modules_and_files(&crates);
-    for pkg in publishable {
+    merger.program.has_binary_target = packages.has_binary_target;
+    for pkg in &packages.publishable_packages {
         let node = merger.package(pkg);
         merger.program.publishable_packages.insert(node);
     }
-    for pkg in dev_only {
+    for pkg in &packages.registry_packages {
+        let node = merger.package(pkg);
+        merger.program.registry_packages.insert(node);
+    }
+    for pkg in &packages.uncompiled_bin_packages {
+        let node = merger.package(pkg);
+        merger.program.uncompiled_bin_packages.insert(node);
+    }
+    for pkg in &packages.dev_only_packages {
         let node = merger.package(pkg);
         merger.program.dev_only_packages.insert(node);
     }
-    for pkg in build_only {
+    for pkg in &packages.build_only_packages {
         let node = merger.package(pkg);
         merger.program.build_only_packages.insert(node);
     }
-    for (pkg, deps) in &dependencies.workspace_deps {
+    for (pkg, deps) in &packages.dependencies.workspace_deps {
         let node = merger.package(pkg);
         let deps = deps.iter().map(|dep| merger.package(dep)).collect();
         merger.program.workspace_deps.insert(node, deps);
     }
-    for (pkg, features) in &dependencies.dev_only_features {
+    for (pkg, features) in &packages.dependencies.dev_only_features {
         let node = merger.package(pkg);
         merger
             .program
@@ -66,7 +68,11 @@ pub(super) fn merge(
     let (accesses, raw_forwarders, raw_accessors) = merger.merge_references_and_clocks(&crates);
     merger.merge_anti_slop_facts(&crates);
     merger.merge_traits(&crates);
-    merger.merge_config_and_layers(&crates, publishable, registry);
+    merger.merge_config_and_layers(
+        &crates,
+        &packages.publishable_packages,
+        &packages.registry_packages,
+    );
     merger.merge_declarations(&crates);
     merger.merge_bodies(&crates);
 

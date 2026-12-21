@@ -48,7 +48,9 @@ const STD_BLOCKING_TABLE: &[&str] = &[
     "std::process::Child::wait",
     "std::process::Child::wait_with_output",
     "std::net::TcpStream::connect",
+    "std::net::TcpStream::connect_timeout",
     "std::net::TcpListener::bind",
+    "std::net::TcpListener::accept",
     "std::net::UdpSocket::bind",
     "std::net::ToSocketAddrs::to_socket_addrs",
     "std::io::Stdin::read_line",
@@ -69,11 +71,24 @@ const IO_POOL_SPAWN_TABLE: &[&str] = &[
     "bevy_tasks::TaskPool::spawn_local",
 ];
 
-/// `std::io` traits whose methods block when the receiver is a `std::fs::File`.
+/// `std::io` traits whose methods block when the receiver is a blocking OS handle.
 const FILE_IO_TRAITS: [&str; 4] = ["Read", "Write", "BufRead", "Seek"];
 
-/// Buffering wrappers that still block on their inner `File`.
+/// Buffering wrappers that still block on their inner handle.
 const FILE_WRAPPERS: [&str; 3] = ["BufReader", "BufWriter", "LineWriter"];
+
+/// Blocking `std` I/O handle ADTs: `(item_name, display_path)`.
+/// Deliberately omits `Stdout`/`Stderr`, `Cursor`, `&[u8]`, and `Vec<u8>`.
+const BLOCKING_IO_HANDLES: [(&str, &str); 8] = [
+    ("File", "std::fs::File"),
+    ("Stdin", "std::io::Stdin"),
+    ("StdinLock", "std::io::StdinLock"),
+    ("ChildStdin", "std::process::ChildStdin"),
+    ("ChildStdout", "std::process::ChildStdout"),
+    ("ChildStderr", "std::process::ChildStderr"),
+    ("TcpStream", "std::net::TcpStream"),
+    ("UnixStream", "std::os::unix::net::UnixStream"),
+];
 
 pub fn blocking_call<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -91,52 +106,49 @@ pub fn blocking_call<'tcx>(
         .map(|pat| paths::display_matched_call(tcx, def_id, pat))
 }
 
-/// A `std::io::{Read, Write, BufRead, Seek}` method called on a `std::fs::File`
+/// A `std::io::{Read, Write, BufRead, Seek}` method called on a blocking `std` I/O handle
 /// (directly, by reference, or through `BufReader`/`BufWriter`/`LineWriter`).
 pub fn blocking_file_io<'tcx>(
     tcx: TyCtxt<'tcx>,
     def_id: DefId,
     receiver: Ty<'tcx>,
 ) -> Option<String> {
-    let trait_did = tcx.trait_of_assoc(def_id).or_else(|| {
-        tcx.trait_item_of(def_id)
-            .and_then(|item| tcx.trait_of_assoc(item))
-    })?;
+    let trait_did = crate::hir_util::assoc_trait(tcx, def_id)?;
     let trait_name = tcx.item_name(trait_did);
-    if !paths::is_std_crate(tcx, trait_did.krate)
-        || !FILE_IO_TRAITS.contains(&trait_name.as_str())
-        || !is_file(tcx, receiver)
+    if !paths::is_std_crate(tcx, trait_did.krate) || !FILE_IO_TRAITS.contains(&trait_name.as_str())
     {
         return None;
     }
+    let handle = blocking_io_handle(tcx, receiver)?;
     Some(format!(
-        "<std::fs::File as std::io::{trait_name}>::{}",
+        "<{handle} as std::io::{trait_name}>::{}",
         tcx.item_name(def_id)
     ))
 }
 
-fn is_file<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> bool {
+fn blocking_io_handle<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> Option<&'static str> {
     for _ in 0..4 {
         ty = ty.peel_refs();
         let ty::Adt(adt, args) = ty.kind() else {
-            return false;
+            return None;
         };
         if !paths::is_std_crate(tcx, adt.did().krate) {
-            return false;
+            return None;
         }
         let name = tcx.item_name(adt.did());
-        if name.as_str() == "File" {
-            return true;
+        let name = name.as_str();
+        if let Some(&(_, path)) = BLOCKING_IO_HANDLES
+            .iter()
+            .find(|&&(handle_name, _)| handle_name == name)
+        {
+            return Some(path);
         }
-        if !FILE_WRAPPERS.contains(&name.as_str()) {
-            return false;
+        if !FILE_WRAPPERS.contains(&name) {
+            return None;
         }
-        let Some(inner) = args.types().next() else {
-            return false;
-        };
-        ty = inner;
+        ty = args.types().next()?;
     }
-    false
+    None
 }
 
 pub fn is_blocking_offload(tcx: TyCtxt<'_>, def_id: DefId, models: &ActiveModels) -> bool {

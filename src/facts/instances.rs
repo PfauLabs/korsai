@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::program::{
-    GenericParam, InstanceArg, InstanceSet, ItemId, ItemKind, Program, TestInstance, TyArg,
+    GenericParam, InstanceArg, InstanceSet, ItemFlags, ItemId, ItemKind, Program, TestInstance,
+    TyArg,
 };
 use super::tree::{NodeKind, Tree};
 use crate::wire::{CanonicalKey, CrateFacts, WireArgKind, WireTyArg};
@@ -44,7 +45,12 @@ pub(super) fn instance_sets(program: &Program) -> HashMap<GenericParam, Instance
             TyArg::Opaque => set.open = true,
             TyArg::Param(source) if *source == instantiation.param => {}
             TyArg::Param(source) => {
-                if program.filled_by_dispatch(source.owner) || program.used_outside(source.owner) {
+                if is_own_trait_impl(program, source.owner, instantiation.param.owner) {
+                    // `impl<K, V> Clone for Map<K, V>` re-states the type's own parameters in
+                    // its header and methods; it does not supply new concrete instantiations.
+                } else if program.filled_by_dispatch(source.owner)
+                    || program.used_outside(source.owner)
+                {
                     set.open = true;
                 } else {
                     edges
@@ -90,6 +96,31 @@ fn owned_by(program: &Program, param: GenericParam, kind: ItemKind) -> bool {
     program
         .item(param.owner)
         .is_some_and(|item| item.kind == kind)
+}
+
+/// The workspace type that `owner` declares parameters for: a type itself, or an inherent
+/// `impl` block of that type.
+fn target_type(program: &Program, owner: ItemId) -> Option<ItemId> {
+    let item = program.item(owner)?;
+    match item.kind {
+        ItemKind::Type => Some(owner),
+        ItemKind::Impl if !item.flags.contains(ItemFlags::TRAIT_IMPL) => item.parent,
+        _ => None,
+    }
+}
+
+/// Whether `source_owner` is a trait `impl` block whose `Self` type is the same type as
+/// `target_owner` (e.g. `impl<K, V> Clone for LayeredHashMap<K, V>` or `Default` calling
+/// `Self::new`). Its own impl parameters merely repeat the type's parameters.
+fn is_own_trait_impl(program: &Program, source_owner: ItemId, target_owner: ItemId) -> bool {
+    let Some(target_ty) = target_type(program, target_owner) else {
+        return false;
+    };
+    program.item(source_owner).is_some_and(|item| {
+        item.kind == ItemKind::Impl
+            && item.flags.contains(ItemFlags::TRAIT_IMPL)
+            && item.parent == Some(target_ty)
+    })
 }
 
 fn keep(list: &mut BTreeMap<u64, InstanceArg>, hash: u64, arg: InstanceArg) -> bool {

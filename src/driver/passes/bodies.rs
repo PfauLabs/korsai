@@ -15,8 +15,8 @@ use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, InferKind, Visitor};
 use rustc_hir::{
-    self as hir, AmbigArg, BinOpKind, BodyId, Expr, ExprField, ExprKind, FnRetTy, HirId, PatExpr,
-    PatExprKind, PatField, PatKind, QPath,
+    self as hir, AmbigArg, BinOpKind, BodyId, Expr, ExprField, ExprKind, FnRetTy, HirId,
+    ImplicitSelfKind, PatExpr, PatExprKind, PatField, PatKind, QPath,
 };
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
@@ -49,9 +49,16 @@ pub fn collect<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>) -> Vec<RawB
             continue;
         };
         let body = tcx.hir_body_owned_by(owner);
+        let abstract_self = abstract_self_tag(tcx, decl, body);
         let mut print = Fingerprint::new(tcx, tcx.typeck(owner), &mut def_tokens);
-        for input in decl.inputs {
-            print.visit_ty_unambig(input);
+        for (index, input) in decl.inputs.iter().enumerate() {
+            if index == 0
+                && let Some(tag) = abstract_self
+            {
+                print.abstract_self_input(tag, input);
+            } else {
+                print.visit_ty_unambig(input);
+            }
         }
         match decl.output {
             FnRetTy::Return(output) => print.visit_ty_unambig(output),
@@ -67,6 +74,23 @@ pub fn collect<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>) -> Vec<RawB
         });
     }
     hashes
+}
+
+fn abstract_self_tag<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    decl: &hir::FnDecl<'tcx>,
+    body: &'tcx hir::Body<'tcx>,
+) -> Option<&'static str> {
+    let tag = match decl.implicit_self() {
+        ImplicitSelfKind::RefImm => "&self",
+        ImplicitSelfKind::RefMut => "&mut self",
+        ImplicitSelfKind::Imm | ImplicitSelfKind::Mut => "self",
+        ImplicitSelfKind::None => return None,
+    };
+    let PatKind::Binding(_, self_id, _, _) = body.params.first()?.pat.kind else {
+        return None;
+    };
+    (!hir_util::has_local_use_in_tail(tcx, self_id, &[], Some(body.value))).then_some(tag)
 }
 
 fn in_std_trait_impl(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
@@ -147,6 +171,24 @@ impl<'a, 'tcx> Fingerprint<'a, 'tcx> {
 
     fn finish(&mut self) -> (u64, u64) {
         self.frames.pop().map_or((0, 0), Frame::finish)
+    }
+
+    /// Hash an unused `&self`/`&mut self`/`self` receiver abstractly in `exact` so identical
+    /// cross-crate trait impl methods match, while keeping concrete `Self` in `near` so distinct
+    /// impls that only share literal-erased structure (e.g. `Command::examples`) do not collide.
+    fn abstract_self_input(&mut self, tag: &str, input: &'tcx hir::Ty<'tcx>) {
+        let mut exact_only = Frame::new();
+        exact_only.exact = exact_only
+            .exact
+            .field(b"abstract_self")
+            .field(tag.as_bytes());
+        let (exact_h, _) = exact_only.finish();
+        self.frames.push(Frame::new());
+        self.visit_ty_unambig(input);
+        let (_, near_h) = self.frames.pop().map_or((0, 0), Frame::finish);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.children.push((exact_h, near_h));
+        }
     }
 
     fn node(&mut self, visit: impl FnOnce(&mut Self)) {

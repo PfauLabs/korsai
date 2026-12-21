@@ -317,6 +317,22 @@ impl Unsegmenter<'_> {
         }
     }
 
+    fn error_text_helpers(
+        &self,
+        error_text_calls: &mut [crate::wire::RawErrorTextCall],
+        error_text_param_matches: &mut [crate::wire::RawErrorTextParamMatch],
+    ) {
+        for raw in error_text_calls {
+            self.site(&mut raw.module, &mut raw.holder);
+            self.key(&mut raw.callee);
+            self.key(&mut raw.producer);
+        }
+        for raw in error_text_param_matches {
+            self.site(&mut raw.module, &mut raw.holder);
+            self.key(&mut raw.callee);
+        }
+    }
+
     fn wrappers_and_traits(
         &self,
         forwarders: &mut [RawForwarder],
@@ -436,6 +452,8 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
         swallowed_errors,
         blocking_calls,
         error_text_matches,
+        error_text_calls,
+        error_text_param_matches,
         traits,
         trait_impls,
         derive_used,
@@ -493,6 +511,7 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
         error_text_matches,
         tuple_indexes,
     );
+    u.error_text_helpers(error_text_calls, error_text_param_matches);
     u.wrappers_and_traits(
         forwarders,
         accessors,

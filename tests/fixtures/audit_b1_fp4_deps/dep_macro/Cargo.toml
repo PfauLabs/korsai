@@ -1,0 +1,6 @@
+[package]
+name = "dep_macro"
+version = "0.1.0"
+edition = "2024"
+description = "dependency with macro-generated const-block items like bitflags"
+license = "MIT"

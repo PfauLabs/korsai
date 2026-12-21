@@ -432,7 +432,7 @@ pub fn apply(
 }
 
 fn read_file_directives(workspace: &Path, file: &str) -> Vec<Directive> {
-    // A file that cannot be read has no suppressions; its findings stay.
+    // Ignore unreadable files: a file that cannot be read has no suppressions; its findings stay.
     let Ok(text) = fs::read_to_string(workspace.join(file)) else {
         return Vec::new();
     };

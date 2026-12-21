@@ -1,0 +1,11 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+dep_in = { path = "../dep_in" }
+dep_out = { path = "../dep_out" }
+dep_macro = { path = "../dep_macro" }
+dep_clean = { path = "../dep_clean" }

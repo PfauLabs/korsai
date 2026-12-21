@@ -132,8 +132,8 @@ impl<'tcx> Collector<'tcx> for Definitions<'_> {
 }
 
 impl Definitions<'_> {
-    fn trait_impl(&mut self, cx: &Cx<'_, '_>, impl_did: LocalDefId) {
-        let impl_did = impl_did.to_def_id();
+    fn trait_impl(&mut self, cx: &Cx<'_, '_>, local_impl_did: LocalDefId) {
+        let impl_did = local_impl_did.to_def_id();
         let Some(trait_ref) = cx.tcx.impl_opt_trait_ref(impl_did) else {
             return;
         };
@@ -157,6 +157,7 @@ impl Definitions<'_> {
                 ty::Adt(adt, _) => cx.keys.key_for_def(adt.did()),
                 _ => None,
             },
+            cfg_gated: scan::has_cfg_gate(cx.tcx, local_impl_did),
         });
     }
 
@@ -213,7 +214,7 @@ impl Definitions<'_> {
             return;
         };
         if target_package == current
-            || !cx.tcx.visibility(def_id).is_public()
+            || !cx.tcx.effective_visibilities(()).is_reachable(def_id)
             || is_macro_support(cx.tcx, def_id, name.as_ref().map(Ident::as_str))
             || name.is_some_and(|ident| {
                 self.has_cfg_sibling(
@@ -432,7 +433,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             return;
         };
         if target_package == key.package
-            || !self.tcx.visibility(local_did).is_public()
+            || !self.tcx.effective_visibilities(()).is_reachable(local_did)
             || is_macro_support(self.tcx, local_did, Some(&key.name))
         {
             return;
@@ -703,9 +704,17 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                     !is_async
                         && hir_util::is_async_like(self.tcx, local_did, self.tcx.hir_body(*body)),
                 );
+                let exported_conversion_trait = is_exported_conversion_trait(
+                    self.tcx,
+                    impl_did,
+                    trait_impl,
+                    raw.flags.contains(ItemFlags::FROM_MACRO),
+                );
                 raw.flags.set(
                     ItemFlags::STRINGLY_ERROR,
-                    public && !ffi && errors::is_stringly_error_fn(self.tcx, local_did, is_async),
+                    (public || exported_conversion_trait)
+                        && !ffi
+                        && errors::is_stringly_error_fn(self.tcx, local_did, is_async),
                 );
             }
             self.out.items.push(raw);
@@ -728,6 +737,25 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         let mut flags = ItemFlags::EMPTY;
         flags.set(ItemFlags::EXPORTED, written.exported);
         flags.set(ItemFlags::FROM_MACRO, written.from_macro);
+        let doc_hidden =
+            std::iter::successors(Some(local_did.to_def_id()), |&did| self.tcx.opt_parent(did))
+                .any(|did| {
+                    self.tcx.is_doc_hidden(did)
+                        || matches!(self.tcx.def_kind(did), DefKind::Impl { of_trait: false })
+                            && matches!(
+                                self.tcx
+                                    .type_of(did)
+                                    .instantiate_identity()
+                                    .skip_normalization()
+                                    .kind(),
+                                ty::Adt(adt, _)
+                                    if std::iter::successors(Some(adt.did()), |&d| {
+                                        self.tcx.opt_parent(d)
+                                    })
+                                    .any(|d| self.tcx.is_doc_hidden(d))
+                            )
+                });
+        flags.set(ItemFlags::DOC_HIDDEN, doc_hidden);
         RawItem {
             visibility,
             vis_scope,
@@ -917,6 +945,33 @@ impl Definitions<'_> {
             .or_insert_with(|| lex_code_tokens(src));
         has_cfg_sibling_in_tokens(src, tokens, active_line, kind, name)
     }
+}
+
+fn is_exported_conversion_trait(
+    tcx: TyCtxt<'_>,
+    impl_did: DefId,
+    trait_impl: bool,
+    from_macro: bool,
+) -> bool {
+    trait_impl
+        && !from_macro
+        && impl_target_is_exported(tcx, impl_did)
+        && tcx.impl_opt_trait_ref(impl_did).is_some_and(|tr| {
+            let trait_ref = tr.instantiate_identity().skip_normalization();
+            let trait_did = trait_ref.def_id;
+            if tcx.is_diagnostic_item(rustc_span::sym::TryFrom, trait_did) {
+                // `TryFrom<String, Error = String>` / `TryFrom<&str, Error = &str>`
+                // returns ownership of the rejected input, not an error message.
+                !trait_ref
+                    .args
+                    .types()
+                    .nth(1)
+                    .is_some_and(|input| errors::is_string_type(tcx, input))
+            } else {
+                tcx.crate_name(trait_did.krate) == rustc_span::sym::core
+                    && tcx.item_name(trait_did).as_str() == "FromStr"
+            }
+        })
 }
 
 fn lex_code_tokens(src: &str) -> Vec<CodeToken> {
