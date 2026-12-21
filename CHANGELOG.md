@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Per-crate `[package.metadata.korsai]` overrides in workspace member `Cargo.toml` files (`exclude = true`, `ignore = [...]`, `exclude_paths`, `generated`, and `[package.metadata.korsai.rules.<name>]` `enabled = false` / `exclude_paths`), plus workspace-level `exclude_packages` and per-rule `exclude_packages` / `exclude_paths` under `[rules.<name>]`. Excluded packages stay in the whole-workspace call graph so cross-crate references remain accurate.
+
 ## [0.14.0] - 2026-12-21
 
 ### Added

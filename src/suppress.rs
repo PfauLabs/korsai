@@ -349,7 +349,7 @@ pub struct Outcome {
 pub fn apply(
     workspace: &Path,
     files: &BTreeSet<String>,
-    selected: &BTreeSet<Lint>,
+    is_active: impl Fn(&str, Lint) -> bool,
     diagnostics: Vec<Diagnostic>,
 ) -> Outcome {
     let mut to_read: BTreeSet<&str> = files.iter().map(String::as_str).collect();
@@ -410,7 +410,7 @@ pub fn apply(
                 Validity::Valid(rules) => {
                     let unused: Vec<&str> = rules
                         .iter()
-                        .filter(|&&(lint, used)| !used && selected.contains(&lint))
+                        .filter(|&&(lint, used)| !used && is_active(file, lint))
                         .map(|&(lint, _)| lint.name())
                         .collect();
                     if !unused.is_empty() {
@@ -573,7 +573,7 @@ mod tests {
             legit_if: String::new(),
             edits: Vec::new(),
         };
-        let outcome = apply(&dir, &files, &selected, vec![diag]);
+        let outcome = apply(&dir, &files, |_, lint| selected.contains(&lint), vec![diag]);
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(outcome.suppressed, 1);
         assert_eq!(outcome.kept, []);

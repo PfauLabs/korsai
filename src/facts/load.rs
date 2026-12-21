@@ -120,6 +120,13 @@ struct MetaTarget {
     required_features: Vec<String>,
 }
 
+/// A Cargo workspace member discovered via `cargo metadata`.
+pub struct WorkspaceMember {
+    pub name: String,
+    /// Manifest directory relative to the workspace root (`""` for the root package).
+    pub dir: String,
+}
+
 /// A workspace as Cargo sees it, found before anything is compiled.
 pub(super) struct CargoLocated {
     sysroot: PathBuf,
@@ -137,23 +144,29 @@ impl CargoLocated {
         &self.workspace_root
     }
 
-    /// The directory of the workspace member named `xtask`, relative to the workspace root:
-    /// by the cargo-xtask convention, the build and release scripts of the workspace, which
-    /// ship to no one. `None` without one, or when it is the root package.
-    pub(super) fn xtask_dir(&self) -> Option<String> {
+    /// Workspace member packages with their manifest directories relative to the workspace root.
+    pub(super) fn workspace_members(&self) -> Vec<WorkspaceMember> {
         let root = Path::new(&self.metadata.workspace_root);
-        self.metadata
+        let mut members: Vec<WorkspaceMember> = self
+            .metadata
             .packages
             .iter()
-            .find(|pkg| pkg.name == "xtask" && self.metadata.workspace_members.contains(&pkg.id))
-            .and_then(|pkg| {
-                Path::new(&pkg.manifest_path)
+            .filter(|pkg| self.metadata.workspace_members.contains(&pkg.id))
+            .filter_map(|pkg| {
+                let dir = Path::new(&pkg.manifest_path)
                     .parent()?
                     .strip_prefix(root)
-                    .ok()
+                    .ok()?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                Some(WorkspaceMember {
+                    name: pkg.name.clone(),
+                    dir,
+                })
             })
-            .map(|dir| dir.to_string_lossy().replace('\\', "/"))
-            .filter(|dir| !dir.is_empty())
+            .collect();
+        members.sort_by(|a, b| a.dir.cmp(&b.dir).then_with(|| a.name.cmp(&b.name)));
+        members
     }
 }
 

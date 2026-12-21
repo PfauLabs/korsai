@@ -118,8 +118,8 @@ fn whole(report: Report, act: &str) -> Result<Report, Error> {
 /// `--write-baseline` is given and some packages do not compile.
 pub fn check(configuration: &Configuration) -> Result<Report, Error> {
     let located = facts::locate(configuration)?;
-    let settings =
-        settings::Settings::load(configuration, located.workspace_root(), located.xtask_dir())?;
+    let members = located.workspace_members();
+    let settings = settings::Settings::load(configuration, located.workspace_root(), &members)?;
     let known = match &configuration.baseline {
         Some(path) => baseline::read(path)?,
         None => BTreeSet::new(),
@@ -153,21 +153,42 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
             (kept, Some(partial))
         }
     };
+    let file_packages: std::collections::BTreeMap<String, String> = program
+        .files
+        .iter()
+        .filter_map(|file| {
+            let pkg_id = program.tree.package_of(file.module)?;
+            let pkg_name = &program.tree.node(pkg_id)?.name;
+            Some((file.path.clone(), models::normalize_crate_name(pkg_name)))
+        })
+        .collect();
     let mut diagnostics = lints::check(&program, &selected, settings.options());
     diagnostics.retain(|diagnostic| {
         selected.contains(&diagnostic.lint)
-            && !diagnostic
-                .location
-                .as_ref()
-                .is_some_and(|location| settings.out_of_scope(&location.file))
+            && !diagnostic.location.as_ref().is_some_and(|location| {
+                let pkg = file_packages.get(&location.file).map(String::as_str);
+                settings.out_of_scope(&location.file, pkg)
+                    || settings.rule_excluded(diagnostic.lint, &location.file, pkg)
+            })
     });
     let files: BTreeSet<String> = program
         .files
         .iter()
-        .filter(|file| !settings.out_of_scope(&file.path))
+        .filter(|file| {
+            let pkg = file_packages.get(&file.path).map(String::as_str);
+            !settings.out_of_scope(&file.path, pkg)
+        })
         .map(|file| file.path.clone())
         .collect();
-    let outcome = suppress::apply(&settings.workspace, &files, &selected, diagnostics);
+    let outcome = suppress::apply(
+        &settings.workspace,
+        &files,
+        |file, lint| {
+            let pkg = file_packages.get(file).map(String::as_str);
+            selected.contains(&lint) && !settings.rule_excluded(lint, file, pkg)
+        },
+        diagnostics,
+    );
     let mut diagnostics = outcome.kept;
     let baselined = if let Some(path) = &configuration.write_baseline {
         baseline::write(path, &diagnostics)?;

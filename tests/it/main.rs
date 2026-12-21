@@ -9300,3 +9300,152 @@ fn non_cargo_driver_preserves_relative_paths_in_symlinked_sandbox() {
     let _ = fs::remove_dir_all(&real_repo);
     let _ = fs::remove_dir_all(&execroot);
 }
+
+fn write_per_crate_config_workspace(root: &Path) {
+    let write = |rel: &str, body: &str| {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    };
+    write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/stdlib\", \"crates/legacy\", \"crates/app\"]\nresolver = \"2\"\n",
+    );
+    write(
+        "crates/stdlib/Cargo.toml",
+        "[package]\nname = \"demo-stdlib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[package.metadata.korsai]\nignore = [\"bool-literal-argument\"]\n",
+    );
+    write(
+        "crates/stdlib/src/lib.rs",
+        concat!(
+            "// korsai-ignore-file[bool-literal-argument]: covered by crate config too\n",
+            "pub fn builtin_values(include_hidden: bool) -> usize { usize::from(include_hidden) }\n",
+            "pub fn silent_in_stdlib() { let _ = std::fs::metadata(\".\"); }\n",
+            "pub fn used_only_by_legacy() -> usize { 7 }\n",
+        ),
+    );
+    write(
+        "crates/legacy/Cargo.toml",
+        "[package]\nname = \"demo-legacy\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndemo-stdlib = { path = \"../stdlib\" }\n\n[package.metadata.korsai]\nexclude = true\n",
+    );
+    write(
+        "crates/legacy/src/lib.rs",
+        "pub fn legacy_entry() -> usize { let _ = std::fs::metadata(\".\"); demo_stdlib::used_only_by_legacy() }\n",
+    );
+    write(
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"demo-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndemo-stdlib = { path = \"../stdlib\" }\ndemo-legacy = { path = \"../legacy\" }\n",
+    );
+    write(
+        "crates/app/src/main.rs",
+        concat!(
+            "fn local_flag(enabled: bool) -> usize { usize::from(enabled) }\n",
+            "fn main() {\n",
+            "    let a = demo_stdlib::builtin_values(true);\n",
+            "    let b = local_flag(true);\n",
+            "    demo_stdlib::silent_in_stdlib();\n",
+            "    let c = demo_legacy::legacy_entry();\n",
+            "    println!(\"{a} {b} {c}\");\n",
+            "}\n",
+        ),
+    );
+}
+
+#[test]
+fn per_crate_package_metadata_and_rule_exclusions() {
+    use korsai::Lint;
+    let at = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("per-crate-cfg-{}-{at}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    write_per_crate_config_workspace(&root);
+
+    let cfg = Configuration {
+        root: root.clone(),
+        only: vec![
+            Lint::BoolLiteralArgument,
+            Lint::SilentError,
+            Lint::UnwiredCode,
+        ],
+        ..Configuration::default()
+    };
+    let report = korsai::check(&cfg).unwrap();
+
+    // `bool-literal-argument` is disabled in `demo-stdlib` via member `[package.metadata.korsai]`,
+    // but still fires in `demo-app`.
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.lint == Lint::BoolLiteralArgument && d.key.contains("builtin_values")),
+        "expected bool-literal-argument to be ignored in demo-stdlib: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.lint == Lint::BoolLiteralArgument && d.key.contains("local_flag")),
+        "expected bool-literal-argument to still fire in demo-app: {:?}",
+        report.diagnostics
+    );
+    // Other rules (`silent-error`) still fire in `demo-stdlib`.
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.lint == Lint::SilentError && d.key.contains("silent_in_stdlib")),
+        "expected silent-error to still fire in demo-stdlib: {:?}",
+        report.diagnostics
+    );
+    // `demo-legacy` has `exclude = true`: no diagnostics inside `crates/legacy/...`, yet its call
+    // to `demo_stdlib::used_only_by_legacy` still keeps that function live (no false unwired-code).
+    assert!(
+        !report.diagnostics.iter().any(|d| {
+            d.location
+                .as_ref()
+                .is_some_and(|loc| loc.file.starts_with("crates/legacy/"))
+        }),
+        "expected demo-legacy findings to be excluded: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.lint == Lint::UnwiredCode && d.key.contains("used_only_by_legacy")),
+        "expected excluded crate calls to keep cross-crate callees live: {:?}",
+        report.diagnostics
+    );
+    // The file-level `korsai-ignore-file[bool-literal-argument]` in `demo-stdlib` must not emit a
+    // false unused-suppression note while the rule is disabled for that package.
+    assert!(
+        report.notes.is_empty(),
+        "expected no false unused-suppression notes for package-ignored rule: {:?}",
+        report.notes
+    );
+
+    // Also verify central root `[workspace.metadata.korsai.rules.<rule>]` `exclude_packages`.
+    fs::write(
+        root.join("Cargo.toml"),
+        concat!(
+            "[workspace]\n",
+            "members = [\"crates/stdlib\", \"crates/legacy\", \"crates/app\"]\n",
+            "resolver = \"2\"\n\n",
+            "[workspace.metadata.korsai.rules.silent-error]\n",
+            "exclude_packages = [\"demo-stdlib\"]\n",
+        ),
+    )
+    .unwrap();
+    let report = korsai::check(&cfg).unwrap();
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.lint == Lint::SilentError && d.key.contains("silent_in_stdlib")),
+        "expected root per-rule exclude_packages to silence silent-error in demo-stdlib: {:?}",
+        report.diagnostics
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
