@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-21
+
 ### Fixed
 
 - `panic-reachable-from-pub` now identifies `unreachable!`, `todo!`, `unimplemented!`, and `assert*!` instead of the internal `core::panic!` they expand through, so `allow = ["unreachable"]` silences `unreachable!()` / `unreachable!("...")` (including inside macros) and `allow = ["panic"]` no longer silences `unreachable!`, `todo!("...")`, or `unimplemented!("...")`.
@@ -538,7 +540,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.14.2...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.14.3...HEAD
+[0.14.3]: https://github.com/PfauLabs/korsai/compare/v0.14.2...v0.14.3
 [0.14.2]: https://github.com/PfauLabs/korsai/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/PfauLabs/korsai/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/PfauLabs/korsai/compare/v0.13.0...v0.14.0
