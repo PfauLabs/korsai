@@ -89,6 +89,9 @@ impl<'tcx> Visitor<'tcx> for Finder<'_, 'tcx> {
 
 impl<'tcx> Finder<'_, 'tcx> {
     fn check(&mut self, expr: &'tcx Expr<'tcx>) {
+        if hir_util::is_macro_expansion(expr.span) {
+            return;
+        }
         let (callee, args) = match expr.kind {
             ExprKind::Call(callee, args) => (self.callee(callee), args),
             ExprKind::MethodCall(_, receiver, args, _) => {

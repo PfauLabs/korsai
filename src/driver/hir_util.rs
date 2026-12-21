@@ -145,6 +145,28 @@ pub fn is_include_expansion(span: Span) -> bool {
         )
 }
 
+/// Whether `span` was produced by a macro expansion (proc macro or `macro_rules!`),
+/// ignoring compiler desugarings (`async`, `.await`, `?`, `for`) and `include!`.
+pub fn is_macro_expansion(span: Span) -> bool {
+    expn_chain(span, 16).any(|expn| {
+        matches!(
+            expn.kind,
+            ExpnKind::Macro(MacroKind::Attr | MacroKind::Derive, _)
+        ) || matches!(
+            expn.kind,
+            ExpnKind::Macro(MacroKind::Bang, name) if name.as_str() != "include"
+        )
+    })
+}
+
+/// Whether `span` was produced by a `#[derive(...)]` macro from another crate.
+pub fn from_external_derive(span: Span) -> bool {
+    expn_chain(span, 16).any(|expn| {
+        matches!(expn.kind, ExpnKind::Macro(MacroKind::Derive, _))
+            && expn.macro_def_id.is_some_and(|did| !did.is_local())
+    })
+}
+
 /// A name that a proc macro wrote with the span of another token of its input
 /// (`quote_spanned!`), so the code looks written by hand: the source at the span does not
 /// read as the name. Names written by a `macro_rules!` keep an expansion span and are not

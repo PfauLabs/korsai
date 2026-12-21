@@ -9449,3 +9449,163 @@ fn per_crate_package_metadata_and_rule_exclusions() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+const MACRO_LEAK_PROC_MACRO_SRC: &str = r##"
+use proc_macro::TokenStream;
+
+#[proc_macro_attribute]
+pub fn fake_wasm_bindgen(_attr: TokenStream, mut item: TokenStream) -> TokenStream {
+    let shim: TokenStream = r#"
+        pub async fn __wasm_shim(cell: &std::cell::RefCell<u32>) -> u32 {
+            let guard = cell.borrow();
+            crate::yield_once().await;
+            *guard
+        }
+        pub fn __wasm_shim_capture(
+            cell: &std::cell::RefCell<u32>,
+        ) -> impl std::future::Future<Output = u32> + '_ {
+            let guard = cell.borrow();
+            async move {
+                crate::yield_once().await;
+                *guard
+            }
+        }
+        pub fn __wasm_spawn_shim() {
+            std::thread::spawn(|| -> Result<(), &'static str> { Err("boom") });
+        }
+    "#
+    .parse()
+    .unwrap();
+    item.extend(shim);
+    item
+}
+
+#[proc_macro_derive(FakeDerive)]
+pub fn fake_derive(_input: TokenStream) -> TokenStream {
+    r#"
+        impl Derived {
+            pub async fn derived_blocking(&self) -> std::io::Result<String> {
+                crate::yield_once().await;
+                std::fs::read_to_string("derived.txt")
+            }
+        }
+    "#
+    .parse()
+    .unwrap()
+}
+"##;
+
+const MACRO_LEAK_APP_SRC: &str = r#"
+use std::cell::RefCell;
+use std::sync::Mutex;
+
+pub async fn yield_once() {}
+
+pub struct WasmState;
+
+#[bind_macro::fake_wasm_bindgen]
+impl WasmState {
+    pub async fn clean_method(&self) {
+        yield_once().await;
+    }
+
+    pub async fn bad_user_guard_under_attr(&self, mu: &Mutex<u32>) -> u32 {
+        let guard = mu.lock().unwrap_or_else(|e| e.into_inner());
+        yield_once().await;
+        *guard
+    }
+
+    pub fn bad_user_spawn_under_attr(&self) {
+        std::thread::spawn(|| -> Result<(), &'static str> { Err("boom") });
+    }
+}
+
+macro_rules! gen_macro_held {
+    () => {
+        pub async fn macro_generated_held(cell: &RefCell<u32>) -> u32 {
+            let guard = cell.borrow();
+            yield_once().await;
+            *guard
+        }
+    };
+}
+gen_macro_held!();
+
+macro_rules! my_await {
+    ($fut:expr) => {
+        $fut.await
+    };
+}
+
+pub async fn bad_user_guard_across_macro_await(mu: &Mutex<u32>) -> u32 {
+    let guard = mu.lock().unwrap_or_else(|e| e.into_inner());
+    my_await!(yield_once());
+    *guard
+}
+
+macro_rules! gen_macro_spawn {
+    () => {
+        pub fn macro_generated_spawn() {
+            std::thread::spawn(|| -> Result<(), &'static str> { Err("boom") });
+        }
+    };
+}
+gen_macro_spawn!();
+
+#[derive(bind_macro::FakeDerive)]
+pub struct Derived;
+"#;
+
+#[test]
+fn macro_expanded_guards_tasks_and_derives_do_not_leak_while_user_code_stays_checked() {
+    let root = scratch_workspace("macro-expansion-leaks");
+    write_ws_file(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"bind-macro\", \"app\"]\nresolver = \"2\"\n",
+    );
+    write_ws_file(
+        &root,
+        "bind-macro/Cargo.toml",
+        "[package]\nname = \"bind-macro\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
+    );
+    write_ws_file(&root, "bind-macro/src/lib.rs", MACRO_LEAK_PROC_MACRO_SRC);
+    write_ws_file(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nbind-macro = { path = \"../bind-macro\" }\n",
+    );
+    write_ws_file(&root, "app/src/lib.rs", MACRO_LEAK_APP_SRC);
+
+    let held: BTreeSet<String> = reports(root.clone(), "held-across-await")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        held,
+        BTreeSet::from([
+            "app::WasmState::bad_user_guard_under_attr:std::sync::MutexGuard".to_owned(),
+            "app::bad_user_guard_across_macro_await:std::sync::MutexGuard".to_owned(),
+        ])
+    );
+
+    let detached: BTreeSet<String> = reports(root.clone(), "detached-fallible-task")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        detached,
+        BTreeSet::from(["app::WasmState::bad_user_spawn_under_attr".to_owned()])
+    );
+
+    let blocking: BTreeSet<String> = reports(root.clone(), "blocking-in-async")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert!(
+        blocking.is_empty(),
+        "expected external derive macro blocking call not to leak: {blocking:?}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

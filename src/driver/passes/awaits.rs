@@ -16,6 +16,7 @@ use korsai::models::schema::ActiveModels;
 use korsai::wire::{RawAwaitSite, RawHeldAcrossAwait};
 
 use crate::files::{FilePathCache, span_end};
+use crate::hir_util;
 use crate::keys::KeyBuilder;
 use crate::paths;
 
@@ -113,12 +114,10 @@ pub fn collect<'tcx>(
                     continue;
                 };
                 let guard_span = layout.field_tys[saved_local].source_info.span;
-                let (loc_span, file, line, column) = match paths.span_location(tcx, guard_span) {
-                    (Some(file), line, column) => (guard_span, file, line, column),
-                    _ => match &await_loc {
-                        Some(site) => (await_span, site.file.clone(), site.line, site.column),
-                        None => continue,
-                    },
+                let Some((loc_span, file, line, column)) =
+                    guard_location(tcx, paths, guard_span, await_span, await_loc.as_ref())
+                else {
+                    continue;
                 };
                 let key = GroupKey {
                     file,
@@ -152,6 +151,30 @@ pub fn collect<'tcx>(
             await_sites: value.await_sites.into_iter().collect(),
         })
         .collect()
+}
+
+/// Locates a saved guard local in the workspace, skipping guards synthesized by macros (such as
+/// `#[wasm_bindgen]` `async` shims) while keeping user-written guards held across macro-expanded
+/// `.await` sites.
+fn guard_location(
+    tcx: TyCtxt<'_>,
+    paths: &FilePathCache,
+    guard_span: rustc_span::Span,
+    await_span: rustc_span::Span,
+    await_loc: Option<&RawAwaitSite>,
+) -> Option<(rustc_span::Span, String, u32, u32)> {
+    if hir_util::is_macro_expansion(guard_span) {
+        return None;
+    }
+    if !guard_span.is_dummy()
+        && let (Some(file), line, column) = paths.span_location(tcx, guard_span)
+    {
+        return Some((guard_span, file, line, column));
+    }
+    if await_span.is_dummy() || hir_util::is_macro_expansion(await_span) {
+        return None;
+    }
+    await_loc.map(|site| (await_span, site.file.clone(), site.line, site.column))
 }
 
 /// Conservative pre-filter using already-computed HIR type-checking results to skip
