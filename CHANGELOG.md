@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-21
+
 ### Added
 
 - Per-crate `[package.metadata.korsai]` overrides in workspace member `Cargo.toml` files (`exclude = true`, `ignore = [...]`, `exclude_paths`, `generated`, and `[package.metadata.korsai.rules.<name>]` `enabled = false` / `exclude_paths`), plus workspace-level `exclude_packages` and per-rule `exclude_packages` / `exclude_paths` under `[rules.<name>]`. Excluded packages stay in the whole-workspace call graph so cross-crate references remain accurate.
@@ -524,7 +526,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.14.0...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/PfauLabs/korsai/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/PfauLabs/korsai/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/PfauLabs/korsai/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/PfauLabs/korsai/compare/v0.12.0...v0.12.1
