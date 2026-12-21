@@ -74,20 +74,6 @@ filegroup(
     ),
 )
 
-filegroup(
-    name = "driver_files",
-    srcs = [
-        "bin/korsai-driver{binary_ext}",
-    ] + glob(
-        [
-            "lib/*.so*",
-            "lib/*.dylib",
-            "bin/*.dll",
-        ],
-        allow_empty = True,
-    ),
-)
-
 rust_stdlib_filegroup(
     name = "rust_std",
     srcs = glob(
@@ -117,19 +103,12 @@ rust_toolchain(
 korsai_toolchain(
     name = "korsai_toolchain_impl",
     driver = "bin/korsai-driver{binary_ext}",
-    driver_files = [":driver_files"],
+    driver_files = [":rustc_lib"],
     korsai = "bin/korsai{binary_ext}",
-    rustc = "bin/rustc{binary_ext}",
-    target_triple = "{triple}",
 )
 """
 
 def _write_bundle_build(repository_ctx, triple):
-    if triple not in PLATFORMS:
-        fail("Unsupported korsai bundle triple '{}'. Supported: {}".format(
-            triple,
-            ", ".join(sorted(PLATFORMS.keys())),
-        ))
     plat = PLATFORMS[triple]
     repository_ctx.file(
         "BUILD.bazel",
@@ -141,15 +120,6 @@ def _write_bundle_build(repository_ctx, triple):
             stdlib_linkflags = repr(plat.stdlib_linkflags),
         ),
     )
-
-def _detect_bundle_triple(repository_ctx):
-    rustlib_dir = repository_ctx.path("lib/rustlib")
-    if not rustlib_dir.exists:
-        fail("Expected `lib/rustlib/<triple>` inside korsai bundle, but `{}` does not exist.".format(rustlib_dir))
-    entries = [entry.basename for entry in rustlib_dir.readdir() if entry.is_dir]
-    if len(entries) != 1:
-        fail("Expected exactly one target triple under `lib/rustlib/`, found: {}".format(entries))
-    return entries[0]
 
 def _korsai_bundle_repository_impl(repository_ctx):
     triple = repository_ctx.attr.triple
@@ -196,15 +166,14 @@ def _korsai_local_bundle_repository_impl(repository_ctx):
         for child in src.readdir():
             repository_ctx.symlink(child, child.basename)
 
-    triple = repository_ctx.attr.triple or _detect_bundle_triple(repository_ctx)
-    _write_bundle_build(repository_ctx, triple)
+    _write_bundle_build(repository_ctx, repository_ctx.attr.triple)
 
 korsai_local_bundle_repository = repository_rule(
     implementation = _korsai_local_bundle_repository_impl,
     local = True,
     attrs = {
         "path": attr.string(mandatory = True),
-        "triple": attr.string(default = ""),
+        "triple": attr.string(mandatory = True),
     },
 )
 

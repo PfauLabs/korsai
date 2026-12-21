@@ -27,6 +27,13 @@ def _host_triple(module_ctx):
         return "{}-pc-windows-msvc".format(cpu)
     fail("Unsupported host OS for korsai: {}".format(os_name))
 
+def _validate_triple(triple):
+    if triple not in PLATFORMS:
+        fail("Unsupported korsai triple '{}'. Supported: {}".format(
+            triple,
+            ", ".join(sorted(PLATFORMS.keys())),
+        ))
+
 def _korsai_extension_impl(module_ctx):
     downloads = []
     locals_ = []
@@ -47,11 +54,7 @@ def _korsai_extension_impl(module_ctx):
         tag = downloads[0]
         triples = tag.triples if tag.triples else sorted(PLATFORMS.keys())
         for triple in triples:
-            if triple not in PLATFORMS:
-                fail("Unsupported korsai triple '{}'. Supported: {}".format(
-                    triple,
-                    ", ".join(sorted(PLATFORMS.keys())),
-                ))
+            _validate_triple(triple)
             repo_name = "korsai_bundle_" + triple.replace("-", "_")
             korsai_bundle_repository(
                 name = repo_name,
@@ -72,11 +75,7 @@ def _korsai_extension_impl(module_ctx):
         if not bundle_path:
             fail("`korsai.local_bundle` requires either `path` or an environment variable set via `env_var`.")
         triple = tag.triple if tag.triple else _host_triple(module_ctx)
-        if triple not in PLATFORMS:
-            fail("Unsupported korsai triple '{}'. Supported: {}".format(
-                triple,
-                ", ".join(sorted(PLATFORMS.keys())),
-            ))
+        _validate_triple(triple)
         repo_name = "korsai_bundle_local"
         korsai_local_bundle_repository(
             name = repo_name,

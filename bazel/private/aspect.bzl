@@ -107,21 +107,18 @@ def _expand_rustc_flags(ctx, raw_flags):
 
 def _korsai_aspect_impl(target, ctx):
     dep_korsai_infos = _collect_parent_korsai_infos(ctx)
-    passthrough = KorsaiInfo(
-        facts = depset(transitive = [d.facts for d in dep_korsai_infos]),
-        srcs = depset(transitive = [d.srcs for d in dep_korsai_infos]),
-        workspace_libs = depset(transitive = [d.workspace_libs for d in dep_korsai_infos]),
-        workspace_deps = depset(transitive = [d.workspace_deps for d in dep_korsai_infos]),
-        own_features = [],
-        own_rustc_flags = [],
-    )
-
-    if not _is_workspace_target(target.label) or _is_skipped_by_tags(ctx):
-        return [passthrough]
-
-    crate = _crate_info_for_target(target)
+    crate = None
+    if _is_workspace_target(target.label) and not _is_skipped_by_tags(ctx):
+        crate = _crate_info_for_target(target)
     if crate == None:
-        return [passthrough]
+        return [KorsaiInfo(
+            facts = depset(transitive = [d.facts for d in dep_korsai_infos]),
+            srcs = depset(transitive = [d.srcs for d in dep_korsai_infos]),
+            workspace_libs = depset(transitive = [d.workspace_libs for d in dep_korsai_infos]),
+            workspace_deps = depset(transitive = [d.workspace_deps for d in dep_korsai_infos]),
+            own_features = [],
+            own_rustc_flags = [],
+        )]
 
     rust_toolchain = ctx.toolchains[rust_common.toolchain_type]
     korsai_tc = ctx.toolchains["@korsai//bazel:toolchain_type"]
@@ -206,7 +203,6 @@ def _korsai_aspect_impl(target, ctx):
         artifact = _artifact_for_extern(dep_crate)
         externs.append((extern_name, artifact))
         direct_dep_files.append(artifact)
-        search_dirs_set[artifact.dirname] = True
         if dep_info != None:
             transitive_dep_sets.append(dep_info.transitive_metadata_outputs)
             transitive_dep_sets.append(dep_info.transitive_proc_macro_outputs)
@@ -217,7 +213,6 @@ def _korsai_aspect_impl(target, ctx):
         artifact = _artifact_for_extern(dep_crate)
         externs.append((extra.name, artifact))
         direct_dep_files.append(artifact)
-        search_dirs_set[artifact.dirname] = True
 
     transitive_dep_files = depset(direct_dep_files, transitive = transitive_dep_sets)
     for f in transitive_dep_files.to_list():
@@ -242,6 +237,7 @@ def _korsai_aspect_impl(target, ctx):
     # Assemble process_wrapper + korsai-driver arguments.
     pw_args = ctx.actions.args()
     pw_args.add("--subst", "pwd=${pwd}")
+    extra_input_sets = []
 
     if build_info != None:
         if build_info.out_dir != None:
@@ -258,7 +254,7 @@ def _korsai_aspect_impl(target, ctx):
                 pw_args.add("--arg-file", build_info.flags)
             build_inputs.append(build_info.flags)
         if getattr(build_info, "compile_data", None) != None:
-            transitive_dep_sets.append(build_info.compile_data)
+            extra_input_sets.append(build_info.compile_data)
 
     for env_file in getattr(crate, "rustc_env_files", []):
         pw_args.add("--env-file", env_file)
@@ -322,7 +318,7 @@ def _korsai_aspect_impl(target, ctx):
             crate.compile_data,
             transitive_dep_files,
             rust_toolchain.all_files,
-        ] + transitive_dep_sets,
+        ] + extra_input_sets,
     )
 
     ctx.actions.run(
@@ -346,9 +342,10 @@ def _korsai_aspect_impl(target, ctx):
             if dep_crate != None and dep_crate.name != pkg:
                 direct_edges.append(struct(package = pkg, dep = dep_crate.name))
 
+    all_facts = depset([facts_file], transitive = [d.facts for d in dep_korsai_infos])
     return [
         KorsaiInfo(
-            facts = depset([facts_file], transitive = [d.facts for d in dep_korsai_infos]),
+            facts = all_facts,
             srcs = depset(transitive = [crate.srcs] + [d.srcs for d in dep_korsai_infos]),
             workspace_libs = transitive_libs,
             workspace_deps = depset(direct_edges, transitive = [d.workspace_deps for d in dep_korsai_infos]),
@@ -356,7 +353,7 @@ def _korsai_aspect_impl(target, ctx):
             own_rustc_flags = all_rustc_flags,
         ),
         OutputGroupInfo(
-            korsai_facts = depset([facts_file], transitive = [d.facts for d in dep_korsai_infos]),
+            korsai_facts = all_facts,
         ),
     ]
 

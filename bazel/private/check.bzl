@@ -134,23 +134,42 @@ def _cli_args(ctx, manifest_path, baseline_path):
 def _shell_quote(value):
     return "'" + value.replace("'", "'\"'\"'") + "'"
 
-def _korsai_test_impl(ctx):
+def _prepare_check(ctx, use_short_path):
     facts, srcs, workspace_deps = _collect_inputs(ctx)
     korsai_tc = ctx.toolchains["@korsai//bazel:toolchain_type"]
 
     manifest_file = ctx.actions.declare_file(ctx.label.name + ".korsai-manifest.json")
-    fact_short_paths = [f.short_path for f in facts]
+    fact_paths = [f.short_path if use_short_path else f.path for f in facts]
     ctx.actions.write(
         output = manifest_file,
         content = json.encode({
             "version": 1,
-            "facts": fact_short_paths,
+            "facts": fact_paths,
             "workspace": _workspace_metadata(ctx, workspace_deps),
         }),
     )
 
-    baseline_path = ctx.file.baseline.short_path if ctx.file.baseline else None
-    cli_args = _cli_args(ctx, manifest_file.short_path, baseline_path)
+    manifest_path = manifest_file.short_path if use_short_path else manifest_file.path
+    baseline_path = None
+    if ctx.file.baseline:
+        baseline_path = ctx.file.baseline.short_path if use_short_path else ctx.file.baseline.path
+    cli_args = _cli_args(ctx, manifest_path, baseline_path)
+
+    direct_files = [manifest_file]
+    if ctx.file.config:
+        if ctx.file.config.short_path != "korsai.toml":
+            fail("{}: `config` must be a root `korsai.toml` (e.g. `//:korsai.toml`), got `{}`.".format(
+                ctx.label,
+                ctx.file.config.short_path,
+            ))
+        direct_files.append(ctx.file.config)
+    if ctx.file.baseline:
+        direct_files.append(ctx.file.baseline)
+
+    return korsai_tc, facts, srcs, direct_files, cli_args
+
+def _korsai_test_impl(ctx):
+    korsai_tc, facts, srcs, direct_files, cli_args = _prepare_check(ctx, use_short_path = True)
 
     is_windows = korsai_tc.korsai.basename.endswith(".exe")
     if is_windows:
@@ -176,19 +195,8 @@ def _korsai_test_impl(ctx):
             is_executable = True,
         )
 
-    direct_runfiles = [korsai_tc.korsai, manifest_file]
-    if ctx.file.config:
-        if ctx.file.config.short_path != "korsai.toml":
-            fail("{}: `config` must be a root `korsai.toml` (e.g. `//:korsai.toml`), got `{}`.".format(
-                ctx.label,
-                ctx.file.config.short_path,
-            ))
-        direct_runfiles.append(ctx.file.config)
-    if ctx.file.baseline:
-        direct_runfiles.append(ctx.file.baseline)
-
     runfiles = ctx.runfiles(
-        files = direct_runfiles + facts,
+        files = [korsai_tc.korsai] + direct_files + facts,
         transitive_files = srcs,
     )
     return [DefaultInfo(executable = runner, runfiles = runfiles)]
@@ -202,23 +210,9 @@ korsai_test = rule(
 )
 
 def _korsai_check_impl(ctx):
-    facts, srcs, workspace_deps = _collect_inputs(ctx)
-    korsai_tc = ctx.toolchains["@korsai//bazel:toolchain_type"]
-
-    manifest_file = ctx.actions.declare_file(ctx.label.name + ".korsai-manifest.json")
-    fact_paths = [f.path for f in facts]
-    ctx.actions.write(
-        output = manifest_file,
-        content = json.encode({
-            "version": 1,
-            "facts": fact_paths,
-            "workspace": _workspace_metadata(ctx, workspace_deps),
-        }),
-    )
+    korsai_tc, facts, srcs, direct_files, cli_args = _prepare_check(ctx, use_short_path = False)
 
     ok_file = ctx.actions.declare_file(ctx.label.name + ".korsai.ok")
-    baseline_path = ctx.file.baseline.path if ctx.file.baseline else None
-    cli_args = _cli_args(ctx, manifest_file.path, baseline_path)
 
     pw_args = ctx.actions.args()
     pw_args.add("--touch-file", ok_file)
@@ -226,20 +220,9 @@ def _korsai_check_impl(ctx):
     pw_args.add(korsai_tc.korsai)
     pw_args.add_all(cli_args)
 
-    direct_inputs = [manifest_file]
-    if ctx.file.config:
-        if ctx.file.config.short_path != "korsai.toml":
-            fail("{}: `config` must be a root `korsai.toml` (e.g. `//:korsai.toml`), got `{}`.".format(
-                ctx.label,
-                ctx.file.config.short_path,
-            ))
-        direct_inputs.append(ctx.file.config)
-    if ctx.file.baseline:
-        direct_inputs.append(ctx.file.baseline)
-
     ctx.actions.run(
         executable = ctx.executable._process_wrapper,
-        inputs = depset(direct_inputs + facts, transitive = [srcs]),
+        inputs = depset(direct_files + facts, transitive = [srcs]),
         tools = [korsai_tc.korsai],
         outputs = [ok_file],
         arguments = [pw_args],
