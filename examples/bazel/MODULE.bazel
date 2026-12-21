@@ -1,0 +1,22 @@
+module(
+    name = "korsai_bazel_example",
+    version = "0.0.0",
+)
+
+bazel_dep(name = "rules_rust", version = "0.76.1")
+bazel_dep(name = "korsai")
+
+local_path_override(
+    module_name = "korsai",
+    path = "../..",
+)
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(edition = "2024")
+use_repo(rust, "rust_toolchains")
+register_toolchains("@rust_toolchains//:all")
+
+korsai = use_extension("@korsai//bazel:extensions.bzl", "korsai")
+korsai.local_bundle(env_var = "KORSAI_LOCAL_BUNDLE")
+use_repo(korsai, "korsai_toolchains")
+register_toolchains("@korsai_toolchains//:all")

@@ -1,0 +1,1 @@
+common:korsai --extra_toolchains=@korsai_toolchains//rust:all

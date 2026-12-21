@@ -7,3 +7,7 @@ tests/fixtures/**/Cargo.lock
 !tests/fixtures/inert_library/Cargo.lock
 __pycache__/
 .claude/
+/bazel-*
+examples/bazel/bazel-*
+MODULE.bazel.lock
+examples/bazel/MODULE.bazel.lock

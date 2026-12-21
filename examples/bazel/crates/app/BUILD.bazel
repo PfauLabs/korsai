@@ -1,0 +1,18 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "app",
+    srcs = ["src/main.rs"],
+    edition = "2024",
+    proc_macro_deps = ["//crates/macros"],
+    visibility = ["//visibility:public"],
+    deps = ["//crates/core_lib"],
+)
+
+rust_test(
+    name = "integration_test",
+    srcs = ["tests/integration.rs"],
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = ["//crates/core_lib"],
+)

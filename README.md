@@ -59,7 +59,9 @@ korsai fix --dry-run          # preview mechanical fixes verified by cargo check
 ```
 
 <details>
-<summary><b>Nix, Cargo, manual Windows ZIP &amp; CLI flags</b></summary>
+<summary><b>Bazel (<code>rules_rust</code>), Nix, Cargo, manual Windows ZIP &amp; CLI flags</b></summary>
+
+**Bazel (`rules_rust`, Bzlmod):** `korsai` ships a Bazel module (`korsai_aspect`, `korsai_test`, `korsai_check`, and toolchain extension) that extracts per-crate facts in parallel without Cargo. See [`docs/bazel.md`](docs/bazel.md) and [`examples/bazel/`](examples/bazel/).
 
 **Nix (binary cache via Cachix):**
 
