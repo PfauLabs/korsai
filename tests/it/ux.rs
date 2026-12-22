@@ -1011,6 +1011,27 @@ fn module_cycle_is_silenced_at_the_declaration_of_a_member() {
         assert_eq!(found(&silenced), BTreeSet::new(), "{lib}");
         assert_eq!((silenced.suppressed, notes(&silenced)), (1, Vec::new()));
     }
+    let both = write_package(
+        "fx",
+        &[
+            ("src/lib.rs", "pub mod exprs;\npub mod types;\n"),
+            (
+                "src/main.rs",
+                &format!("{ignore}\nmod exprs;\nmod types;\nfn main() {{ exprs::expr(1); }}\n"),
+            ),
+            (
+                "src/exprs.rs",
+                "pub fn expr(depth: u32) -> u32 {\n    if depth == 0 { 0 } else { crate::types::ty(depth - 1) }\n}\n",
+            ),
+            (
+                "src/types.rs",
+                "pub fn ty(depth: u32) -> u32 {\n    crate::exprs::expr(depth)\n}\n",
+            ),
+        ],
+    );
+    let both = cli(&both, &["--only=module-cycle"]).unwrap().1;
+    assert_eq!(found(&both), BTreeSet::new());
+    assert_eq!(both.suppressed, 1);
     let elsewhere = run(&format!(
         "pub mod exprs;\npub mod types;\n{ignore}\npub mod other {{}}\n"
     ));

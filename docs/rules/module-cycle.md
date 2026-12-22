@@ -40,7 +40,7 @@ warning[module-cycle]: 2 modules in `net` use each other in a circle
 
 ## When the finding is wrong
 
-If the finding's `legit if:` holds, suppress inline with a reason. The comment works at the reported use and on the `mod` item of any module in the cycle; one is enough. `// korsai-ignore-file[module-cycle]: <reason>` in either file works too:
+If the finding's `legit if:` holds, suppress inline with a reason. The comment works at the reported use and on the `mod` item of any module in the cycle; one is enough. `// korsai-ignore-file[module-cycle]: <reason>` works too, in the file of the reported use or in one with such a `mod` item:
 
 ```rust
 // korsai-ignore[module-cycle]: the grammar is recursive

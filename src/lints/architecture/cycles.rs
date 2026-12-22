@@ -270,6 +270,7 @@ fn diagnostic(
     let mut declarations: Vec<Location> = members
         .iter()
         .filter_map(|member| program.module_declarations.get(member))
+        .flatten()
         .map(|(file, at)| Location::at(file.clone(), at.line, at.column))
         .collect();
     declarations.sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));

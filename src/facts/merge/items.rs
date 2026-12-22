@@ -49,7 +49,8 @@ impl Merger {
                     self.program
                         .module_declarations
                         .entry(node)
-                        .or_insert_with(|| declared.clone());
+                        .or_default()
+                        .insert(declared.clone());
                 }
                 if let Some((ref file_path, span_lines)) = module.inline_in_file {
                     inline_mods
