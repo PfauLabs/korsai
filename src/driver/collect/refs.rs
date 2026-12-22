@@ -43,6 +43,7 @@ impl<'tcx> Collector<'tcx> for References {
         flags.set(RefFlags::FOREIGN_MACRO, foreign_macro);
         flags.set(RefFlags::DEBUG_ONLY, cx.scope.debug_only());
         flags.set(RefFlags::IN_ASYNC, cx.scope.in_async());
+        flags.set(RefFlags::IN_DROP, cx.scope.in_drop());
         self.references.push(RawRef {
             file: site.file,
             line: site.line,

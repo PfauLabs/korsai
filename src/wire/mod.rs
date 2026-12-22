@@ -12,7 +12,7 @@ pub use hash::{StableHash, canonicalize, facts_file_name};
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 64;
+pub const WIRE_VERSION: u32 = 65;
 
 macro_rules! define_flags {
     (
@@ -119,6 +119,8 @@ define_flags! {
         /// Executed inside an `async fn`, `async` block, or `async` closure (as opposed to the
         /// synchronous preamble of an `ASYNC_LIKE` function before its `async` block).
         const IN_ASYNC = 1 << 4;
+        /// Written inside an `impl Drop`.
+        const IN_DROP = 1 << 5;
     }
 }
 
@@ -434,6 +436,7 @@ mod tests {
             RefFlags::FOREIGN_MACRO,
             RefFlags::DEBUG_ONLY,
             RefFlags::IN_ASYNC,
+            RefFlags::IN_DROP,
         ];
         let mut combined = RefFlags::EMPTY;
         for flag in all {
@@ -441,8 +444,8 @@ mod tests {
             assert_eq!(RefFlags::from_bits(flag.bits()), Some(flag));
         }
         assert_eq!(RefFlags::from_bits(combined.bits()), Some(combined));
-        assert_eq!(combined.bits(), (1 << 5) - 1);
-        assert_eq!(RefFlags::from_bits(1 << 5), None);
+        assert_eq!(combined.bits(), (1 << 6) - 1);
+        assert_eq!(RefFlags::from_bits(1 << 6), None);
         assert_eq!(RefFlags::from_bits(u8::MAX), None);
         assert!(combined.intersects(RefFlags::TEST | RefFlags::FOREIGN_MACRO));
         combined.set(RefFlags::TEST, false);
