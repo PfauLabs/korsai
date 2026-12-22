@@ -15,7 +15,7 @@ type Defined = (Option<String>, u32);
 
 /// The `bin:<name>`-style segment a non-library target's facts start with, read off its root
 /// module (the driver records the crate root first).
-fn target_segment(krate: &CrateFacts) -> Option<&str> {
+pub(super) fn target_segment(krate: &CrateFacts) -> Option<&str> {
     match krate.modules.first().map(|root| root.path.as_slice()) {
         Some([segment]) if segment.contains(':') => Some(segment),
         _ => None,
@@ -97,9 +97,17 @@ pub(super) fn fold_targets(crates: &mut [CrateFacts]) {
 
     for (krate, segment) in crates.iter_mut().zip(to_unsegment) {
         if let Some(segment) = segment {
-            unsegment_crate(krate, &segment);
+            rekey_crate(krate, Some(&segment), None);
         }
     }
+}
+
+/// Makes `krate`, a test build of the crate `package`, name its own items the way that crate's
+/// normal build does: under the same package and leading `segment` (`None` for a library).
+pub(super) fn adopt_harness(krate: &mut CrateFacts, package: &str, segment: Option<&str>) {
+    let own_segment = target_segment(krate).map(str::to_owned);
+    rekey_crate(krate, own_segment.as_deref(), Some((package, segment)));
+    package.clone_into(&mut krate.package);
 }
 
 fn unsegment_path(path: &mut Vec<String>, segment: &str) {
@@ -114,18 +122,35 @@ fn unsegment_key(key: &mut CanonicalKey, package: &str, segment: &str) {
     }
 }
 
-struct Unsegmenter<'a> {
+/// Moves a target's own items out of its leading segment and, with `target`, into another
+/// package and segment.
+struct Rekeyer<'a> {
     package: &'a str,
-    segment: &'a str,
+    segment: Option<&'a str>,
+    target: Option<(&'a str, Option<&'a str>)>,
 }
 
-impl Unsegmenter<'_> {
+impl Rekeyer<'_> {
     fn path(&self, path: &mut Vec<String>) {
-        unsegment_path(path, self.segment);
+        if let Some(segment) = self.segment {
+            unsegment_path(path, segment);
+        }
+        if let Some((_, Some(segment))) = self.target {
+            path.insert(0, segment.to_owned());
+        }
     }
 
     fn key(&self, key: &mut CanonicalKey) {
-        unsegment_key(key, self.package, self.segment);
+        self.owned(&mut key.package, &mut key.module);
+    }
+
+    fn owned(&self, package: &mut String, path: &mut Vec<String>) {
+        if package == self.package {
+            self.path(path);
+            if let Some((target, _)) = self.target {
+                target.clone_into(package);
+            }
+        }
     }
 
     fn keys(&self, list: &mut [CanonicalKey]) {
@@ -247,11 +272,7 @@ impl Unsegmenter<'_> {
             WireLayer::Module {
                 package: owner,
                 path,
-            } => {
-                if owner == self.package {
-                    self.path(path);
-                }
-            }
+            } => self.owned(owner, path),
         }
     }
 
@@ -432,7 +453,11 @@ impl Unsegmenter<'_> {
     }
 }
 
-fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
+fn rekey_crate(
+    krate: &mut CrateFacts,
+    segment: Option<&str>,
+    target: Option<(&str, Option<&str>)>,
+) {
     let CrateFacts {
         wire_version: _,
         package,
@@ -481,9 +506,10 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
         bound_sites,
         json_accesses,
     } = krate;
-    let u = Unsegmenter {
+    let u = Rekeyer {
         package: package.as_str(),
         segment,
+        target,
     };
 
     for module in modules {

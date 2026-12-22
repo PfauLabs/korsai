@@ -19,6 +19,7 @@ mod access;
 mod attrs;
 mod blocking;
 mod collect;
+mod discover;
 mod errors;
 mod extract;
 mod files;
@@ -45,7 +46,8 @@ use korsai::BUG_REPORT_URL;
 use korsai::models::schema::ActiveModels;
 use korsai::wire::{TargetInfo, WIRE_VERSION, WorkspacePlan};
 
-use crate::files::normalize_lexical;
+use crate::discover::Discovery;
+use crate::files::{FilePathCache, normalize_lexical};
 
 const BUILD_SYSROOT: &str = env!("KORSAI_BUILD_SYSROOT");
 
@@ -65,11 +67,21 @@ struct DefaultCallbacks;
 
 impl Callbacks for DefaultCallbacks {}
 
+/// Where the unit's plan comes from.
+enum PlanSource {
+    /// `KORSAI_PLAN`, matched to the unit.
+    File {
+        plan: WorkspacePlan,
+        target: TargetInfo,
+    },
+    /// The compiler session itself (`--korsai-discover`).
+    Discover(Discovery),
+}
+
 struct ExtractCallbacks {
     root: PathBuf,
-    plan: WorkspacePlan,
+    plan: PlanSource,
     models: ActiveModels,
-    target: TargetInfo,
     is_test_harness: bool,
     facts_file: PathBuf,
 }
@@ -80,12 +92,23 @@ impl Callbacks for ExtractCallbacks {
     }
 
     fn after_analysis(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
+        let discovered;
+        let (plan, target) = match &self.plan {
+            PlanSource::File { plan, target } => (plan, target),
+            PlanSource::Discover(discovery) => {
+                let paths = FilePathCache::new(&self.root);
+                discovered = discovery
+                    .plan(tcx, &paths, self.is_test_harness)
+                    .unwrap_or_else(|error| tcx.dcx().fatal(format!("korsai-driver: {error}")));
+                (&discovered.0, &discovered.1)
+            }
+        };
         let mut facts = extract::extract(
             tcx,
             &self.root,
-            &self.plan,
+            plan,
             &self.models,
-            &self.target,
+            target,
             self.is_test_harness,
         );
         facts.wire_version = WIRE_VERSION;
@@ -94,7 +117,11 @@ impl Callbacks for ExtractCallbacks {
             // next run extracts it again instead of trusting a missing file.
             tcx.dcx().fatal(format!("korsai-driver: {error}"));
         }
-        Compilation::Continue
+        match self.plan {
+            PlanSource::File { .. } => Compilation::Continue,
+            // The facts took the place of the metadata, which rustc must not write over them.
+            PlanSource::Discover(_) => Compilation::Stop,
+        }
     }
 }
 
@@ -115,6 +142,14 @@ fn track_driver(sess: &Session) {
 
 fn main() -> ExitCode {
     let mut rustc_args = driver_args(std::env::args().collect());
+    let discover = match discover::take_flags(&mut rustc_args) {
+        Ok(discover) => discover,
+        Err(error) => {
+            eprintln!("korsai-driver: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let extracts = discover.is_some() || std::env::var_os("KORSAI_PLAN").is_some();
     let inspected_args = expand_argfiles(&rustc_args);
 
     let probe = is_probe(&inspected_args);
@@ -126,17 +161,14 @@ fn main() -> ExitCode {
         rustc_args.push(sysroot);
     }
 
-    let callbacks = match load_context(&inspected_args, probe) {
+    let callbacks = match load_context(&inspected_args, probe, discover) {
         Ok(callbacks) => callbacks,
         Err(error) => {
             eprintln!("korsai-driver: {error}");
             return ExitCode::FAILURE;
         }
     };
-    if !probe
-        && std::env::var_os("KORSAI_PLAN").is_some()
-        && !has_flag(&inspected_args, "--cap-lints")
-    {
+    if !probe && extracts && !has_flag(&inspected_args, "--cap-lints") {
         // `#![deny(warnings)]`, `-D warnings` or a lint new in korsai's nightly
         // must not stop the analysis of code that compiles with the user's rustc,
         // and capping at `allow` lets rustc skip running its own lint passes
@@ -213,10 +245,17 @@ fn explicit_facts_out() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>, String> {
+fn load_context(
+    args: &[String],
+    probe: bool,
+    discover: Option<Vec<String>>,
+) -> Result<Option<ExtractCallbacks>, String> {
     // Skip Cargo probe calls (`rustc -vV`, `--print ...`, `--crate-name ___`).
     if probe {
         return Ok(None);
+    }
+    if let Some(third_party) = discover {
+        return discover_context(args, third_party).map(Some);
     }
     let Some(plan_path) = std::env::var_os("KORSAI_PLAN") else {
         return Ok(None);
@@ -229,19 +268,7 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
     })?;
     let plan: WorkspacePlan = serde_json::from_slice(&bytes)
         .map_err(|e| format!("failed to parse workspace plan: {e}"))?;
-    let models = match std::env::var_os("KORSAI_MODELS") {
-        Some(models_path) => {
-            let bytes = fs::read(&models_path).map_err(|e| {
-                format!(
-                    "failed to read crate models `{}`: {e}",
-                    Path::new(&models_path).display()
-                )
-            })?;
-            serde_json::from_slice::<ActiveModels>(&bytes)
-                .map_err(|e| format!("failed to parse crate models: {e}"))?
-        }
-        None => ActiveModels::default(),
-    };
+    let models = load_models()?;
 
     let is_test_harness = is_test_build(args);
     let crate_name = flag_value(args, "--crate-name");
@@ -250,10 +277,7 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
     };
     // Build tools run rustc in the workspace root (or Bazel execroot), and the plan names each
     // target relative to it, so that the plan is the same in every checkout of the workspace.
-    let Some(root) = std::env::current_dir()
-        .ok()
-        .and_then(|dir| korsai::wire::canonicalize(&dir).ok())
-    else {
+    let Some(root) = working_root() else {
         return Ok(None);
     };
     let joined_src = root.join(&source_path);
@@ -293,11 +317,41 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
     Ok(Some(ExtractCallbacks {
         facts_file: explicit_out.unwrap_or_else(|| facts_file_path(args, &target)),
         root,
-        plan,
+        plan: PlanSource::File { plan, target },
         models,
-        target,
         is_test_harness,
     }))
+}
+
+fn discover_context(args: &[String], third_party: Vec<String>) -> Result<ExtractCallbacks, String> {
+    let source = find_source_arg(args).ok_or("`--korsai-discover` found no crate root")?;
+    let discovery = Discovery::new(third_party, args, &source.to_string_lossy())
+        .map_err(|error| error.to_string())?;
+    Ok(ExtractCallbacks {
+        root: working_root().ok_or("cannot resolve the working directory")?,
+        facts_file: discovery.facts_file.clone(),
+        plan: PlanSource::Discover(discovery),
+        models: load_models()?,
+        is_test_harness: is_test_build(args),
+    })
+}
+
+fn working_root() -> Option<PathBuf> {
+    let dir = std::env::current_dir().ok()?;
+    korsai::wire::canonicalize(&dir).ok()
+}
+
+fn load_models() -> Result<ActiveModels, String> {
+    let Some(models_path) = std::env::var_os("KORSAI_MODELS") else {
+        return Ok(ActiveModels::default());
+    };
+    let bytes = fs::read(&models_path).map_err(|e| {
+        format!(
+            "failed to read crate models `{}`: {e}",
+            Path::new(&models_path).display()
+        )
+    })?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("failed to parse crate models: {e}"))
 }
 
 fn is_test_build(args: &[String]) -> bool {

@@ -11,3 +11,4 @@ __pycache__/
 examples/bazel/bazel-*
 MODULE.bazel.lock
 examples/bazel/MODULE.bazel.lock
+examples/buck2/buck-out

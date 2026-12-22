@@ -1,0 +1,55 @@
+load("@korsai//buck2:toolchain.bzl", "korsai_rust_toolchain")
+load("@prelude//tests:test_toolchain.bzl", "noop_test_toolchain")
+load("@prelude//toolchains:cxx.bzl", "system_cxx_toolchain")
+load("@prelude//toolchains:genrule.bzl", "system_genrule_toolchain")
+load("@prelude//toolchains:python.bzl", "system_python_bootstrap_toolchain")
+load("@prelude//toolchains:remote_test_execution.bzl", "remote_test_execution_toolchain")
+load("@prelude//toolchains:rust.bzl", "system_rust_toolchain")
+
+system_cxx_toolchain(
+    name = "cxx",
+    visibility = ["PUBLIC"],
+)
+
+system_genrule_toolchain(
+    name = "genrule",
+    visibility = ["PUBLIC"],
+)
+
+system_python_bootstrap_toolchain(
+    name = "python_bootstrap",
+    visibility = ["PUBLIC"],
+)
+
+remote_test_execution_toolchain(
+    name = "remote_test_execution",
+    visibility = ["PUBLIC"],
+)
+
+noop_test_toolchain(
+    name = "test",
+    visibility = ["PUBLIC"],
+)
+
+toolchain_alias(
+    name = "rust",
+    actual = select({
+        "DEFAULT": ":rust_stable",
+        "korsai//buck2:enabled": ":rust_korsai",
+    }),
+    visibility = ["PUBLIC"],
+)
+
+system_rust_toolchain(
+    name = "rust_stable",
+    default_edition = "2024",
+    # Stable Rust has no `-Z` flags.
+    nightly_features = False,
+)
+
+# A real project downloads the bundle with `korsai_bundle`; see docs/buck2.md.
+korsai_rust_toolchain(
+    name = "rust_korsai",
+    bundle = "root//:korsai_bundle",
+    default_edition = "2024",
+)

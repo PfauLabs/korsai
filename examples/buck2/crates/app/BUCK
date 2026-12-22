@@ -1,0 +1,18 @@
+rust_binary(
+    name = "app",
+    srcs = ["src/main.rs"],
+    named_deps = {"doubling": "//crates/core_lib:core_lib"},
+    deps = [
+        "//crates/macros:macros",
+        "//third-party/labels:labels",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "integration-test",
+    srcs = ["tests/integration.rs"],
+    crate_root = "tests/integration.rs",
+    visibility = ["PUBLIC"],
+    deps = ["//crates/core_lib:core_lib"],
+)

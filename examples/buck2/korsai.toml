@@ -1,0 +1,2 @@
+# Generated sources that Buck2 writes are not ours to fix.
+generated = ["buck-out/**"]

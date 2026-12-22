@@ -59,9 +59,11 @@ korsai fix --dry-run          # preview mechanical fixes verified by cargo check
 ```
 
 <details>
-<summary><b>Bazel (<code>rules_rust</code>), Nix, Cargo, manual Windows ZIP &amp; CLI flags</b></summary>
+<summary><b>Bazel (<code>rules_rust</code>), Buck2, Nix, Cargo, manual Windows ZIP &amp; CLI flags</b></summary>
 
 **Bazel (`rules_rust`, Bzlmod):** `korsai` ships a Bazel module (`korsai_aspect`, `korsai_test`, `korsai_check`, and toolchain extension) that extracts per-crate facts in parallel without Cargo. See [`docs/bazel.md`](docs/bazel.md) and [`examples/bazel/`](examples/bazel/).
+
+**Buck2:** `korsai_test` checks your Rust targets with `buck2 test -c korsai.enabled=true`, without Cargo. See [`docs/buck2.md`](docs/buck2.md) and [`examples/buck2/`](examples/buck2/).
 
 **Nix (binary cache via Cachix):**
 

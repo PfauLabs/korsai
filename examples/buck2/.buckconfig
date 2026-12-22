@@ -1,0 +1,31 @@
+[cells]
+  root = .
+  prelude = prelude
+  toolchains = toolchains
+  korsai = korsai
+  none = none
+
+[cell_aliases]
+  config = prelude
+  ovr_config = prelude
+  fbcode = none
+  fbsource = none
+  fbcode_macros = none
+  buck = none
+
+[external_cells]
+  prelude = bundled
+  korsai = git
+
+[external_cell_korsai]
+  git_origin = https://github.com/PfauLabs/korsai.git
+  # Put the commit of a korsai release here; scripts/test-buck2.sh uses this checkout instead.
+  commit_hash = 0000000000000000000000000000000000000000
+
+[parser]
+  target_platform_detector_spec = target:root//...->prelude//platforms:default \
+    target:prelude//...->prelude//platforms:default \
+    target:toolchains//...->prelude//platforms:default
+
+[build]
+  execution_platforms = prelude//platforms:default
