@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::facts::{
     BoundKind, GenericParam, InstanceArg, ItemId, ItemKind, NodeId, ParamDecl, Program,
-    TestInstance,
+    TestInstance, TyArg,
 };
 use crate::lints::report::{counted, handwritten, item_display, legit};
 use crate::lints::{Diagnostic, Lint, Location};
@@ -12,7 +12,8 @@ const MOST_TEST_TYPES: usize = 3;
 
 /// Type parameters of workspace functions and types that production code fills with one
 /// concrete type only, directly or through other generics. Fillers beside that type
-/// (`PhantomData`, marker types, `()` for a parameter of a type) do not count.
+/// (`PhantomData`, marker types without associated types or constants of their own, `()` for a
+/// parameter of a type) do not count.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut direct: HashMap<GenericParam, usize> = HashMap::new();
     for instantiation in &program.instantiations {
@@ -175,7 +176,8 @@ fn tests_fill_another_type(
     })
 }
 
-/// The other types that test code fills the parameter with, each with its first place.
+/// The other types that only test code fills the parameter with, each with its first place. A
+/// `--test` unit compiles the production code too.
 fn test_types(
     program: &Program,
     param: GenericParam,
@@ -185,9 +187,22 @@ fn test_types(
     let Some(uses) = program.test_instances.get(&param) else {
         return Vec::new();
     };
+    let in_production: HashSet<&str> = program
+        .instantiations
+        .iter()
+        .filter(|instantiation| instantiation.param == param)
+        .filter_map(|instantiation| match &instantiation.arg {
+            TyArg::Type { text, .. } => Some(text.as_str()),
+            TyArg::Param(_) | TyArg::Opaque => None,
+        })
+        .collect();
     let mut found: Vec<&TestInstance> = uses
         .values()
-        .filter(|used| used.text != only.text && ignored.iter().all(|arg| arg.text != used.text))
+        .filter(|used| {
+            used.text != only.text
+                && ignored.iter().all(|arg| arg.text != used.text)
+                && !in_production.contains(used.text.as_str())
+        })
         .collect();
     found.sort_by(|a, b| (&a.path, a.line, &a.text).cmp(&(&b.path, b.line, &b.text)));
     found

@@ -55,6 +55,8 @@ const PASSES: [&str; 32] = [
     "write",
 ];
 
+const UNWRAPS: [&str; 2] = ["expect", "unwrap"];
+
 const OVERWRITES: [&str; 5] = ["replace", "set", "store", "swap", "take"];
 
 pub struct Wrappers {
@@ -83,6 +85,7 @@ enum Lending {
 struct Effects {
     ops: BTreeMap<String, Op>,
     lending: Lending,
+    unwraps: bool,
     computes: bool,
     disqualified: bool,
 }
@@ -275,6 +278,7 @@ impl<'tcx> Visitor<'tcx> for EffectsVisitor<'_, 'tcx> {
                 let parameter = self.func.is_param(callee);
                 let name = last_name(callee);
                 self.effects.computes |= !parameter && !PASSES.contains(&name);
+                self.effects.unwraps |= UNWRAPS.contains(&name);
                 if parameter {
                     self.effects.lending = Lending::Parameter;
                 }
@@ -321,6 +325,7 @@ impl<'tcx> Function<'_, 'tcx> {
         effects: &mut Effects,
     ) {
         effects.computes |= !PASSES.contains(&name);
+        effects.unwraps |= UNWRAPS.contains(&name);
         if !OVERWRITES.contains(&name) {
             return;
         }
@@ -579,6 +584,7 @@ impl<'tcx> Function<'_, 'tcx> {
             arg_map,
             instance: self.instance(args_of),
             stripped,
+            never_returns: crate::hir_util::never_returns(self.tcx, self.def_id),
         })
     }
 
@@ -721,6 +727,7 @@ impl<'tcx> Function<'_, 'tcx> {
             copied: copied.into_iter().collect(),
             stored: stored.into_iter().collect(),
             to_read,
+            unwraps: effects.unwraps,
         })
     }
 }

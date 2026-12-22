@@ -302,6 +302,7 @@ impl Merger {
                             column: raw.column,
                             closure_output: raw.closure_output,
                             forwarded_only: raw.forwarded_only,
+                            picks_items: raw.picks_items,
                         });
                 }
             }

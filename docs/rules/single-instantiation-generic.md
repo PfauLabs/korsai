@@ -17,7 +17,7 @@ fn run() -> u32 {
 ```
 
 - **Whole-workspace type tracking:** Collects explicit and inferred type arguments across production code (including binaries and examples) from calls, expressions, struct literals, `let` annotations, signatures, fields, consts/statics, type aliases, and `impl` headers, following pass-through generic chains (`fn wrap<T>(x: T) { relay(x) }`).
-- **Trivial & test arguments:** `PhantomData`, fieldless/variantless markers filling no other parameter, and `()`/`!` on type parameters do not count beside a real type (on functions, `()` counts as real; parameters filled only by one of these are still reported). Concrete types supplied directly by tests, `#[cfg(test)]`, or `[dev-dependencies]`-only crates count as a second type, except fieldless test fakes (named in evidence).
+- **Trivial & test arguments:** `PhantomData`, fieldless/variantless markers filling no other parameter (unless the parameter is bounded by a trait with associated types or constants, such as `R: Request` with `Request::METHOD`), and `()`/`!` on type parameters do not count beside a real type (on functions, `()` counts as real; parameters filled only by one of these are still reported). Concrete types supplied directly by tests, `#[cfg(test)]`, or `[dev-dependencies]`-only crates count as a second type, except fieldless test fakes (named in evidence).
 
 ## Example
 

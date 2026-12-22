@@ -275,6 +275,7 @@ impl Merger {
                     arg_map: raw.arg_map.clone(),
                     instance: raw.instance,
                     stripped: raw.stripped,
+                    never_returns: raw.never_returns,
                 })
             })
             .collect();
@@ -317,6 +318,7 @@ impl Merger {
                 copied: resolve_ids(&raw.copied),
                 stored: resolve_ids(&raw.stored),
                 to_read: raw.to_read,
+                unwraps: raw.unwraps,
             });
         }
         let read: HashSet<ItemId> = wrappers

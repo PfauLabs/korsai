@@ -12,7 +12,7 @@ pub use hash::{StableHash, canonicalize, facts_file_name};
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 68;
+pub const WIRE_VERSION: u32 = 69;
 
 macro_rules! define_flags {
     (
@@ -154,7 +154,8 @@ define_flags! {
         /// An associated function without `self` that returns `Self` (or `Result`/`Option` of it).
         const CONSTRUCTOR = 1 << 2;
         /// The body checks its input: it branches, builds a `None` or an `Err`, or, for a
-        /// constructor, returns `Option` or `Result` of `Self`.
+        /// constructor, returns `Option` or `Result` of `Self` or changes its input first
+        /// (`ids.sort()`, `name.to_lowercase()`).
         const VALIDATES = 1 << 3;
         /// The body is more than one expression over a field of `self`: it has control flow or a
         /// closure, calls a function or method that is neither on such a field nor a constructor

@@ -17,6 +17,7 @@ use rustc_hir::{
     ItemKind, MatchSource, PatKind, StmtKind, UnOp,
 };
 use rustc_middle::hir::nested_filter;
+use rustc_middle::ty::adjustment::{Adjust, AutoBorrow, AutoBorrowMutability};
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{Span, sym};
 
@@ -38,6 +39,25 @@ const STD_LOCKS: [&str; 3] = [
     "std::sync::Mutex::lock",
     "std::sync::RwLock::read",
     "std::sync::RwLock::write",
+];
+
+/// Standard library methods that give another value than they are called on, as a constructor
+/// does to hold values of one form only.
+const NORMALIZERS: [&str; 14] = [
+    "abs",
+    "clamp",
+    "max",
+    "min",
+    "replace",
+    "rem_euclid",
+    "to_ascii_lowercase",
+    "to_ascii_uppercase",
+    "to_lowercase",
+    "to_uppercase",
+    "trim",
+    "trim_end",
+    "trim_matches",
+    "trim_start",
 ];
 
 /// Adds this unit's layer functions and their types to `facts` (production units only).
@@ -84,7 +104,8 @@ pub fn extract<'tcx>(
         flags.set(LayerFnFlags::CONSTRUCTOR, constructor);
         flags.set(
             LayerFnFlags::VALIDATES,
-            checks_input(tcx, owner) || (constructor && is_fallible(tcx, owner)),
+            checks_input(tcx, owner)
+                || (constructor && (is_fallible(tcx, owner) || changes_input(tcx, owner))),
         );
         flags.set(LayerFnFlags::OWN_WORK, does_own_work(tcx, owner, adt));
         facts.layer_fns.push(RawLayerFn {
@@ -136,7 +157,7 @@ fn conversions(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>) -> Vec<RawConversion>
             .iter()
             .filter_map(|did| did.as_local())
             .filter(|&did| tcx.def_kind(did) == DefKind::AssocFn)
-            .any(|did| checks_input(tcx, did));
+            .any(|did| checks_input(tcx, did) || changes_input(tcx, did));
         found.push(RawConversion {
             target,
             via,
@@ -194,6 +215,102 @@ impl<'tcx> Visitor<'tcx> for InputCheck<'tcx> {
             },
             _ => false,
         };
+        intravisit::walk_expr(self, expr);
+    }
+}
+
+/// Whether the body changes a parameter before it uses it, so what it builds holds more than
+/// what it was given: `ids.sort()`, `limit = limit.max(1)`, `Self(name.to_lowercase())`. A
+/// changed copy does not count beside `Self(name)`, which stores the parameter as it came.
+fn changes_input(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
+    let body = tcx.hir_body_owned_by(owner);
+    let mut finder = InputChange {
+        tcx,
+        typeck: tcx.typeck(owner),
+        params: body.params,
+        in_place: false,
+        copy: false,
+        stored_as_is: false,
+    };
+    finder.visit_body(body);
+    finder.in_place || finder.copy && !finder.stored_as_is
+}
+
+struct InputChange<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    params: &'tcx [hir::Param<'tcx>],
+    in_place: bool,
+    copy: bool,
+    stored_as_is: bool,
+}
+
+impl<'tcx> InputChange<'tcx> {
+    /// A parameter passed by value, or a field of one.
+    fn is_owned_param(&self, mut expr: &'tcx Expr<'tcx>) -> bool {
+        while let ExprKind::Field(base, _) = expr.kind {
+            expr = base;
+        }
+        self.is_param(expr) && !self.typeck.expr_ty(expr).is_ref()
+    }
+
+    fn is_param(&self, expr: &Expr<'_>) -> bool {
+        let ExprKind::Path(hir::QPath::Resolved(None, path)) = expr.kind else {
+            return false;
+        };
+        matches!(path.res, Res::Local(id) if self.params.iter().any(|param| param.pat.hir_id == id))
+    }
+
+    /// A chain of method calls and field reads that starts at a parameter.
+    fn is_from_param(&self, mut expr: &'tcx Expr<'tcx>) -> bool {
+        while let ExprKind::MethodCall(_, base, ..)
+        | ExprKind::Field(base, _)
+        | ExprKind::AddrOf(_, _, base)
+        | ExprKind::Unary(UnOp::Deref, base) = expr.kind
+        {
+            expr = base;
+        }
+        self.is_param(expr)
+    }
+
+    fn builds_struct(&self, callee: &Expr<'_>) -> bool {
+        let ExprKind::Path(ref qpath) = callee.kind else {
+            return false;
+        };
+        matches!(
+            self.typeck.qpath_res(qpath, callee.hir_id),
+            Res::SelfCtor(_) | Res::Def(DefKind::Ctor(CtorOf::Struct, _), _)
+        )
+    }
+
+    fn borrows_mutably(&self, expr: &Expr<'_>) -> bool {
+        self.typeck.expr_adjustments(expr).iter().any(|adjustment| {
+            matches!(
+                adjustment.kind,
+                Adjust::Borrow(AutoBorrow::Ref(AutoBorrowMutability::Mut { .. }))
+            )
+        })
+    }
+}
+
+impl<'tcx> Visitor<'tcx> for InputChange<'tcx> {
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        match expr.kind {
+            ExprKind::Assign(place, ..)
+            | ExprKind::AssignOp(_, place, _)
+            | ExprKind::AddrOf(_, hir::Mutability::Mut, place) => {
+                self.in_place |= self.is_owned_param(place);
+            }
+            ExprKind::MethodCall(_, receiver, ..) => {
+                self.in_place |= self.is_owned_param(receiver) && self.borrows_mutably(receiver);
+                self.copy |= is_std_method(self.tcx, self.typeck, expr, &NORMALIZERS)
+                    && self.is_from_param(receiver);
+            }
+            ExprKind::Call(callee, [value]) if self.is_param(value) => {
+                self.stored_as_is |= self.builds_struct(callee);
+            }
+            _ => {}
+        }
         intravisit::walk_expr(self, expr);
     }
 }
@@ -696,14 +813,7 @@ impl<'tcx> Reader<'_, 'tcx> {
     }
 
     fn is_std_method(&self, call: &Expr<'_>, names: &[&str]) -> bool {
-        self.typeck
-            .type_dependent_def_id(call.hir_id)
-            .is_some_and(|did| {
-                matches!(
-                    self.tcx.crate_name(did.krate).as_str(),
-                    "core" | "alloc" | "std"
-                ) && names.contains(&self.tcx.item_name(did).as_str())
-            })
+        is_std_method(self.tcx, self.typeck, call, names)
     }
 
     fn is_wrapping_ctor(&self, callee: &Expr<'_>) -> bool {
@@ -721,6 +831,21 @@ impl<'tcx> Reader<'_, 'tcx> {
             .any(|item| self.tcx.is_lang_item(variant, item) || self.tcx.is_lang_item(ctor, item))
             && !self.keys.is_workspace_def(ctor)
     }
+}
+
+/// A call of a standard library method that `names` lists.
+fn is_std_method(
+    tcx: TyCtxt<'_>,
+    typeck: &TypeckResults<'_>,
+    call: &Expr<'_>,
+    names: &[&str],
+) -> bool {
+    typeck
+        .type_dependent_def_id(call.hir_id)
+        .is_some_and(|did| {
+            matches!(tcx.crate_name(did.krate).as_str(), "core" | "alloc" | "std")
+                && names.contains(&tcx.item_name(did).as_str())
+        })
 }
 
 fn peel_drop_temps<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {

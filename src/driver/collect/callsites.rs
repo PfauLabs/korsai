@@ -100,6 +100,12 @@ impl<'tcx> Collector<'tcx> for CallSites {
             let Ok(code) = tcx.sess.source_map().span_to_snippet(arg.span) else {
                 continue;
             };
+            // `let signed = false; to_ty(signed)` says what the value means.
+            if matches!(via, BoolArgVia::Local)
+                && code.trim_start_matches('_') == ident.name.as_str().trim_start_matches('_')
+            {
+                continue;
+            }
             let Ok(param_index) = u32::try_from(param_index) else {
                 continue;
             };

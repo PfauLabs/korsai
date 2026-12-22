@@ -158,6 +158,7 @@ impl Merger {
                         lookup: raw.lookup.clone(),
                         macro_body,
                         closure: raw.closure,
+                        declared: raw.declared,
                     });
                 }
             }
