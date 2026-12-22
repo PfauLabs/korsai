@@ -59,6 +59,9 @@ pub struct RawModule {
     pub generated: bool,
     pub inline_in_file: Option<(String, usize)>,
     pub test_only: bool,
+    /// The file and place of its `mod` item; `None` for a crate root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared: Option<(String, WirePoint)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -2,7 +2,7 @@
 //! `// korsai-ignore[<rule>, ...]: <reason>` covers the next line of code, or its own line
 //! when it follows code, and `// korsai-ignore-file[<rule>]: <reason>` covers the whole file.
 //! A finding is silenced at its location or at one of its declarations (the field of a
-//! `field-leak`, the `impl Index` of a panic in `index`).
+//! `field-leak`, a `mod` item of a `module-cycle`, the `impl Index` of a panic in `index`).
 //! The older `// korsai: allow(<rule>) — <reason>` and, in a file's header,
 //! `//! korsai: allow(<rule>) — <reason>` still work, with a note naming the new form.
 //! A comment without a rule, with an unknown rule or without a reason is ignored with a note.

@@ -12,7 +12,7 @@ use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::{ExpnKind, MacroKind, Symbol, sym};
 
 use korsai::models::schema::ActiveModels;
-use korsai::wire::{CanonicalKey, RawModule, Role, TargetInfo};
+use korsai::wire::{CanonicalKey, RawModule, Role, TargetInfo, WirePoint};
 
 use crate::files::{FilePathCache, file_stats, span_line_count};
 use crate::hir_util;
@@ -161,6 +161,7 @@ impl CrateScan {
                 generated: root_generated,
                 inline_in_file: None,
                 test_only,
+                declared: None,
             }],
             module_files: root_file.into_iter().collect(),
         };
@@ -294,6 +295,8 @@ impl CrateScan {
         let own_file = inner_file
             .as_ref()
             .filter(|inner| decl_file.as_ref() != Some(*inner));
+        let (declared_in, line, column) = paths.span_location(tcx, item.span);
+        let declared = declared_in.map(|file| (file, WirePoint { line, column }));
         let raw = if let Some(abs) = own_file {
             let (lines, generated) = file_stats(abs);
             self.module_files.extend(inner_rel.clone());
@@ -304,6 +307,7 @@ impl CrateScan {
                 generated,
                 inline_in_file: None,
                 test_only,
+                declared,
             }
         } else {
             let inline_in_file = decl_rel.map(|rel| (rel, span_line_count(source_map, item.span)));
@@ -314,6 +318,7 @@ impl CrateScan {
                 generated: false,
                 inline_in_file,
                 test_only,
+                declared,
             }
         };
         self.modules.push(raw);

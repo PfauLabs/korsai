@@ -576,6 +576,7 @@ mod tests {
                 generated: false,
                 inline_in_file: None,
                 test_only: false,
+                declared: None,
             }],
             items: vec![RawItem {
                 key: CanonicalKey {
