@@ -134,6 +134,15 @@ pub struct HeldAcrossAwaitModel {
     pub types: BTreeSet<String>,
 }
 
+/// Model rules for `single-impl-trait`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SingleImplModel {
+    /// Traits whose subtraits the framework takes as `dyn Trait` only, so the one type that
+    /// implements such a subtrait cannot stand in for it (`salsa::Database`).
+    pub dyn_supertraits: BTreeSet<String>,
+}
+
 macro_rules! impl_rule_section {
     ($ty:ty { $($field:ident),+ $(,)? }) => {
         impl $ty {
@@ -188,6 +197,7 @@ impl_rule_section!(ConfigModel {
 });
 impl_rule_section!(PassthroughModel { locks });
 impl_rule_section!(HeldAcrossAwaitModel { types });
+impl_rule_section!(SingleImplModel { dyn_supertraits });
 
 macro_rules! define_model_containers {
     ($($section:ident : $ty:ty),+ $(,)?) => {
@@ -278,4 +288,5 @@ define_model_containers!(
     config: ConfigModel,
     passthrough: PassthroughModel,
     held_across_await: HeldAcrossAwaitModel,
+    single_impl: SingleImplModel,
 );

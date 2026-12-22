@@ -588,6 +588,7 @@ pub struct RawBlockingCall {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct RawTraitInfo {
     pub key: CanonicalKey,
     pub file: Option<String>,
@@ -597,6 +598,9 @@ pub struct RawTraitInfo {
     pub exported: bool,
     pub has_members: bool,
     pub is_supertrait: bool,
+    /// A framework takes the trait as `dyn Trait` only, as salsa does with a database trait.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub used_as_dyn: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

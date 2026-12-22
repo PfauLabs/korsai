@@ -12,6 +12,10 @@ use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt};
 
 use korsai::wire::{CanonicalKey, StableHash, TargetInfo, WireItemKind, WorkspacePlan};
 
+mod moved;
+
+use moved::MovedBodies;
+
 pub struct KeyBuilder<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     current_package: &'a str,
@@ -21,6 +25,7 @@ pub struct KeyBuilder<'a, 'tcx> {
     lib_crate_to_package: HashMap<&'a str, &'a str>,
     key_cache: RefCell<HashMap<DefId, Option<CanonicalKey>>>,
     module_path_cache: RefCell<HashMap<DefId, Vec<String>>>,
+    pub moved: MovedBodies,
 }
 
 impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
@@ -38,6 +43,7 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
             lib_crate_to_package,
             key_cache: RefCell::new(HashMap::new()),
             module_path_cache: RefCell::new(HashMap::new()),
+            moved: MovedBodies::new(tcx),
         }
     }
 
@@ -106,10 +112,14 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
     }
 
     /// The nearest item with a key that holds `def_id` (closures and nested functions speak
-    /// for the item they are written in).
+    /// for the item they are written in, and a moved body for its function).
     pub fn holder(&self, def_id: DefId) -> Option<CanonicalKey> {
         let mut cursor = Some(def_id);
         while let Some(def_id) = cursor {
+            let def_id = def_id
+                .as_local()
+                .and_then(|local| self.moved.written_for(local))
+                .map_or(def_id, LocalDefId::to_def_id);
             if let Some(key) = self.key_for_def(def_id) {
                 return Some(key);
             }

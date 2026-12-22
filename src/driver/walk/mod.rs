@@ -467,6 +467,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 body,
                 ..
             } => {
+                if let Some(inner) = self.keys.moved.body_of(def_id) {
+                    self.moved_body(inner);
+                    return;
+                }
                 self.function(def_id, key.map(Rc::as_ref), FnOwner::Free, sig.decl, *body);
                 intravisit::walk_generics(self, generics);
                 intravisit::walk_fn_decl(self, sig.decl);
@@ -514,6 +518,25 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             }
             _ => {}
         }
+    }
+
+    /// The signature and the body as written of a function that a macro turned into a wrapper.
+    /// The wrapper does work of its own (a cache), so it is no forwarder of what the body calls:
+    /// the function goes to the collectors without a key.
+    fn moved_body(&mut self, inner: LocalDefId) {
+        let ItemKind::Fn {
+            sig,
+            generics,
+            body,
+            ..
+        } = self.tcx.hir_expect_item(inner).kind
+        else {
+            return;
+        };
+        self.function(inner, None, FnOwner::Free, sig.decl, body);
+        intravisit::walk_generics(self, generics);
+        intravisit::walk_fn_decl(self, sig.decl);
+        self.body(inner, body);
     }
 
     fn impl_item(&mut self, impl_item: &'tcx hir::ImplItem<'tcx>, trait_impl: bool) {
@@ -1139,7 +1162,9 @@ impl<'tcx> GeneratedUses<'_, 'tcx> {
 impl<'tcx> Visitor<'tcx> for GeneratedUses<'_, 'tcx> {
     fn visit_nested_item(&mut self, id: hir::ItemId) {
         let item = self.tcx.hir_item(id);
-        if self.scan.synthetic.contains(&item.owner_id.def_id) {
+        let def_id = item.owner_id.def_id;
+        // The walk reads a moved body as the body of its function.
+        if self.scan.synthetic.contains(&def_id) || self.keys.moved.written_for(def_id).is_some() {
             return;
         }
         let outer = self.typeck;

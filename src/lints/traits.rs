@@ -46,7 +46,7 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
     let uses = Uses::new(program);
     let mut diagnostics = Vec::new();
     for info in &program.traits {
-        if !info.has_members || info.is_supertrait {
+        if !info.has_members || info.is_supertrait || info.used_as_dyn {
             continue;
         }
         let Some(item) = program.item(info.item) else {
