@@ -310,7 +310,8 @@ pub fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
 }
 
 /// Phrases that say the error is dropped on purpose.
-const INTENT: [&str; 29] = [
+const INTENT: [&str; 30] = [
+    "discard",
     "ignore",
     "ignoring",
     "intentional",
@@ -538,14 +539,18 @@ pub fn is_benign_discarded_expr<'tcx>(
                 && typeck
                     .type_dependent_def_id(expr.hir_id)
                     .is_some_and(|did| {
-                        paths::lookup_call(
-                            tcx,
-                            Some(typeck),
-                            did,
-                            expr,
-                            &models.silent_error.normal_err,
-                        )
-                        .is_some()
+                        // `results.remove(at)` hands out a stored `Result`; nothing just failed.
+                        (matches!(method, "remove" | "swap_remove")
+                            && hir_util::inherent_impl_adt(tcx, did)
+                                .is_some_and(|adt| tcx.is_diagnostic_item(sym::Vec, adt)))
+                            || paths::lookup_call(
+                                tcx,
+                                Some(typeck),
+                                did,
+                                expr,
+                                &models.silent_error.normal_err,
+                            )
+                            .is_some()
                     })
         }
         ExprKind::Call(callee, args) => paths::fn_def(typeck, callee).is_some_and(|did| {

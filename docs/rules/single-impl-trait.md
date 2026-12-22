@@ -11,7 +11,7 @@ Applies to internal traits (in binaries, `publish = false` crates, or traits unr
 - **Zero or one implementation:** Traits with no production `impl`, or one production `impl` and no test double.
 - **Monomorphic multi-impl traits:** Traits with multiple production `impl`s and no test double when production code reaches at most one `impl` (via trait-method calls, `Self`-typed calls, or bound sites) or every bound site (`T: Trait`, `impl Trait` argument, or `dyn Trait` coercion, including forwarded generics) receives the same `Self` type.
 - **Meaningful bounds only:** A `T: Trait` bound counts only if `T` reaches a trait call (directly or through a forwarded generic) or a `dyn Trait` coercion; dummy bounds like `fn touch<T: Trait>(_: &T)` do not count.
-- **Fieldless dummies excluded:** A fieldless type that fills only the trait's bound sites (dummy, no-op, or empty host) does not count beside a real type. With `count_test_impls = true`, types passed by tests to bound sites count too.
+- **Fieldless dummies excluded:** A fieldless type that fills only the trait's bound sites and whose methods only give a constant (dummy, no-op, or empty host) does not count beside a real type; one whose methods do work, such as a parser, does. With `count_test_impls = true`, types passed by tests to bound sites count too.
 
 ## Example
 

@@ -17,6 +17,12 @@ All notable changes to `korsai` are documented here. The format follows
 - The `legit if:` of `module-cycle` now names recursive grammars and syntax tree walks, and the `mod` item that takes the comment.
 - `silent-error` no longer reports errors dropped in a function that production code calls only from `impl Drop` blocks, such as a private `cleanup` method. Before, only code written directly in the `impl Drop` was left alone.
 
+### Fixed
+
+- `single-impl-trait` now sees implementations inside function bodies; before, it said that such a trait has no implementation and told you to delete it.
+- `single-impl-trait` now counts fieldless types whose methods do real work, such as stateless parsers, and implementations that calls reach through the trait. Only stand-ins that give a constant are left out.
+- `silent-error` no longer reports a dropped `Err(())` of a function in the same crate that reports the failure itself, an `if let Ok(..)` that returns and leaves the failure to the statements below, or a stored `Result` taken out with `Vec::remove`, and accepts "discard" in a comment as a stated intent.
+
 ## [0.15.0] - 2026-12-22
 
 ### Added

@@ -89,12 +89,22 @@ impl<'a> Definitions<'a> {
 }
 
 impl<'tcx> Collector<'tcx> for Definitions<'_> {
+    fn stmt(&mut self, cx: &mut Cx<'_, 'tcx>, stmt: &'tcx hir::Stmt<'tcx>) {
+        if let hir::StmtKind::Item(id) = stmt.kind
+            && let ItemKind::Impl(imp) = &cx.tcx.hir_item(id).kind
+            && imp.of_trait.is_some()
+        {
+            let test = self.test_target || cx.scope.is_test();
+            self.trait_impl(cx, id.owner_id.def_id, test);
+        }
+    }
+
     fn top_item(&mut self, cx: &mut Cx<'_, 'tcx>, item: &'tcx hir::Item<'tcx>, generated: bool) {
         // Derived impls count for single-impl-trait too.
         if let ItemKind::Impl(imp) = &item.kind
             && imp.of_trait.is_some()
         {
-            self.trait_impl(cx, item.owner_id.def_id);
+            self.trait_impl(cx, item.owner_id.def_id, self.test_target);
         }
         if let ItemKind::Use(tree) = &item.kind
             && !generated
@@ -132,16 +142,22 @@ impl<'tcx> Collector<'tcx> for Definitions<'_> {
 }
 
 impl Definitions<'_> {
-    fn trait_impl(&mut self, cx: &Cx<'_, '_>, local_impl_did: LocalDefId) {
+    fn trait_impl(&mut self, cx: &Cx<'_, '_>, local_impl_did: LocalDefId, test: bool) {
         let impl_did = local_impl_did.to_def_id();
         let Some(trait_ref) = cx.tcx.impl_opt_trait_ref(impl_did) else {
             return;
         };
         let trait_did = trait_ref.instantiate_identity().skip_normalization().def_id;
-        let (Some(trait_key), Some(impl_key)) = (
-            cx.keys.key_for_def(trait_did),
-            cx.keys.key_for_def(impl_did),
-        ) else {
+        let Some(trait_key) = cx.keys.key_for_def(trait_did) else {
+            return;
+        };
+        // An impl inside a function body is no item of its own; its path still tells it apart.
+        let Some(impl_key) = cx.keys.key_for_def(impl_did).or_else(|| {
+            let mut holder = cx.keys.holder(impl_did)?;
+            holder.kind = WireItemKind::Impl;
+            holder.name = cx.tcx.def_path(impl_did).to_string_no_crate_verbose();
+            Some(holder)
+        }) else {
             return;
         };
         let self_ty = self_type(cx.tcx, impl_did);
@@ -152,7 +168,7 @@ impl Definitions<'_> {
             is_blanket: self_ty.walk().any(|arg| {
                 matches!(arg.kind(), GenericArgKind::Type(ty) if matches!(ty.kind(), ty::Param(_)))
             }),
-            test: self.test_target,
+            test,
             self_key: match self_ty.kind() {
                 ty::Adt(adt, _) => cx.keys.key_for_def(adt.did()),
                 _ => None,

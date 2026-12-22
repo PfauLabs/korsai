@@ -1,6 +1,7 @@
 //! Errors the code discards without a trace (`silent-error`).
 
 mod check;
+mod reported;
 
 use rustc_hir::{self as hir, Expr, ExprKind, MatchSource, StmtKind};
 use rustc_middle::ty::Ty;

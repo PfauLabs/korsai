@@ -1038,6 +1038,242 @@ fn module_cycle_is_silenced_at_the_declaration_of_a_member() {
     assert_eq!(elsewhere.diagnostics.len(), 1);
 }
 
+const DEALT_WITH: &str = r#"struct Checker {
+    messages: Vec<String>,
+}
+
+impl Checker {
+    fn report(&mut self, text: &str) {
+        self.messages.push(text.to_owned());
+    }
+
+    fn after_is_err(&mut self, input: &str) -> Result<(), ()> {
+        let result = input.parse::<u32>().map(drop);
+        if result.is_err() {
+            self.report("not a number");
+        }
+        result.map_err(drop)
+    }
+
+    fn before_err(&mut self, input: &str) -> Result<u32, ()> {
+        let Ok(value) = input.parse::<u32>() else {
+            self.report("not a number");
+            return Err(());
+        };
+        Ok(value)
+    }
+
+    fn one_path_is_silent(&mut self, input: &str) -> Result<(), ()> {
+        if input.is_empty() {
+            return Err(());
+        }
+        if input.starts_with('-') {
+            self.report("negative");
+            return Err(());
+        }
+        Ok(())
+    }
+
+    fn never_reports(&self, input: &str) -> Result<(), ()> {
+        input.parse::<u32>().map(drop).map_err(drop)
+    }
+}
+
+fn reported_is_err(checker: &mut Checker) {
+    let _ = checker.after_is_err("x");
+}
+
+fn reported_before(checker: &mut Checker) -> u32 {
+    checker.before_err("x").unwrap_or(0)
+}
+
+fn silent_path(checker: &mut Checker) {
+    let _ = checker.one_path_is_silent("x");
+}
+
+fn silent_callee(checker: &Checker) {
+    let _ = checker.never_reports("x");
+}
+
+fn falls_through(line: &str, rest: &mut String) -> Option<u32> {
+    if let Ok(value) = line.parse::<u32>() {
+        return Some(value);
+    }
+    rest.push_str(line);
+    None
+}
+
+fn falls_to_a_default(line: &str) -> u32 {
+    if let Ok(value) = line.parse::<u32>() {
+        return value;
+    }
+    0
+}
+
+fn goes_on_either_way(line: &str, sum: &mut u32) {
+    if let Ok(value) = line.parse::<u32>() {
+        *sum += value;
+    }
+    println!("{sum}");
+}
+
+fn takes_a_stored_result(results: &mut Vec<Result<u32, std::num::ParseIntError>>) {
+    let _ = results.remove(0);
+}
+
+fn commented() {
+    // discard the outcome, the caller polls the file anyway
+    let _ = std::fs::remove_file("x");
+}
+
+fn main() {
+    let mut checker = Checker { messages: Vec::new() };
+    reported_is_err(&mut checker);
+    reported_before(&mut checker);
+    silent_path(&mut checker);
+    silent_callee(&checker);
+    let mut rest = String::new();
+    falls_through("1", &mut rest);
+    falls_to_a_default("1");
+    goes_on_either_way("1", &mut 0);
+    takes_a_stored_result(&mut vec!["1".parse()]);
+    commented();
+}
+"#;
+
+#[test]
+fn silent_error_knows_failures_that_are_dealt_with() {
+    let root = write_package("fx", &[("src/main.rs", DEALT_WITH)]);
+    assert_eq!(
+        found(&cli(&root, &["--only=silent-error"]).unwrap().1),
+        set(&[
+            "silent-error fx::falls_to_a_default",
+            "silent-error fx::goes_on_either_way",
+            "silent-error fx::silent_callee",
+            "silent-error fx::silent_path",
+        ])
+    );
+}
+
+const LOCAL_IMPLS: &str = r#"trait Visit {
+    fn visit(&mut self, value: u32);
+}
+
+fn drive(visitor: &mut impl Visit) {
+    visitor.visit(1);
+}
+
+fn sum() -> u32 {
+    struct Sum(u32);
+    impl Visit for Sum {
+        fn visit(&mut self, value: u32) {
+            self.0 += value;
+        }
+    }
+    let mut sum = Sum(0);
+    drive(&mut sum);
+    sum.0
+}
+
+fn list() -> Vec<u32> {
+    struct List(Vec<u32>);
+    impl Visit for List {
+        fn visit(&mut self, value: u32) {
+            self.0.push(value);
+        }
+    }
+    let mut list = List(Vec::new());
+    drive(&mut list);
+    list.0
+}
+
+trait Once {
+    fn once(&self) -> u32;
+}
+
+fn only_local() -> u32 {
+    struct Only(u32);
+    impl Once for Only {
+        fn once(&self) -> u32 {
+            self.0
+        }
+    }
+    Only(1).once()
+}
+
+trait Parse {
+    fn parse(&self, line: &str) -> Option<u32>;
+}
+
+struct Offset(u32);
+struct Hex;
+
+impl Parse for Offset {
+    fn parse(&self, line: &str) -> Option<u32> {
+        line.parse::<u32>().ok().map(|value| value + self.0)
+    }
+}
+
+impl Parse for Hex {
+    fn parse(&self, line: &str) -> Option<u32> {
+        u32::from_str_radix(line, 16).ok()
+    }
+}
+
+fn read(parser: &impl Parse, line: &str) -> Option<u32> {
+    parser.parse(line)
+}
+
+trait Lights {
+    fn level(&self) -> Vec<u32>;
+}
+
+struct Grid(Vec<u32>);
+struct Dark;
+
+impl Lights for Grid {
+    fn level(&self) -> Vec<u32> {
+        self.0.clone()
+    }
+}
+
+impl Lights for Dark {
+    fn level(&self) -> Vec<u32> {
+        Vec::new()
+    }
+}
+
+fn shade(lights: &impl Lights) -> usize {
+    lights.level().len()
+}
+
+fn main() {
+    println!("{} {:?} {}", sum(), list(), only_local());
+    println!("{:?} {:?}", read(&Offset(1), "1"), read(&Hex, "ff"));
+    println!("{} {}", shade(&Grid(vec![1])), shade(&Dark));
+}
+"#;
+
+#[test]
+fn single_impl_trait_sees_local_impls_and_stateless_workers() {
+    let root = write_package("fx", &[("src/main.rs", LOCAL_IMPLS)]);
+    let report = cli(&root, &["--only=single-impl-trait"]).unwrap().1;
+    assert_eq!(
+        found(&report),
+        set(&["single-impl-trait fx::Lights", "single-impl-trait fx::Once"])
+    );
+    let once = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.key == "fx::Once")
+        .unwrap();
+    assert!(
+        once.message.contains("only 1 implementation"),
+        "{}",
+        once.message
+    );
+}
+
 #[test]
 fn field_leak_counts_only_the_uses_in_handwritten_files() {
     let run = |readers: &str, header: &str, config: &str| {
