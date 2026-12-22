@@ -15,6 +15,7 @@ use rustc_span::{Span, sym};
 
 use korsai::models::schema::ActiveModels;
 
+use super::reported::callee_reports;
 use crate::errors::{
     self, LogFilter, builds_errors, closure_logs, explained_by_comment, in_module,
     is_benign_discarded_expr, is_ignored_err_type, logged_result, result_err_ty, states_intent,
@@ -74,7 +75,8 @@ fn discarded_result<'tcx>(
     }
     (!is_ignored_err_type(tcx, err_ty, models)
         && !is_benign_discarded_expr(tcx, typeck, expr, models)
-        && !logged_result(tcx, expr, models))
+        && !logged_result(tcx, expr, models)
+        && !callee_reports(tcx, typeck, expr, err_ty))
     .then_some(err_ty)
 }
 
@@ -251,6 +253,7 @@ pub fn detect_expr<'tcx>(
             if is_ignored_err_type(tcx, err_ty, models)
                 || is_benign_fallback_receiver(tcx, typeck, receiver, models)
                 || logged_result(tcx, receiver, models)
+                || callee_reports(tcx, typeck, receiver, err_ty)
                 || in_log_macro(tcx, expr.hir_id, models)
                 || borrowed_result_handled_later(tcx, typeck, expr, receiver, models)
                 || (name == "unwrap_or_else"
@@ -283,10 +286,13 @@ pub fn detect_expr<'tcx>(
             }
             find_silent_err_arm(tcx, typeck, scrutinee, arms, models).map(|_| err_ty)
         }
-        ExprKind::If(cond, _, None) => {
+        ExprKind::If(cond, then, None) => {
             let ExprKind::Let(let_expr) = cond.kind else {
                 return None;
             };
+            if handled_below(tcx, typeck, expr, then) {
+                return None;
+            }
             let init = hir_util::peel_await_and_drop(let_expr.init);
             // `if let Some(g) = m.lock().ok()` drops a `PoisonError` just like `if let Ok(g)`.
             let (variant, init, via_ok) = match init.kind {
@@ -318,6 +324,37 @@ pub fn detect_expr<'tcx>(
         }
         _ => None,
     }
+}
+
+/// `if let Ok(x) = parse(line) { return use(x); }` with more statements below: they run for the
+/// failure only, like an `else`. A fallback value alone (`Config::default()`) is not enough.
+fn handled_below<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &Expr<'tcx>,
+    then: &Expr<'tcx>,
+) -> bool {
+    if typeck.hir_owner != then.hir_id.owner || !typeck.expr_ty(then).is_never() {
+        return false;
+    }
+    let Node::Stmt(stmt) = tcx.parent_hir_node(expr.hir_id) else {
+        return false;
+    };
+    let Node::Block(block) = tcx.parent_hir_node(stmt.hir_id) else {
+        return false;
+    };
+    block
+        .stmts
+        .iter()
+        .skip_while(|other| other.hir_id != stmt.hir_id)
+        .skip(1)
+        .any(|below| match below.kind {
+            StmtKind::Semi(expr) | StmtKind::Expr(expr) => {
+                !matches!(expr.kind, ExprKind::Ret(_) | ExprKind::Continue(_))
+            }
+            StmtKind::Let(_) => true,
+            StmtKind::Item(_) => false,
+        })
 }
 
 /// A discard the author chose visibly: explained by a comment on the same or the previous

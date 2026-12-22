@@ -3,10 +3,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::report::{counted, item_display, legit};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{
-    BoundKind, BoundSite, GenericParam, InstanceArg, ItemFlags, ItemId, ItemKind, Program,
+    BoundKind, BoundSite, GenericParam, InstanceArg, ItemFlags, ItemId, ItemKind, NodeId, Program,
     TestInstance, TyArg,
 };
 use crate::settings::{SelfScope, SingleImplTraitOptions};
+
+/// The most expressions in the body of a stand-in: `0`, `None`, `Ok(())`, `Vec::new()`.
+const CONSTANT_BODY: u32 = 3;
 
 #[derive(Clone, Copy, Default)]
 struct ImplStats {
@@ -179,6 +182,9 @@ struct Uses<'p> {
     not_only_methods: HashSet<ItemId>,
     /// Workspace structs, enums and unions without fields or variants.
     fieldless: HashSet<ItemId>,
+    /// `(trait, self type)` of the implementations with a method that does more than give a
+    /// constant.
+    working: HashSet<(ItemId, ItemId)>,
     /// The parameters each workspace type is the argument of, impl parameters left out.
     arguments_of: HashMap<ItemId, HashSet<GenericParam>>,
     /// Production trait impl self-types indexed by `trait_item`, in `program.trait_impls` order.
@@ -246,12 +252,13 @@ impl<'p> Uses<'p> {
             targets.sort_unstable();
             targets.dedup();
         }
-        let mut impls: HashMap<ItemId, (ItemId, Option<ItemId>)> = HashMap::new();
+        // By the module and name of the `impl` item: `<Disk as Store>`.
+        let mut impls: HashMap<(NodeId, &str), (ItemId, Option<ItemId>)> = HashMap::new();
         let mut prod_impls: HashMap<ItemId, Vec<Option<ItemId>>> = HashMap::new();
         for imp in &program.trait_impls {
             let self_type = imp.self_key;
-            if let Some(impl_item) = imp.impl_item {
-                impls.insert(impl_item, (imp.trait_item, self_type));
+            if let Some(item) = imp.impl_item.and_then(|id| program.item(id)) {
+                impls.insert((item.owner, &item.name), (imp.trait_item, self_type));
             }
             if !imp.test {
                 prod_impls
@@ -260,13 +267,24 @@ impl<'p> Uses<'p> {
                     .push(self_type);
             }
         }
+        // The parent of `<Disk as Store>::load` is the type `Disk`, which may implement many traits.
+        let implemented = |method: ItemId| {
+            let method = program.item(method)?;
+            let (block, _) = method.name.rsplit_once("::")?;
+            let &(trait_item, self_type) = impls.get(&(method.owner, block))?;
+            Some((trait_item, self_type?))
+        };
         for &(_, callee) in &program.dispatches {
-            if let Some(impl_item) = program.item(callee).and_then(|item| item.parent)
-                && let Some(&(trait_item, Some(self_type))) = impls.get(&impl_item)
-            {
+            if let Some((trait_item, self_type)) = implemented(callee) {
                 called.entry(trait_item).or_default().insert(self_type);
             }
         }
+        let working = program
+            .body_hashes
+            .iter()
+            .filter(|body| body.size > CONSTANT_BODY)
+            .filter_map(|body| implemented(body.item))
+            .collect();
         let not_only_methods = program
             .items
             .iter()
@@ -287,6 +305,7 @@ impl<'p> Uses<'p> {
             called,
             not_only_methods,
             fieldless,
+            working,
             arguments_of,
             prod_impls,
         }
@@ -397,7 +416,8 @@ impl<'p> Uses<'p> {
 
     /// Moves the fieldless types that fill no parameter but the bound sites and `Self` of
     /// `trait_item` from the selves to the fillers. Stateless unit-struct impls dispatched via
-    /// `dyn Trait` (when two or more distinct concrete types coerce to `dyn Trait`) are kept.
+    /// `dyn Trait` (when two or more distinct concrete types coerce to `dyn Trait`) are kept, and
+    /// so are types whose methods do real work without any state, such as parsers.
     fn set_fillers_apart(&self, filled: &mut Filled, trait_item: ItemId, sites: &[&BoundSite]) {
         let dyn_types: HashSet<u64> = sites
             .iter()
@@ -426,6 +446,7 @@ impl<'p> Uses<'p> {
                 .partition(|(_, arg)| {
                     arg.key.is_some_and(|key| {
                         self.fieldless.contains(&key)
+                            && !self.working.contains(&(trait_item, key))
                             && self
                                 .arguments_of
                                 .get(&key)
