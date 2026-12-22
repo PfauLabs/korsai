@@ -13,9 +13,10 @@ use rustc_hir::{
     VariantData,
 };
 use rustc_lexer::{FrontmatterAllowed, TokenKind};
-use rustc_middle::ty::{self, GenericArgKind, TyCtxt};
+use rustc_middle::ty::{self, GenericArgKind, TyCtxt, elaborate};
 use rustc_span::{BytePos, Ident, Span, Symbol, kw};
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::{
     CanonicalKey, CrateFacts, ItemFlags, RawCrateAllow, RawImportPath, RawItem, RawReexport,
     RawTraitImpl, RawTraitInfo, ReexportKind, WireFieldFacts, WireItemKind, WirePoint, WireVis,
@@ -26,6 +27,7 @@ use crate::errors;
 use crate::files::one_based;
 use crate::hir_util;
 use crate::keys::KeyBuilder;
+use crate::paths;
 use crate::types;
 use crate::walk::scan::{self, CrateScan};
 use crate::walk::sites::Sites;
@@ -117,6 +119,7 @@ impl<'tcx> Collector<'tcx> for Definitions<'_> {
                 keys: cx.keys,
                 sites: cx.sites,
                 scan: self.scan,
+                models: cx.models,
                 out: self,
             };
             item_cx.item(item);
@@ -338,6 +341,7 @@ struct ItemCx<'c, 'a, 'tcx> {
     keys: &'c KeyBuilder<'c, 'tcx>,
     sites: &'c Sites<'tcx>,
     scan: &'a CrateScan,
+    models: &'c ActiveModels,
     out: &'c mut Definitions<'a>,
 }
 
@@ -359,8 +363,9 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             owner: self.keys.module_path(def_id),
             name: item.kind.ident().map_or(item.span, |ident| ident.span),
             exported: self.tcx.effective_visibilities(()).is_reachable(local_did),
-            from_macro: is_non_include_macro(item.span)
-                || hir_util::respanned_item(self.tcx, local_did),
+            from_macro: self.keys.moved.body_of(local_did).is_none()
+                && (is_non_include_macro(item.span)
+                    || hir_util::respanned_item(self.tcx, local_did)),
         };
         if let ItemKind::Impl(imp) = &item.kind {
             self.impl_items(local_did, imp, &written.owner);
@@ -536,6 +541,16 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             exported: written.exported,
             has_members: !items.is_empty(),
             is_supertrait: self.scan.supertraits.contains(key),
+            used_as_dyn: elaborate::supertrait_def_ids(self.tcx, local_did.to_def_id()).any(
+                |supertrait| {
+                    paths::lookup_set(
+                        self.tcx,
+                        supertrait,
+                        &self.models.single_impl.dyn_supertraits,
+                    )
+                    .is_some()
+                },
+            ),
         });
         let mut raw = self.raw(local_did, key.clone(), None, written);
         if self.out.production && written.exported {

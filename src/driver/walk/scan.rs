@@ -475,9 +475,12 @@ fn wasm_bindgen_exports(tcx: TyCtxt<'_>) -> Vec<String> {
 }
 
 /// Code a derive wrote, or an item macro of another package: the walk records only which
-/// workspace items it uses (they stay alive), no facts of its own.
+/// workspace items it uses (they stay alive), no facts of its own. A function whose body such
+/// a macro moved is still the workspace's.
 pub fn is_generated(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, item: &hir::Item<'_>) -> bool {
-    is_derived_impl(tcx, item) || is_external_bang_macro_item(tcx, keys, item)
+    is_derived_impl(tcx, item)
+        || is_external_bang_macro_item(tcx, keys, item)
+            && keys.moved.body_of(item.owner_id.def_id).is_none()
 }
 
 /// Whether `span` expands from `std::thread_local!` (and only `std` / workspace macros).

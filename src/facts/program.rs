@@ -300,6 +300,7 @@ pub struct PanicSite {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct TraitInfo {
     pub item: ItemId,
     pub file: Option<FileId>,
@@ -308,6 +309,8 @@ pub struct TraitInfo {
     pub exported: bool,
     pub has_members: bool,
     pub is_supertrait: bool,
+    /// A framework takes the trait as `dyn Trait` only.
+    pub used_as_dyn: bool,
 }
 
 #[derive(Debug, Clone)]

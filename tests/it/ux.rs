@@ -1795,3 +1795,156 @@ impl Store {
         ])
     );
 }
+
+/// What `#[salsa::tracked]` and `#[salsa::db]` leave behind, without the proc macros: a function
+/// that a macro of another package writes under the given name, with the given body moved into
+/// a `const _` beside it.
+const FAKE_SALSA: &str = r"pub trait Database {}
+
+pub trait Query<Db: ?Sized, Input> {
+    type Output;
+    fn execute(db: &Db, input: Input) -> Self::Output;
+}
+
+#[macro_export]
+macro_rules! tracked {
+    ($vis:vis fn $name:ident($db:ident: &dyn $Db:ident, $input:ident: $ty:ty) -> $out:ty $body:block) => {
+        $vis fn $name($db: &dyn $Db, $input: $ty) -> $out {
+            <$name as $crate::Query<dyn $Db + '_, $ty>>::execute($db, $input)
+        }
+
+        #[allow(non_camel_case_types, dead_code)]
+        $vis struct $name {
+            _priv: std::convert::Infallible,
+        }
+
+        const _: () = {
+            impl<'a> $crate::Query<dyn $Db + 'a, $ty> for $name {
+                type Output = $out;
+
+                fn execute(db: &(dyn $Db + 'a), input: $ty) -> $out {
+                    fn inner($db: &dyn $Db, $input: $ty) -> $out $body
+                    inner(db, input)
+                }
+            }
+        };
+    };
+}
+";
+
+const QUERIES: &str = r#"mod account;
+
+pub(crate) trait Db: salsa::Database {
+    fn text(&self) -> String;
+}
+
+struct Store;
+
+impl salsa::Database for Store {}
+
+impl Db for Store {
+    fn text(&self) -> String {
+        "1".to_owned()
+    }
+}
+
+pub(crate) trait Size {
+    fn size(&self) -> u32;
+}
+
+impl Size for Store {
+    fn size(&self) -> u32 {
+        1
+    }
+}
+
+struct Wide(u32);
+
+struct Narrow(u32);
+
+fn keep<T>(value: T) -> Option<T> {
+    Some(value)
+}
+
+fn number(text: &str) -> u32 {
+    text.parse::<u32>().expect("a number")
+}
+
+salsa::tracked! {
+    fn parsed(db: &dyn Db, offset: u32) -> u32 {
+        let _ = std::fs::remove_file("cache");
+        let narrow = keep(Narrow(offset)).map_or(0, |narrow| narrow.0);
+        let mut account = account::Account::new();
+        account.balance += narrow;
+        number(&db.text()) + account.left()
+    }
+}
+
+salsa::tracked! {
+    fn forgotten(db: &dyn Db, offset: u32) -> u32 {
+        db.text().len() as u32 + offset
+    }
+}
+
+pub fn run() -> u32 {
+    let wide = keep(Wide(1)).map_or(0, |wide| wide.0);
+    parsed(&Store, wide) + Store.size()
+}
+"#;
+
+#[test]
+fn bodies_that_a_macro_moved_belong_to_their_function() {
+    let root = write_package("fx", &[]);
+    fs::remove_dir_all(root.join("src")).unwrap();
+    for (path, text) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"app\"]\nexclude = [\"vendor\"]\nresolver = \"3\"\n",
+        ),
+        (
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nsalsa = { path = \"../vendor/salsa\" }\n",
+        ),
+        ("app/src/lib.rs", QUERIES),
+        (
+            "app/src/account.rs",
+            "pub struct Account {\n    pub balance: u32,\n    limit: u32,\n}\n\nimpl Account {\n    pub fn new() -> Self {\n        Self { balance: 0, limit: 5 }\n    }\n\n    pub fn left(&self) -> u32 {\n        self.balance + self.limit\n    }\n}\n",
+        ),
+        (
+            "vendor/salsa/Cargo.toml",
+            "[package]\nname = \"salsa\"\nversion = \"0.28.6\"\nedition = \"2024\"\n",
+        ),
+        ("vendor/salsa/src/lib.rs", FAKE_SALSA),
+    ] {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let report = cli(&root, &[]).unwrap().1;
+    assert_eq!(
+        found(&report),
+        set(&[
+            "field-leak app::account::Account::balance",
+            "panic-reachable-from-pub app::number",
+            "silent-error app::parsed",
+            "single-impl-trait app::Size",
+            "unwired-code app::forgotten",
+        ])
+    );
+    let panic = report
+        .diagnostics
+        .iter()
+        .find(|found| found.key == "app::number")
+        .unwrap();
+    assert!(
+        panic.evidence[0].contains("app::run -> app::parsed -> app::number"),
+        "{:?}",
+        panic.evidence
+    );
+    let unwired = report
+        .diagnostics
+        .iter()
+        .find(|found| found.key == "app::forgotten")
+        .unwrap();
+    assert!(unwired.edits.is_empty(), "{:?}", unwired.edits);
+}

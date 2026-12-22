@@ -52,6 +52,7 @@ impl Merger {
                     exported: raw.exported,
                     has_members: raw.has_members,
                     is_supertrait: raw.is_supertrait,
+                    used_as_dyn: raw.used_as_dyn,
                 });
             }
 
