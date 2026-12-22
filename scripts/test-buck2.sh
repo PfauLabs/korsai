@@ -13,10 +13,14 @@ if [ ! -f "$BUNDLE" ]; then
     echo "error: bundle archive does not exist: $BUNDLE" >&2
     exit 1
 fi
-if ! command -v "$BUCK2_BIN" >/dev/null 2>&1; then
+if ! BUCK2_BIN="$(command -v "$BUCK2_BIN")"; then
     echo "error: buck2 not found; put it on PATH or set BUCK2_BIN" >&2
     exit 1
 fi
+case "$BUCK2_BIN" in
+    /*) ;;
+    *) BUCK2_BIN="$(pwd)/$BUCK2_BIN" ;;
+esac
 
 # Buck2 needs the korsai cell and the bundle inside the project, so work on a copy of it.
 project="$(mktemp -d)"
@@ -29,7 +33,13 @@ cp -R "$ROOT/examples/buck2/." "$project"
 mkdir -p "$project/korsai" "$project/none" "$project/bundle"
 cp -R "$ROOT/buck2" "$project/korsai/buck2"
 tar -xzf "$BUNDLE" -C "$project/bundle" --strip-components 1
-printf '[external_cells]\n  korsai = disabled\n' >"$project/.buckconfig.local"
+# Hashing the files, unlike waiting for change events, never misses the edit of step 5.
+cat >"$project/.buckconfig.local" <<'CONFIG'
+[external_cells]
+  korsai = disabled
+[buck2]
+  file_watcher = fs_hash_crawler
+CONFIG
 cd "$project"
 
 expect() {

@@ -82,7 +82,9 @@ korsai_test(
 )
 ```
 
-List your binaries and your `rust_test` targets. Libraries they depend on are found on their own. Without the tests, code that only tests use looks unused.
+List your binaries, your `rust_test` targets, and each library that none of them depends on. The rest of your libraries are found on their own.
+
+A `rust_test` built from a library's sources does not depend on that library, so a project without binaries has to list the library next to its test. Without the tests, code that only tests use looks unused.
 
 ### 4. Run
 

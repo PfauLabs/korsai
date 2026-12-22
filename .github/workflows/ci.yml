@@ -74,9 +74,12 @@ jobs:
         if: ${{ matrix.linux }}
         env:
           BUCK2_RELEASE: "2026-12-15"
+          BUCK2_SHA256: 1b30ef9c93a93c8df3db43c24f80a4f92e1f2caa2bbb5a7476d940e4c9465370
         run: |
-          curl -fsSL --retry 3 "https://github.com/facebook/buck2/releases/download/${BUCK2_RELEASE}/buck2-x86_64-unknown-linux-gnu.zst" |
-            zstd -d -o "${RUNNER_TEMP}/buck2"
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/buck2.zst" \
+            "https://github.com/facebook/buck2/releases/download/${BUCK2_RELEASE}/buck2-x86_64-unknown-linux-gnu.zst"
+          echo "${BUCK2_SHA256}  ${RUNNER_TEMP}/buck2.zst" | sha256sum -c -
+          zstd -d "${RUNNER_TEMP}/buck2.zst" -o "${RUNNER_TEMP}/buck2"
           chmod +x "${RUNNER_TEMP}/buck2"
           BUCK2_BIN="${RUNNER_TEMP}/buck2" scripts/test-buck2.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz"
 

@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::fold::{adopt_harness, target_segment};
+use super::fold::{assign_package, target_segment};
 use super::load::{Dependencies, LoadedWorkspace, WorkspacePackages};
 use crate::diagnostic::Error;
 use crate::models::normalize_crate_name;
-use crate::wire::{CrateFacts, Role, TargetKind, WIRE_VERSION};
+use crate::wire::{CrateFacts, Role, TargetKind, UNMATCHED_TEST_PREFIX, WIRE_VERSION};
 
 const VERSION: u32 = 1;
 
@@ -203,10 +203,17 @@ fn assign_test_units(crates: &mut [CrateFacts], is_test: &[bool]) {
     for (krate, _) in crates.iter_mut().zip(is_test).filter(|(_, test)| **test) {
         match tested.get(&krate.target_src) {
             Some(own) if krate.is_test_harness => {
-                adopt_harness(krate, &own.package, own.segment.as_deref());
+                assign_package(krate, &own.package, own.segment.as_deref());
                 krate.target_kind = own.target_kind;
             }
-            _ => krate.role = Some(Role::Test),
+            _ => {
+                krate.role = Some(Role::Test);
+                if let Some(name) = krate.package.strip_prefix(UNMATCHED_TEST_PREFIX) {
+                    let name = name.to_owned();
+                    let segment = target_segment(krate).map(str::to_owned);
+                    assign_package(krate, &name, segment.as_deref());
+                }
+            }
         }
     }
 }

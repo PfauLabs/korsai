@@ -85,6 +85,7 @@ def _korsai_rust_toolchain_impl(ctx: AnalysisContext) -> list[Provider]:
             panic_runtime = PanicRuntime("unwind"),
             rustc_flags = ctx.attrs.rustc_flags,
             rustc_target_triple = ctx.attrs.triple,
+            # Not in the bundle: the prelude wants a value, and only documentation targets run it.
             rustdoc = tool("rustdoc"),
             sysroot_path = bundle,
         ),

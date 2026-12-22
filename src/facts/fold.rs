@@ -102,9 +102,9 @@ pub(super) fn fold_targets(crates: &mut [CrateFacts]) {
     }
 }
 
-/// Makes `krate`, a test build of the crate `package`, name its own items the way that crate's
-/// normal build does: under the same package and leading `segment` (`None` for a library).
-pub(super) fn adopt_harness(krate: &mut CrateFacts, package: &str, segment: Option<&str>) {
+/// Moves the own items of `krate`, a test unit, to `package` and its leading `segment`; for the
+/// test build of a crate, those of its normal build (`None` for a library's segment).
+pub(super) fn assign_package(krate: &mut CrateFacts, package: &str, segment: Option<&str>) {
     let own_segment = target_segment(krate).map(str::to_owned);
     rekey_crate(krate, own_segment.as_deref(), Some((package, segment)));
     package.clone_into(&mut krate.package);

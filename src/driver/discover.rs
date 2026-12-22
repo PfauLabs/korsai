@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::{CrateNum, LOCAL_CRATE};
 
-use korsai::wire::{PackageInfo, Role, TargetInfo, TargetKind, WorkspacePlan};
+use korsai::wire::{
+    PackageInfo, Role, TargetInfo, TargetKind, UNMATCHED_TEST_PREFIX, WorkspacePlan,
+};
 
 use crate::files::FilePathCache;
 
@@ -120,16 +122,21 @@ impl Discovery {
             })
             .map(|&krate| tcx.crate_name(krate).as_str().to_owned())
             .collect();
+        let package = if is_test_harness {
+            format!("{UNMATCHED_TEST_PREFIX}{crate_name}")
+        } else {
+            crate_name.clone()
+        };
         let mut packages = vec![PackageInfo {
-            package: crate_name.clone(),
+            package: package.clone(),
             manifest_dir: self.package_dir.clone(),
             // A binary may use a library with its own name.
-            lib_crate: libs.contains(&crate_name).then(|| crate_name.clone()),
+            lib_crate: libs.contains(&package).then(|| package.clone()),
             publishable_lib: false,
         }];
         packages.extend(
             libs.into_iter()
-                .filter(|name| *name != crate_name)
+                .filter(|name| *name != package)
                 .map(|name| PackageInfo {
                     package: name.clone(),
                     manifest_dir: String::new(),
@@ -139,7 +146,7 @@ impl Discovery {
         );
         let target = TargetInfo {
             src_path,
-            package: crate_name.clone(),
+            package,
             crate_name,
             role: Role::Normal,
             // Whether a `--test` build is a crate's own test harness or an integration test shows

@@ -29,19 +29,16 @@ def _in_scope(owner: Label, scope: _Scope) -> bool:
             return False
     return True
 
-def _first_party(deps: list[Dependency], scope: _Scope) -> list[(Artifact, Dependency)]:
-    """The crates among `deps` korsai extracts, each with its facts.
+def _crates(deps: list[Dependency]) -> list[(Artifact, Dependency)]:
+    """The crates among `deps`, each with the output its facts go to.
 
-    An alias carries the providers of the crate it stands for, so the facts say whose crate it is.
+    An alias carries the providers of the crate it stands for, so the output says whose crate it is.
     """
-    crates = []
-    for dep in deps:
-        if RustcExtraOutputsInfo not in dep or RustAnalyzerInfo not in dep:
-            continue
-        facts = dep[RustcExtraOutputsInfo].clippy.product.output
-        if _in_scope(facts.owner, scope):
-            crates.append((facts, dep))
-    return crates
+    return [
+        (dep[RustcExtraOutputsInfo].clippy.product.output, dep)
+        for dep in deps
+        if RustcExtraOutputsInfo in dep and RustAnalyzerInfo in dep
+    ]
 
 def _crate_name(owner: Label, dep: Dependency) -> str:
     crate = dep[RustAnalyzerInfo].crate
@@ -51,7 +48,8 @@ def _crate_name(owner: Label, dep: Dependency) -> str:
 
 def _collect_units(deps: list[Dependency], scope: _Scope) -> list[_Unit]:
     units = {}
-    frontier = _first_party(deps, scope)
+    seen = set()
+    frontier = _crates(deps)
 
     # Starlark has neither `while` nor deep recursion; the graph is at most as deep as this.
     for _ in range(100000):
@@ -62,20 +60,25 @@ def _collect_units(deps: list[Dependency], scope: _Scope) -> list[_Unit]:
             label = facts.owner.raw_target()
 
             # A proc macro can come in both the target and the execution configuration.
-            if label in units:
+            if label in seen:
                 continue
+            seen.add(label)
             info = dep[RustAnalyzerInfo]
-            crate_deps = _first_party(info.rust_deps + info.available_proc_macros, scope)
+            crate_deps = _crates(info.rust_deps + info.available_proc_macros)
+            following.extend(crate_deps)
+
+            # A crate out of scope can still depend on one of yours.
+            if not _in_scope(facts.owner, scope):
+                continue
             units[label] = _Unit(
                 crate = _crate_name(facts.owner, dep),
-                deps = [_crate_name(dep_facts.owner, crate_dep) for dep_facts, crate_dep in crate_deps],
+                deps = [_crate_name(dep_facts.owner, crate_dep) for dep_facts, crate_dep in crate_deps if _in_scope(dep_facts.owner, scope)],
                 facts = facts,
                 is_test = info.target_kind.value == "test",
                 label = label,
                 messages = dep[RustcExtraOutputsInfo].clippy.compile_output.diag_txt,
                 sources = dep[DefaultInfo].sub_targets["sources"][DefaultInfo].default_outputs[0],
             )
-            following.extend(crate_deps)
         frontier = following
     return [units[label] for label in sorted(units.keys(), key = str)]
 

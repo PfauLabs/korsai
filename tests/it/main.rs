@@ -9316,7 +9316,8 @@ fn discover_facts(
     source: &str,
     args: &[&str],
 ) -> String {
-    let facts = format!("buck-out/{name}.rmeta");
+    let unit = format!("{package_dir}-{source}-{}", args.contains(&"--test"));
+    let facts = format!("buck-out/{}.rmeta", unit.replace(['/', '.'], "_"));
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_korsai-driver"))
         .current_dir(root)
         .args(["--korsai-discover", "--korsai-third-party=third-party"])
@@ -9365,7 +9366,12 @@ fn compile_dependency(root: &Path, name: &str, package_dir: &str) -> String {
 /// compiles.
 #[cfg(unix)]
 fn write_buck2_workspace(root: &Path) {
+    let _ = fs::remove_dir_all(root);
     write_non_cargo_workspace(root);
+    let lib = root.join("crates/core_lib/src/lib.rs");
+    let mut source = fs::read_to_string(&lib).unwrap();
+    source.push_str("pub fn only_in_dependent_tests() -> u32 { 5 }\n");
+    fs::write(&lib, source).unwrap();
     let write = |rel: &str, body: &str| {
         let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -9378,7 +9384,7 @@ fn write_buck2_workspace(root: &Path) {
     );
     write(
         "crates/app/src/util.rs",
-        "pub fn shown() -> u32 { 1 }\npub fn only_in_app_tests() -> u32 { 2 }\n#[cfg(test)]\nmod tests { #[test] fn t() { assert_eq!(super::only_in_app_tests(), 2); } }\n",
+        "pub fn shown() -> u32 { 1 }\npub fn only_in_app_tests() -> u32 { 2 }\n#[cfg(test)]\nmod tests { #[test] fn t() { assert_eq!(super::only_in_app_tests() + core_lib::only_in_dependent_tests(), 7); } }\n",
     );
     write(
         "crates/core_lib/tests/api.rs",
@@ -9400,7 +9406,6 @@ fn discovering_driver_finds_own_crates_and_test_targets() {
     let at = NEXT.fetch_add(1, Ordering::Relaxed);
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("discover-{}-{at}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
     write_buck2_workspace(&root);
 
     let core = compile_dependency(&root, "core_lib", "crates/core_lib");
@@ -9438,7 +9443,7 @@ fn discovering_driver_finds_own_crates_and_test_targets() {
         ),
         discover_facts(
             &root,
-            "app_unittest",
+            "core_lib",
             "crates/app",
             "src/main.rs",
             &[bin, "--test", &core, &vendored],
@@ -9483,6 +9488,11 @@ fn discovering_driver_finds_own_crates_and_test_targets() {
             "crates/core_lib/src/lib.rs",
         ),
         ("core_lib::totally_unused", "crates/core_lib/src/lib.rs"),
+        // The app's tests are a crate named `core_lib` too.
+        (
+            "core_lib::only_in_dependent_tests",
+            "crates/core_lib/src/lib.rs",
+        ),
         ("app::util::only_in_app_tests", "crates/app/src/util.rs"),
     ] {
         let found = report(&result.diagnostics, key);
