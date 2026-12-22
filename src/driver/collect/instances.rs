@@ -14,7 +14,7 @@ use rustc_middle::ty::adjustment::{Adjust, PointerCoercion};
 use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{
     self, AssocKind, Clause, GenericArgs, GenericParamDef, GenericParamDefKind, Ty, TyCtxt,
-    TypeVisitableExt,
+    TypeVisitableExt, elaborate,
 };
 use rustc_span::Span;
 
@@ -109,6 +109,7 @@ impl<'tcx> Instances<'tcx> {
                 column,
                 closure_output,
                 forwarded_only,
+                picks_items: picks_items(cx.tcx, def_id, param.index),
             });
         }
     }
@@ -501,6 +502,22 @@ impl<'tcx> Instances<'tcx> {
             test: cx.scope.is_test(),
         }
     }
+}
+
+/// Whether a bound of the type parameter `index` is a trait with an associated type or
+/// constant, directly or through a supertrait: `R: Request` with `Request::METHOD`.
+fn picks_items(tcx: TyCtxt<'_>, def_id: DefId, index: u32) -> bool {
+    tcx.clauses_of(def_id).clauses.iter().any(|&(clause, _)| {
+        clause.as_trait_clause().is_some_and(|bound| {
+            let bound = bound.skip_binder();
+            matches!(bound.self_ty().kind(), ty::Param(param) if param.index == index)
+                && elaborate::supertrait_def_ids(tcx, bound.def_id()).any(|trait_id| {
+                    tcx.associated_items(trait_id)
+                        .in_definition_order()
+                        .any(|item| !item.is_fn())
+                })
+        })
+    })
 }
 
 /// How a function uses its type parameter `index`: as the return type of an `Fn*` bound and

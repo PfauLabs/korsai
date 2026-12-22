@@ -295,6 +295,8 @@ pub struct PanicSite {
     pub macro_body: Option<String>,
     /// The innermost closure that holds the place, inside its function.
     pub closure: Option<WireSpan>,
+    /// The panicking macro is how a function declared to return `!` ends.
+    pub declared: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -363,6 +365,8 @@ pub enum Wrapper {
         copied: Vec<ItemId>,
         stored: Vec<ItemId>,
         to_read: bool,
+        /// As in `RawAccessor::unwraps`.
+        unwraps: bool,
     },
 }
 
@@ -436,6 +440,8 @@ pub struct Forwarder {
     pub arg_map: Vec<u32>,
     pub instance: u64,
     pub stripped: bool,
+    /// The forwarder is declared to return `!`.
+    pub never_returns: bool,
 }
 
 /// The function a forwarder calls.
@@ -497,6 +503,8 @@ pub struct ParamDecl {
     pub column: u32,
     pub closure_output: bool,
     pub forwarded_only: bool,
+    /// As in `RawGenericParam::picks_items`.
+    pub picks_items: bool,
 }
 
 /// An argument of a type parameter; fields as in `WireTyArg`.
@@ -528,7 +536,7 @@ pub struct Instantiation {
 pub struct InstanceSet {
     pub counted: BTreeMap<u64, InstanceArg>,
     /// `PhantomData`, marker types (fieldless workspace types that are the argument of no
-    /// other parameter), and `()` and `!` for a parameter of a type. For a parameter of a
+    /// other parameter and bring no associated type or constant to this one), and `()` and `!` for a parameter of a type. For a parameter of a
     /// function, `()` is most often a real result, such as the value of a closure.
     pub fillers: BTreeMap<u64, InstanceArg>,
     /// Some argument is not known: a type that code cannot name, or a parameter that a

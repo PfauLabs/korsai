@@ -162,6 +162,9 @@ pub struct RawPanicSite {
     /// The innermost closure that holds the place, inside its function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closure: Option<WireSpan>,
+    /// The panicking macro is how a function declared to return `!` ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declared: bool,
     /// Features required by enclosing statement/expression `#[cfg(...)]` attributes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cfg_features: Vec<String>,
@@ -310,6 +313,10 @@ pub struct RawGenericParam {
     /// as a type argument of a type of another crate, in the signature and in the body.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forwarded_only: bool,
+    /// A bound of the parameter is a trait with an associated type or constant, so even a
+    /// type without fields that fills it brings types or values of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picks_items: bool,
 }
 
 /// A type parameter: the workspace item that declares it and its index in the generics of
@@ -410,6 +417,9 @@ pub struct RawForwarder {
     /// dropped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stripped: bool,
+    /// The forwarder is declared to return `!`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_returns: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -427,6 +437,9 @@ pub struct RawAccessor {
     pub copied: Vec<CanonicalKey>,
     pub stored: Vec<CanonicalKey>,
     pub to_read: bool,
+    /// The body calls `unwrap` or `expect`, so it panics where a plain read hands on the `None`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unwraps: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

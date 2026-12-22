@@ -52,9 +52,9 @@ warning[synonym-function]: `direct_bits`, `raw_bits` all call `model::Q::bits` t
 
 ## Exemptions & limitations
 
-- **Excluded items:** Trait impl methods, getters on different types, distinct access modes (`get`/`get_mut`/`into_inner` or copy vs borrow), forwarders passing literals or computed arguments (`self.get(0)`), entry points that go by their name (`#[proc_macro]`, `#[proc_macro_attribute]`, `#[proc_macro_derive]`, `#[no_mangle]`, `#[export_name]`), and stubs whose body only panics (`unimplemented!()`, `todo!()`).
+- **Excluded items:** Trait impl methods, getters on different types, distinct access modes (`get`/`get_mut`/`into_inner`, copy vs borrow, or `self.limit` vs `self.limit.unwrap()`), forwarders passing literals or computed arguments (`self.get(0)`), entry points that go by their name (`#[proc_macro]`, `#[proc_macro_attribute]`, `#[proc_macro_derive]`, `#[no_mangle]`, `#[export_name]`), and stubs whose body only panics (`unimplemented!()`, `todo!()`).
 - **Comparison scope:** Forwarders are compared only against other forwarders of the same kind (free vs same-type method), never against the callee itself (`self.bits()` beside getter `bits` is not reported).
-- **Getter matching limits:** Trivial computation (`self.bits + 0`, `self.bits as u8`) escapes getter matching; conversely, return types are not compared, so non-computing adapters (`self.limit` vs `self.limit.unwrap()`, `&self.hint` vs `self.hint.as_deref()`) can match even when returning different values.
+- **Getter matching limits:** Trivial computation (`self.bits + 0`, `self.bits as u8`) escapes getter matching; conversely, return types are not compared, so non-computing adapters (`&self.hint` vs `self.hint.as_deref()`) can match even when returning different values.
 
 ## When the finding is wrong
 

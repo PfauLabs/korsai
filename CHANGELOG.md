@@ -24,6 +24,11 @@ All notable changes to `korsai` are documented here. The format follows
 - `silent-error` no longer reports a dropped `Err(())` of a function in the same crate that reports the failure itself, an `if let Ok(..)` that returns and leaves the failure to the statements below, or a stored `Result` taken out with `Vec::remove`, and accepts "discard" in a comment as a stated intent.
 - `silent-error` no longer reports discards whose failure shows anyway: `fs::create_dir_all` before the function creates a file, `child.kill()` with the `child.wait()` after it, `ErrorGuaranteed`, `salsa::Cancelled`, and a fallback that holds a variant named `Err` or `Error`.
 - `field-leak` now treats a `pub(self)` field like one without a visibility, which means the same.
+- `single-instantiation-generic` now counts types without fields that fill a parameter bounded by a trait with associated types or constants, such as LSP requests; before, it told you to delete a parameter that the code needs. It also no longer lists types of production code under `tests also use`.
+- `forwarding-wrapper` no longer reports a type whose constructor or `From` changes its input before it stores it, such as `ids.sort()` or `name.to_lowercase()`.
+- `synonym-function` no longer pairs a getter that hands out an `Option` with one that unwraps it.
+- `panic-reachable-from-pub` no longer reports a public function that is declared to return `!` for the panic it ends with, unless other code that the public API reaches calls it.
+- `bool-literal-argument` no longer reports a local that has the name of the parameter it is passed for.
 
 ## [0.15.0] - 2026-12-22
 

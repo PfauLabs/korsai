@@ -1448,3 +1448,329 @@ fn field_leak_counts_only_the_uses_in_handwritten_files() {
         assert_eq!(run("", header, config), []);
     }
 }
+
+const MARKERS: &str = r#"mod outside {
+    pub use std::str::FromStr;
+}
+
+use outside::FromStr;
+
+#[derive(Debug)]
+struct Real(u32);
+
+impl FromStr for Real {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
+
+#[derive(Debug)]
+enum Never {}
+
+impl FromStr for Never {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Err(text.to_owned())
+    }
+}
+
+#[derive(Debug)]
+struct One;
+
+#[derive(Debug)]
+struct Two;
+
+#[derive(Debug)]
+struct Three;
+
+fn dispatch<R: FromStr>(text: &str) -> bool {
+    text.parse::<R>().is_ok()
+}
+
+fn show<T: std::fmt::Debug>(value: T) -> String {
+    format!("{value:?}")
+}
+
+fn main() {
+    println!("{} {}", dispatch::<Real>("1"), dispatch::<Never>("1"));
+    println!("{}{}{}{}", show(Real(1)), show(One), show(Two), show(Three));
+}
+
+#[cfg(test)]
+mod tests {
+    #[derive(Debug)]
+    struct Fake;
+
+    #[test]
+    fn shows_a_fake() {
+        assert_eq!(super::show(Fake), "Fake");
+    }
+}
+"#;
+
+#[test]
+fn single_instantiation_generic_counts_markers_that_pick_types() {
+    let root = write_package("fx", &[("src/main.rs", MARKERS)]);
+    let report = cli(&root, &["--only=single-instantiation-generic"])
+        .unwrap()
+        .1;
+    assert_eq!(
+        found(&report),
+        set(&["single-instantiation-generic fx::show<T>"])
+    );
+    // The test build compiles `main` too, but only `Fake` is a type of the tests.
+    let tests: Vec<&String> = report.diagnostics[0]
+        .evidence
+        .iter()
+        .filter(|line| line.starts_with("tests also use"))
+        .collect();
+    assert_eq!(tests.len(), 1, "{tests:?}");
+    assert!(
+        tests[0].contains("`tests::Fake`") && !tests[0].contains("Three"),
+        "{tests:?}"
+    );
+}
+
+#[test]
+fn panic_reachable_from_pub_reads_the_never_type() {
+    let root = write_package(
+        "fx",
+        &[(
+            "src/lib.rs",
+            r#"pub struct Path;
+
+impl Path {
+    pub fn exists(&self) -> ! {
+        unimplemented!()
+    }
+
+    pub fn display(&self, why: &str) -> ! {
+        let why = why.trim();
+        panic!("not for display: {why}")
+    }
+
+    pub fn canonicalize(&self) -> ! {
+        panic!("use {}", "absolutize");
+    }
+}
+
+pub struct Manifest(Path);
+
+impl Manifest {
+    pub fn canonicalize(&self) -> ! {
+        self.0.canonicalize()
+    }
+}
+
+pub fn fail(why: &str) -> ! {
+    panic!("{why}")
+}
+
+pub fn calls_fail(ready: bool) {
+    if !ready {
+        fail("not ready");
+    }
+}
+
+pub fn stop(code: u32) -> ! {
+    panic!("{code}")
+}
+
+pub fn halt(code: u32) -> ! {
+    stop(code)
+}
+
+pub fn calls_halt(code: u32) -> u32 {
+    if code > 1 { halt(code) } else { code }
+}
+
+pub fn serve(queue: &[u32]) -> ! {
+    let mut at = 0;
+    loop {
+        if queue[at] == 0 {
+            panic!("empty job");
+        }
+        at += 1;
+    }
+}
+
+pub fn first(queue: &[u32]) -> ! {
+    let job = queue[0];
+    panic!("{job}")
+}
+
+pub fn returns() -> u32 {
+    todo!()
+}
+"#,
+        )],
+    );
+    let report = cli(&root, &["--only=panic-reachable-from-pub"]).unwrap().1;
+    assert_eq!(
+        found(&report),
+        set(&[
+            "panic-reachable-from-pub fx::fail",
+            "panic-reachable-from-pub fx::first",
+            "panic-reachable-from-pub fx::returns",
+            "panic-reachable-from-pub fx::serve",
+            "panic-reachable-from-pub fx::stop",
+        ])
+    );
+    let message = |key: &str| {
+        let found = report.diagnostics.iter().find(|found| found.key == key);
+        found.unwrap().message.clone()
+    };
+    assert!(
+        message("fx::serve").contains("indexing") && message("fx::serve").contains("panic!"),
+        "{}",
+        message("fx::serve")
+    );
+    assert!(
+        !message("fx::first").contains("panic!"),
+        "{}",
+        message("fx::first")
+    );
+}
+
+#[test]
+fn bool_literal_argument_reads_the_names_of_locals() {
+    let root = write_package(
+        "fx",
+        &[(
+            "src/main.rs",
+            r#"fn width(value: u32, signed: bool) -> u32 {
+    value + u32::from(signed)
+}
+
+fn draw(size: u32, fast: bool) -> u32 {
+    size + u32::from(fast)
+}
+
+fn main() {
+    let signed = false;
+    println!("{}", width(1, signed));
+    let flag = true;
+    let fast = true;
+    println!("{} {}", draw(1, flag), draw(2, fast));
+}
+"#,
+        )],
+    );
+    let report = cli(&root, &["--only=bool-literal-argument"]).unwrap().1;
+    assert_eq!(
+        found(&report),
+        set(&["bool-literal-argument fx::draw(fast)"])
+    );
+    let evidence = report.diagnostics[0].evidence.join("\n");
+    assert!(
+        evidence.contains("passes `flag`") && !evidence.contains("passes `fast`"),
+        "{evidence}"
+    );
+}
+
+#[test]
+fn forwarding_wrapper_sees_constructors_that_change_the_input() {
+    let wrapper = |name: &str, field: &str, build: &str| {
+        format!(
+            "pub struct {name}({field});\n\nimpl {name} {{\n    {build}\n\n    pub fn len(&self) -> usize {{\n        self.0.len()\n    }}\n}}\n\n"
+        )
+    };
+    let names = [
+        wrapper(
+            "Sorted",
+            "Vec<u32>",
+            "pub fn new(mut ids: Vec<u32>) -> Self {\n        ids.sort_unstable();\n        Self(ids)\n    }",
+        ),
+        wrapper(
+            "Lower",
+            "String",
+            "pub fn new(name: &str) -> Self {\n        Self(name.trim().to_lowercase())\n    }",
+        ),
+        wrapper(
+            "Kept",
+            "Vec<u32>",
+            "pub fn new(ids: &[u32]) -> Self {\n        Self(ids.to_vec())\n    }",
+        ),
+        wrapper(
+            "Sized",
+            "Vec<u32>",
+            "pub fn new(size: usize) -> Self {\n        Self(Vec::with_capacity(size))\n    }",
+        ),
+        wrapper(
+            "Folded",
+            "String",
+            "fn raw(&self) -> &str {\n        &self.0\n    }",
+        ),
+    ]
+    .concat()
+        + "impl From<String> for Folded {\n    fn from(mut name: String) -> Self {\n        name.make_ascii_lowercase();\n        Self(name)\n    }\n}\n";
+    let root = write_package(
+        "fx",
+        &[
+            ("src/names.rs", &names),
+            (
+                "src/main.rs",
+                "mod names;\n\nuse names::{Folded, Kept, Lower, Sized, Sorted};\n\nfn main() {\n    let folded = Folded::from(String::from(\"A\"));\n    println!(\"{} {} {} {} {}\", Sorted::new(vec![1]).len(), Lower::new(\"A\").len(), Kept::new(&[1]).len(), Sized::new(1).len(), folded.len());\n}\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        found(&cli(&root, &["--only=forwarding-wrapper"]).unwrap().1),
+        set(&[
+            "forwarding-wrapper fx::names::Kept",
+            "forwarding-wrapper fx::names::Sized",
+        ])
+    );
+}
+
+#[test]
+fn synonym_function_tells_a_read_from_an_unwrap() {
+    let root = write_package(
+        "fx",
+        &[
+            (
+                "src/store.rs",
+                r#"pub struct Store {
+    map: Option<Box<u32>>,
+}
+
+impl Store {
+    pub fn new() -> Self {
+        Self { map: Some(Box::new(1)) }
+    }
+
+    pub fn map(&self) -> Option<&u32> {
+        self.map.as_deref()
+    }
+
+    pub fn map_or_none(&self) -> Option<&u32> {
+        self.map.as_deref()
+    }
+
+    pub fn assert_map(&self) -> &u32 {
+        self.map.as_ref().expect("the map is set")
+    }
+
+    pub fn must_map(&self) -> &u32 {
+        self.map.as_ref().unwrap()
+    }
+}
+"#,
+            ),
+            (
+                "src/main.rs",
+                "mod store;\n\nfn main() {\n    let store = store::Store::new();\n    println!(\"{:?} {:?} {} {}\", store.map(), store.map_or_none(), store.assert_map(), store.must_map());\n}\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        found(&cli(&root, &["--only=synonym-function"]).unwrap().1),
+        set(&[
+            "synonym-function fx::store::Store::assert_map,must_map",
+            "synonym-function fx::store::Store::map,map_or_none",
+        ])
+    );
+}

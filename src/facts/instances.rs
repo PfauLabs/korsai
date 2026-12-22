@@ -23,7 +23,13 @@ pub(super) fn instance_sets(program: &Program) -> HashMap<GenericParam, Instance
                 kind,
             } => {
                 let filler = match kind {
-                    WireArgKind::Named => key.is_some_and(|key| markers.contains(&key)),
+                    WireArgKind::Named => {
+                        key.is_some_and(|key| markers.contains(&key))
+                            && !program
+                                .generic_params
+                                .get(&instantiation.param)
+                                .is_some_and(|decl| decl.picks_items)
+                    }
                     WireArgKind::PhantomData => true,
                     WireArgKind::Unit | WireArgKind::Never => {
                         owned_by(program, instantiation.param, ItemKind::Type)

@@ -6,7 +6,7 @@ Flags `bool` parameters of workspace functions when production calls pass a hard
 
 ## What it catches
 
-- Workspace functions with a `bool` parameter whose production calls (from any workspace crate, via method or path call) pass `true`, `false`, an immutable local bound to one (`let fast = true`), or a constant of the calling crate set to one (`const FAST: bool = true`).
+- Workspace functions with a `bool` parameter whose production calls (from any workspace crate, via method or path call) pass `true`, `false`, an immutable local bound to one (`let flag = true`), or a constant of the calling crate set to one (`const YES: bool = true`).
 - Emits one finding per parameter, pointing at the function definition and listing offending call sites as evidence.
 
 ```rust
@@ -39,6 +39,7 @@ warning[bool-literal-argument]: calls of `fx::scene::Scene::draw` pass `false`, 
 ## Exemptions & limitations
 
 - **Self-describing names:** Skipped when the function name contains the parameter name (e.g., `set_visible(visible: bool)`).
+- **Named values:** Skipped when the local passed has the name of the parameter (`let signed = false; to_ty(interner, signed)`): the call already says what the value means. A constant of that name is still reported.
 - **Dynamic & generic values:** Values from parameters, fields, `let mut` locals, comparisons, `cfg!(..)`, non-literal constants (`const FAST: bool = !SLOW;`), and generic parameters instantiated with `bool` are skipped.
 - **Cross-crate constants:** Constants defined in another crate (`other_crate::FAST`) are not followed.
 - **Tests, macros & indirect calls:** Test calls, external-package macro expansions, closures, and function pointers are skipped; local macro literals are reported only when the call is in the same macro.

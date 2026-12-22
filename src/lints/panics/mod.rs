@@ -1,5 +1,5 @@
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 mod locks;
 mod lookups;
@@ -110,6 +110,10 @@ pub fn check(
     }
     let callees = production_callees(program);
     let reached = reach_from_public_api(program, &callees);
+    let called = called_unannounced(program, &reached, &callees);
+    kept.retain(|site| {
+        !site.declared || site.holder.is_some_and(|holder| called.contains(&holder))
+    });
     let locks = Locks::build(program, &callees);
     let copies = one_function_per_place(&reached, &kept);
     let mut sites: BTreeMap<(Subject<'_>, FileId), Vec<&PanicSite>> = BTreeMap::new();
@@ -252,6 +256,36 @@ fn reach_from_public_api(
         }
     }
     reached
+}
+
+/// The reached functions that some reached function calls without saying that it never returns.
+/// `pub fn exists(&self) -> ! { unimplemented!() }` tells its callers about its panic, and so
+/// does a `-> !` function that only forwards to it, unless one of these calls that one.
+fn called_unannounced(
+    program: &Program,
+    reached: &HashMap<ItemId, Option<ItemId>>,
+    callees: &HashMap<ItemId, Vec<ItemId>>,
+) -> HashSet<ItemId> {
+    let announced: HashSet<ItemId> = program
+        .forwarders
+        .iter()
+        .filter(|forwarder| forwarder.never_returns)
+        .map(|forwarder| forwarder.item)
+        .collect();
+    let mut pending: Vec<ItemId> = reached
+        .keys()
+        .copied()
+        .filter(|function| !announced.contains(function))
+        .collect();
+    let mut called = HashSet::new();
+    while let Some(caller) = pending.pop() {
+        for &target in callees.get(&caller).into_iter().flatten() {
+            if target != caller && called.insert(target) && announced.contains(&target) {
+                pending.push(target);
+            }
+        }
+    }
+    called
 }
 
 /// The call path from an exported function to `target`, exported function first.
@@ -731,6 +765,7 @@ mod tests {
             lookup: None,
             closure: None,
             macro_body: None,
+            declared: false,
         };
 
         let borrow = site("RefCell::borrow");

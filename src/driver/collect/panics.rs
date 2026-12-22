@@ -40,6 +40,7 @@ impl Panics {
                 end: at.end,
             })
         });
+        let declared = hit.kind == WirePanicKind::Macro && ends_diverging_fn(cx, at);
         self.sites.push(RawPanicSite {
             file: site.file,
             line: site.line,
@@ -55,6 +56,7 @@ impl Panics {
             lookup: hit.lookup,
             written_in,
             closure: enclosing_closure(cx, at),
+            declared,
             cfg_features: cx.scope.cfg_features(),
         });
     }
@@ -199,6 +201,38 @@ fn enclosing_closure(cx: &Cx<'_, '_>, at: HirId) -> Option<WireSpan> {
             _ => None,
         })??;
     cx.sites.wire_span(span)
+}
+
+/// Whether the call `at` is the last thing that a function declared to return `!` does, so its
+/// signature says what the call does: `fn exists(&self) -> ! { unimplemented!() }`.
+fn ends_diverging_fn(cx: &Cx<'_, '_>, at: HirId) -> bool {
+    let mut last = at;
+    loop {
+        match cx.tcx.parent_hir_node(last) {
+            Node::Block(block) => {
+                let ends = match (block.expr, block.stmts.last()) {
+                    (Some(tail), _) => tail.hir_id == last,
+                    (None, Some(statement)) => statement.hir_id == last,
+                    (None, None) => false,
+                };
+                if !ends {
+                    return false;
+                }
+                last = block.hir_id;
+            }
+            Node::Stmt(statement) => last = statement.hir_id,
+            Node::Expr(expr)
+                if matches!(expr.kind, ExprKind::Block(..) | ExprKind::DropTemps(_)) =>
+            {
+                last = expr.hir_id;
+            }
+            Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_) => break,
+            _ => return false,
+        }
+    }
+    let owner = last.owner.def_id;
+    matches!(cx.tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn)
+        && hir_util::never_returns(cx.tcx, owner)
 }
 
 /// Whether the code is in a `static`: a closure there initializes it (`LazyLock::new(|| ..)`),

@@ -359,6 +359,16 @@ pub fn local_uses_in_expr<'tcx>(
     finder.uses
 }
 
+/// Whether the function is declared to return `!`.
+pub fn never_returns(tcx: TyCtxt<'_>, function: LocalDefId) -> bool {
+    tcx.fn_sig(function)
+        .instantiate_identity()
+        .skip_normalization()
+        .skip_binder()
+        .output()
+        .is_never()
+}
+
 /// Whether `binding` is read in any of `stmts` or `tail` (nested closures/`async` blocks included).
 pub fn has_local_use_in_tail<'tcx>(
     tcx: TyCtxt<'tcx>,

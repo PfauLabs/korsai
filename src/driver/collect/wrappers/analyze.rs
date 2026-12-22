@@ -83,6 +83,7 @@ enum Lending {
 struct Effects {
     ops: BTreeMap<String, Op>,
     lending: Lending,
+    unwraps: bool,
     computes: bool,
     disqualified: bool,
 }
@@ -321,6 +322,7 @@ impl<'tcx> Function<'_, 'tcx> {
         effects: &mut Effects,
     ) {
         effects.computes |= !PASSES.contains(&name);
+        effects.unwraps |= matches!(name, "expect" | "unwrap");
         if !OVERWRITES.contains(&name) {
             return;
         }
@@ -579,6 +581,7 @@ impl<'tcx> Function<'_, 'tcx> {
             arg_map,
             instance: self.instance(args_of),
             stripped,
+            never_returns: crate::hir_util::never_returns(self.tcx, self.def_id),
         })
     }
 
@@ -721,6 +724,7 @@ impl<'tcx> Function<'_, 'tcx> {
             copied: copied.into_iter().collect(),
             stored: stored.into_iter().collect(),
             to_read,
+            unwraps: effects.unwraps,
         })
     }
 }

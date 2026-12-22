@@ -20,13 +20,24 @@ enum Reading {
     Borrow,
 }
 
+/// What a getter reads. Two getters are synonyms when all of it is equal.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Getter {
+    owner: ItemId,
+    field: ItemId,
+    reading: Reading,
+    /// It panics on a `None` or an `Err` that a plain read hands to the caller.
+    unwraps: bool,
+}
+
 /// The field a getter reads, and how: `&self` in, one field of `self` out, nothing stored.
-fn getter_reading(program: &Program, getter: ItemId) -> Option<(ItemId, ItemId, Reading)> {
+fn getter_reading(program: &Program, getter: ItemId) -> Option<Getter> {
     let Some(Wrapper::Accessor {
         lent,
         copied,
         stored,
         to_read: true,
+        unwraps,
     }) = program.wrappers.get(&getter)
     else {
         return None;
@@ -37,13 +48,18 @@ fn getter_reading(program: &Program, getter: ItemId) -> Option<(ItemId, ItemId, 
         _ => return None,
     };
     let owner = program.item(getter)?.parent?;
-    stored.is_empty().then_some((owner, field, reading))
+    stored.is_empty().then_some(Getter {
+        owner,
+        field,
+        reading,
+        unwraps: *unwraps,
+    })
 }
 
 /// Getters of one type that read the same field the same way under different names, and
 /// functions that make the same call with the same arguments.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut getters: BTreeMap<(ItemId, ItemId, Reading), Vec<ItemId>> = BTreeMap::new();
+    let mut getters: BTreeMap<Getter, Vec<ItemId>> = BTreeMap::new();
     for &getter in program.wrappers.keys() {
         if let Some(reading) = getter_reading(program, getter)
             && program
@@ -53,7 +69,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             getters.entry(reading).or_default().push(getter);
         }
     }
-    let groups: Vec<((ItemId, ItemId, Reading), Vec<ItemId>)> = getters
+    let groups: Vec<(Getter, Vec<ItemId>)> = getters
         .into_iter()
         .filter(|(_, getters)| getters.len() > 1)
         .collect();
@@ -74,7 +90,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     };
     let mut diagnostics: Vec<Diagnostic> = groups
         .into_iter()
-        .filter_map(|((owner, field, _), getters)| {
+        .filter_map(|(Getter { owner, field, .. }, getters)| {
             let owner_name = item_display(program, owner)?;
             let field = bare_name(program, field)?;
             let shared = Shared {
