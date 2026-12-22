@@ -45,6 +45,12 @@ impl Merger {
                 let node = self.ensure_module(package, &module.path);
                 let test = non_prod_unit || module.test_only;
                 module_passes.entry(node).or_default().record(test);
+                if let Some(declared) = &module.declared {
+                    self.program
+                        .module_declarations
+                        .entry(node)
+                        .or_insert_with(|| declared.clone());
+                }
                 if let Some((ref file_path, span_lines)) = module.inline_in_file {
                     inline_mods
                         .entry(node)
@@ -319,6 +325,7 @@ mod tests {
                 generated: false,
                 inline_in_file: None,
                 test_only: false,
+                declared: None,
             }],
             items,
             ..CrateFacts::default()

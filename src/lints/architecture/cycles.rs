@@ -5,8 +5,8 @@ use crate::facts::{
     ItemFlags, ItemId, ItemKind, NodeId, NodeKind, Program, RefFlags, Reference, Tree,
 };
 use crate::graph::circles;
-use crate::lints::report::{Tie, circle_report, counted, legit, listed};
-use crate::lints::{Diagnostic, Lint};
+use crate::lints::report::{Tie, circle_report, clickable, counted, legit, listed};
+use crate::lints::{Diagnostic, Lint, Location};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let tree = &program.tree;
@@ -267,9 +267,25 @@ fn diagnostic(
             "move the items the modules share into a lower module, or merge the modules".to_owned()
         }
     };
+    let mut declarations: Vec<Location> = members
+        .iter()
+        .filter_map(|member| program.module_declarations.get(member))
+        .map(|(file, at)| Location::at(file.clone(), at.line, at.column))
+        .collect();
+    declarations.sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));
+    let mut legit_if = legit(
+        Lint::ModuleCycle,
+        "the modules are one unit split into files and none is used on its own, such as a recursive grammar or a walk over a syntax tree",
+    );
+    if let Some(first) = declarations.first() {
+        legit_if = format!(
+            "{legit_if} to the `mod` item of one of them, such as {}",
+            clickable(first)
+        );
+    }
     Diagnostic {
         edits: Vec::new(),
-        declarations: Vec::new(),
+        declarations,
         lint: Lint::ModuleCycle,
         key: keys.join(","),
         message: format!(
@@ -280,10 +296,7 @@ fn diagnostic(
         location: circle.location,
         evidence,
         fix,
-        legit_if: legit(
-            Lint::ModuleCycle,
-            "the modules are one unit split into files for size, and neither is used on its own",
-        ),
+        legit_if,
     }
 }
 

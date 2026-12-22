@@ -467,6 +467,7 @@ mod tests {
                 generated: false,
                 inline_in_file: None,
                 test_only: false,
+                declared: None,
             }],
             references: vec![
                 make_ref(1, missing_a.clone(), RefFlags::EMPTY),

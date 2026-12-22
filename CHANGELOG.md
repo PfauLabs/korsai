@@ -10,9 +10,11 @@ All notable changes to `korsai` are documented here. The format follows
 
 - Buck2 support: `korsai_test`, `korsai_bundle` and `korsai_rust_toolchain` in the `buck2/` directory, which Buck2 loads as a git external cell. `buck2 test -c korsai.enabled=true` checks the listed Rust targets and the crates of yours they depend on, with the features, renamed dependencies and flags of their Buck2 rules. See `docs/buck2.md`.
 - An entry of `facts` in a facts manifest can now be an object with `path`, `test` (a test target, matched to the crate it tests) and `compiler_output` (shown when the crate did not compile).
+- A `korsai-ignore[module-cycle]` comment on the `mod` item of any module in the cycle now silences the finding, so it no longer has to sit on whichever use comes first.
 
 ### Changed
 
+- The `legit if:` of `module-cycle` now names recursive grammars and syntax tree walks, and the `mod` item that takes the comment.
 - `silent-error` no longer reports errors dropped in a function that production code calls only from `impl Drop` blocks, such as a private `cleanup` method. Before, only code written directly in the `impl Drop` was left alone.
 
 ## [0.15.0] - 2026-12-22

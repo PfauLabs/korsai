@@ -262,7 +262,7 @@ let _ = stream.shutdown();
 // korsai-ignore-file[long-file]: cohesive protocol state machine
 ```
 
-Two rules also take the comment on a declaration, instead of on the code that uses it: `field-leak` on the field, and `panic-reachable-from-pub` / `unwrap-on-lookup` on an `impl Index`.
+Three rules also take the comment on a declaration, instead of on the code that uses it: `field-leak` on the field, `module-cycle` on the `mod` item of a module in the cycle, and `panic-reachable-from-pub` / `unwrap-on-lookup` on an `impl Index`.
 
 Adopt gradually on existing codebases with `--write-baseline korsai-baseline.json` / `--baseline korsai-baseline.json` (keyed by symbol, not line number).
 

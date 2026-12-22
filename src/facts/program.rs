@@ -16,6 +16,8 @@ use crate::wire::{
 pub struct Program {
     pub tree: Tree,
     pub files: Vec<File>,
+    /// File, line and column of the `mod` item of each module but the crate roots.
+    pub module_declarations: HashMap<NodeId, (String, WirePoint)>,
     pub items: Vec<Item>,
     pub references: Vec<Reference>,
     pub wrappers: HashMap<ItemId, Wrapper>,

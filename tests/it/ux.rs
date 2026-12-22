@@ -973,6 +973,51 @@ fn a_suppression_on_a_field_covers_every_use_and_a_setter_is_named_as_one() {
 }
 
 #[test]
+fn module_cycle_is_silenced_at_the_declaration_of_a_member() {
+    let run = |lib: &str| {
+        let root = write_package(
+            "fx",
+            &[
+                ("src/lib.rs", lib),
+                (
+                    "src/exprs.rs",
+                    "pub fn expr(depth: u32) -> u32 {\n    if depth == 0 { 0 } else { crate::types::ty(depth - 1) }\n}\n",
+                ),
+                (
+                    "src/types.rs",
+                    "pub fn ty(depth: u32) -> u32 {\n    crate::exprs::expr(depth)\n}\n",
+                ),
+            ],
+        );
+        cli(&root, &["--only=module-cycle"]).unwrap().1
+    };
+    let ignore = "// korsai-ignore[module-cycle]: the grammar is recursive";
+
+    let open = run("pub mod exprs;\npub mod types;\n");
+    assert_eq!(open.diagnostics.len(), 1);
+    assert!(
+        open.diagnostics[0]
+            .legit_if
+            .ends_with("to the `mod` item of one of them, such as src/lib.rs:1:1"),
+        "{}",
+        open.diagnostics[0].legit_if
+    );
+    for lib in [
+        format!("{ignore}\npub mod exprs;\npub mod types;\n"),
+        format!("pub mod exprs;\npub mod types; {ignore}\n"),
+        format!("pub mod exprs;\n{ignore}\n#[allow(dead_code)]\npub mod types;\n"),
+    ] {
+        let silenced = run(&lib);
+        assert_eq!(found(&silenced), BTreeSet::new(), "{lib}");
+        assert_eq!((silenced.suppressed, notes(&silenced)), (1, Vec::new()));
+    }
+    let elsewhere = run(&format!(
+        "pub mod exprs;\npub mod types;\n{ignore}\npub mod other {{}}\n"
+    ));
+    assert_eq!(elsewhere.diagnostics.len(), 1);
+}
+
+#[test]
 fn field_leak_counts_only_the_uses_in_handwritten_files() {
     let run = |readers: &str, header: &str, config: &str| {
         let root = write_package(
