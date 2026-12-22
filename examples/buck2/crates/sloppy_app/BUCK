@@ -1,0 +1,6 @@
+rust_binary(
+    name = "sloppy_app",
+    srcs = ["src/main.rs"],
+    visibility = ["PUBLIC"],
+    deps = ["//crates/sloppy_lib:sloppy_lib"],
+)

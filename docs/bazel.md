@@ -101,7 +101,7 @@ Common attributes on `korsai_test` and `korsai_check`:
 
 ## Low-Level Contracts (Custom Build Systems)
 
-If you integrate `korsai` into another non-Cargo build system (Buck2, custom Bazel rules, Make, Ninja), use the Phase 1 and Phase 2 contracts directly.
+If you integrate `korsai` into another non-Cargo build system (custom Bazel rules, Make, Ninja; Buck2 has [its own rules](buck2.md)), use the Phase 1 and Phase 2 contracts directly.
 
 ### Phase 1: `korsai-driver`
 
@@ -182,5 +182,11 @@ Then run:
 ```bash
 korsai check . --facts-manifest bazel-out/.../korsai-manifest.json
 ```
+
+An entry of `facts` can also be an object:
+
+- `path`: the facts file.
+- `test`: `true` for a unit of a test target. korsai then matches a `--test` build to the crate with the same root file, and treats any other as an integration test. Units extracted with a `KORSAI_PLAN` do not need it.
+- `compiler_output`: a text file with the compiler's messages, printed when the facts file is empty because the crate did not compile.
 
 All reporting and filtering flags (`--profile`, `--only`, `--ignore`, `--baseline`, `--write-baseline`, `--format text|json|sarif`, `--color`) work identically.

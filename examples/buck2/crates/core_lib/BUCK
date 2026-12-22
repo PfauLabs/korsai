@@ -1,0 +1,15 @@
+rust_library(
+    name = "core_lib",
+    srcs = glob(["src/**/*.rs"]),
+    features = ["fast"],
+    tests = [":core_lib-unittest"],
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "core_lib-unittest",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    features = ["fast"],
+    visibility = ["PUBLIC"],
+)

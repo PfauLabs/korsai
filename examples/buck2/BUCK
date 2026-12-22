@@ -1,0 +1,29 @@
+load("@korsai//buck2:defs.bzl", "korsai_test")
+
+# scripts/test-buck2.sh unpacks the bundle under test here.
+export_file(
+    name = "korsai_bundle",
+    src = "bundle",
+    mode = "reference",
+    visibility = ["PUBLIC"],
+)
+
+korsai_test(
+    name = "korsai_clean",
+    config = "korsai.toml",
+    profile = "slop",
+    deps = [
+        "//crates/app:app",
+        "//crates/app:integration-test",
+        "//crates/core_lib:core_lib-unittest",
+    ],
+)
+
+korsai_test(
+    name = "korsai_sloppy",
+    profile = "slop",
+    deps = [
+        "//crates/sloppy_app:sloppy_app",
+        "//crates/sloppy_lib:sloppy_lib-unittest",
+    ],
+)

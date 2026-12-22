@@ -1,0 +1,7 @@
+# Matches with `-c korsai.enabled=true`, in the target and the execution configuration alike, so
+# that proc macros come from the same compiler as the crates that load them.
+config_setting(
+    name = "enabled",
+    root_values = {"korsai.enabled": "true"},
+    visibility = ["PUBLIC"],
+)

@@ -1,0 +1,6 @@
+# Stands for a vendored dependency: its findings are not reported.
+rust_library(
+    name = "labels",
+    srcs = ["src/lib.rs"],
+    visibility = ["PUBLIC"],
+)

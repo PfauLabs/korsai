@@ -1,0 +1,6 @@
+rust_library(
+    name = "macros",
+    srcs = ["src/lib.rs"],
+    proc_macro = True,
+    visibility = ["PUBLIC"],
+)

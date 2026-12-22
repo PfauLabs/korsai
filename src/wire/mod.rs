@@ -229,6 +229,10 @@ pub struct CanonicalKey {
     pub name: String,
 }
 
+/// Starts the package name of a `--test` unit that `korsai-driver --korsai-discover` extracts, until
+/// the unit is matched to the crate it tests: a dependency may have the test crate's name.
+pub const UNMATCHED_TEST_PREFIX: &str = "test:";
+
 /// The workspace members that `korsai-driver` extracts. Each path is relative to the workspace
 /// root, so that the plan is the same in every checkout of the workspace.
 #[derive(Debug, Clone, Serialize, Deserialize)]

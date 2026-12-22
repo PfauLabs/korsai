@@ -9306,6 +9306,209 @@ fn non_cargo_driver_and_facts_manifest_end_to_end() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Runs `korsai-driver --korsai-discover` the way Buck2's prelude runs clippy, and returns the
+/// path of the facts, relative to `root`.
+#[cfg(unix)]
+fn discover_facts(
+    root: &Path,
+    name: &str,
+    package_dir: &str,
+    source: &str,
+    args: &[&str],
+) -> String {
+    let unit = format!("{package_dir}-{source}-{}", args.contains(&"--test"));
+    let facts = format!("buck-out/{}.rmeta", unit.replace(['/', '.'], "_"));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_korsai-driver"))
+        .current_dir(root)
+        .args(["--korsai-discover", "--korsai-third-party=third-party"])
+        .arg(format!("buck-out/srcs/{package_dir}/{source}"))
+        .arg(format!("--crate-name={name}"))
+        .arg(format!(
+            "--remap-path-prefix=buck-out/srcs/{package_dir}/={package_dir}/"
+        ))
+        .arg(format!("--emit=metadata={facts}"))
+        .args(["--edition=2024", "-Ldependency=buck-out/deps"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "korsai-driver failed for {name}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    facts
+}
+
+/// Compiles the metadata dependents load, as the prelude does with the toolchain's rustc.
+#[cfg(unix)]
+fn compile_dependency(root: &Path, name: &str, package_dir: &str) -> String {
+    let rmeta = format!("buck-out/deps/lib{name}.rmeta");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_korsai-driver"))
+        .current_dir(root)
+        .arg(format!("buck-out/srcs/{package_dir}/src/lib.rs"))
+        .arg(format!("--crate-name={name}"))
+        .arg(format!(
+            "--remap-path-prefix=buck-out/srcs/{package_dir}/={package_dir}/"
+        ))
+        .arg(format!("--emit=metadata={rmeta}"))
+        .args(["--crate-type=rlib", "--edition=2024"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "compiling {name} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    format!("--extern={name}={rmeta}")
+}
+
+/// The non-Cargo workspace with test targets and a vendored crate, plus the symlink trees Buck2
+/// compiles.
+#[cfg(unix)]
+fn write_buck2_workspace(root: &Path) {
+    let _ = fs::remove_dir_all(root);
+    write_non_cargo_workspace(root);
+    let lib = root.join("crates/core_lib/src/lib.rs");
+    let mut source = fs::read_to_string(&lib).unwrap();
+    source.push_str("pub fn only_in_dependent_tests() -> u32 { 5 }\n");
+    fs::write(&lib, source).unwrap();
+    let write = |rel: &str, body: &str| {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    };
+    write("third-party/vendored/src/lib.rs", "pub fn vendored() {}\n");
+    write(
+        "crates/app/src/main.rs",
+        "mod util;\nfn main() { vendored::vendored(); println!(\"{} {}\", core_lib::used_by_app(), util::shown()); }\n",
+    );
+    write(
+        "crates/app/src/util.rs",
+        "pub fn shown() -> u32 { 1 }\npub fn only_in_app_tests() -> u32 { 2 }\n#[cfg(test)]\nmod tests { #[test] fn t() { assert_eq!(super::only_in_app_tests() + core_lib::only_in_dependent_tests(), 7); } }\n",
+    );
+    write(
+        "crates/core_lib/tests/api.rs",
+        "#[test]\nfn api() { assert_eq!(core_lib::totally_unused(), 99); }\n",
+    );
+    // Buck2 compiles a tree of symlinks to the sources.
+    fs::create_dir_all(root.join("buck-out/deps")).unwrap();
+    fs::create_dir_all(root.join("buck-out/srcs/crates")).unwrap();
+    fs::create_dir_all(root.join("buck-out/srcs/third-party")).unwrap();
+    for package in ["crates/core_lib", "crates/app", "third-party/vendored"] {
+        std::os::unix::fs::symlink(root.join(package), root.join("buck-out/srcs").join(package))
+            .unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn discovering_driver_finds_own_crates_and_test_targets() {
+    let at = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("discover-{}-{at}", std::process::id()));
+    write_buck2_workspace(&root);
+
+    let core = compile_dependency(&root, "core_lib", "crates/core_lib");
+    let vendored = compile_dependency(&root, "vendored", "third-party/vendored");
+    let core_dir = "crates/core_lib";
+    let bin = "--crate-type=bin";
+    let lib_facts = discover_facts(
+        &root,
+        "core_lib",
+        core_dir,
+        "src/lib.rs",
+        &["--crate-type=rlib"],
+    );
+    let app_facts = discover_facts(
+        &root,
+        "app",
+        "crates/app",
+        "src/main.rs",
+        &[bin, &core, &vendored],
+    );
+    let tests = [
+        discover_facts(
+            &root,
+            "core_lib_unittest",
+            core_dir,
+            "src/lib.rs",
+            &[bin, "--test"],
+        ),
+        discover_facts(
+            &root,
+            "api_test",
+            core_dir,
+            "tests/api.rs",
+            &[bin, "--test", &core],
+        ),
+        discover_facts(
+            &root,
+            "core_lib",
+            "crates/app",
+            "src/main.rs",
+            &[bin, "--test", &core, &vendored],
+        ),
+    ];
+
+    let app: korsai::wire::CrateFacts =
+        serde_json::from_slice(&fs::read(root.join(&app_facts)).unwrap()).unwrap();
+    let packages: BTreeSet<&str> = app
+        .references
+        .iter()
+        .map(|reference| reference.item.package.as_str())
+        .collect();
+    assert_eq!(packages, BTreeSet::from(["app", "core_lib"]));
+
+    let mut facts = vec![serde_json::json!(lib_facts), serde_json::json!(app_facts)];
+    facts.extend(
+        tests
+            .iter()
+            .map(|path| serde_json::json!({ "path": path, "test": true })),
+    );
+    let manifest = root.join("buck-out/korsai-manifest.json");
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "facts": facts,
+            "workspace": { "workspace_deps": { "app": ["core_lib"] } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let result = korsai::check(&Configuration {
+        root: root.clone(),
+        facts_manifest: Some(manifest),
+        ..Configuration::default()
+    })
+    .unwrap();
+    for (key, file) in [
+        (
+            "core_lib::only_called_by_test",
+            "crates/core_lib/src/lib.rs",
+        ),
+        ("core_lib::totally_unused", "crates/core_lib/src/lib.rs"),
+        // The app's tests are a crate named `core_lib` too.
+        (
+            "core_lib::only_in_dependent_tests",
+            "crates/core_lib/src/lib.rs",
+        ),
+        ("app::util::only_in_app_tests", "crates/app/src/util.rs"),
+    ] {
+        let found = report(&result.diagnostics, key);
+        assert!(
+            found.message.contains("only referenced from tests"),
+            "{key}: {}",
+            found.message
+        );
+        assert_eq!(
+            found.location.as_ref().map(|at| at.file.as_str()),
+            Some(file)
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[cfg(unix)]
 #[test]
 fn non_cargo_driver_preserves_relative_paths_in_symlinked_sandbox() {
