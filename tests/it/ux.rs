@@ -1275,6 +1275,38 @@ fn single_impl_trait_sees_local_impls_and_stateless_workers() {
 }
 
 #[test]
+fn field_leak_needs_a_field_that_stays_inside() {
+    let run = |visibility: &str| {
+        let root = write_package(
+            "fx",
+            &[
+                (
+                    "src/account.rs",
+                    &format!(
+                        "pub struct Account {{\n    pub balance: i64,\n    {visibility}limit: i64,\n}}\n\nimpl Account {{\n    pub fn new() -> Self {{\n        Self {{ balance: 0, limit: 5 }}\n    }}\n\n    pub fn left(&self) -> i64 {{\n        self.balance + self.limit\n    }}\n}}\n"
+                    ),
+                ),
+                (
+                    "src/main.rs",
+                    "mod account;\n\nfn main() {\n    let mut account = account::Account::new();\n    account.balance -= 1;\n    println!(\"{}\", account.left());\n}\n",
+                ),
+            ],
+        );
+        found(&cli(&root, &["--only=field-leak"]).unwrap().1)
+    };
+    for closed in ["", "pub(self) ", "pub(in self) "] {
+        assert_eq!(
+            run(closed),
+            set(&["field-leak fx::account::Account::balance"]),
+            "{closed}"
+        );
+    }
+    for open in ["pub ", "pub(crate) ", "pub(super) "] {
+        assert_eq!(run(open), BTreeSet::new(), "{open}");
+    }
+}
+
+#[test]
 fn field_leak_counts_only_the_uses_in_handwritten_files() {
     let run = |readers: &str, header: &str, config: &str| {
         let root = write_package(

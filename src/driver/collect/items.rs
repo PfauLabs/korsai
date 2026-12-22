@@ -141,6 +141,20 @@ impl<'tcx> Collector<'tcx> for Definitions<'_> {
     }
 }
 
+/// Whether a visibility written on a field lets code outside its module reach it; `pub(self)` says
+/// the same as none.
+fn opens_field(tcx: TyCtxt<'_>, written: rustc_span::Span) -> bool {
+    !written.is_empty()
+        && tcx
+            .sess
+            .source_map()
+            .span_to_snippet(written)
+            .is_ok_and(|text| {
+                let text: String = text.split_whitespace().collect();
+                !matches!(text.as_str(), "pub(self)" | "pub(inself)")
+            })
+}
+
 impl Definitions<'_> {
     fn trait_impl(&mut self, cx: &Cx<'_, '_>, local_impl_did: LocalDefId, test: bool) {
         let impl_did = local_impl_did.to_def_id();
@@ -634,7 +648,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             }
             raw.field = Some(WireFieldFacts {
                 shape: types::shape(self.tcx, ty),
-                may_escape: !field.vis_span.is_empty(),
+                may_escape: opens_field(self.tcx, field.vis_span),
             });
             self.out.items.push(raw);
         }

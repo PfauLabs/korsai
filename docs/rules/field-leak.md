@@ -35,7 +35,7 @@ warning[field-leak]: `RunQueue::items` is known outside `RunQueue`: 2 places in 
 
 - **Skipped automatically:** CLI argument structs (`clap` derives), scalar enums, `Option<scalar>` fields, derived impls, and standard adapters (`get_mut`, `into_inner`).
 - **Generated files:** uses in them do not count; uses in handwritten code of the same field still do.
-- **Plain data:** a struct is reported only when a method of its own works with its fields and at least one field stays inside. One without methods, or with every field open, is data to korsai.
+- **Plain data:** a struct is reported only when a method of its own works with its fields and at least one field stays inside: it has no `pub` of any kind (or `pub(self)`), and nothing outside changes it through a method either. One without methods, or with every field open, is data to korsai.
 - **Visibility:** `pub`, `pub(crate)` and `pub(super)` make no difference, only the uses do. A private field used in its own module is not a leak.
 
 ## When the finding is wrong
