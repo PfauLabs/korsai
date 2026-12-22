@@ -50,7 +50,7 @@ warning[forwarding-wrapper]: `fx::ids::Ids` only forwards to its field and holds
 - **Relation to [`pass-through-layer`](pass-through-layer.md):** Newtypes reported here are omitted from `pass-through-layer` so each type gets one finding; other newtypes (e.g., checked wrappers forwarding a full workspace API) remain under `pass-through-layer`.
 - **Tuple structs only:** Single-named-field structs (`struct Ids { ids: Vec<u32> }`) are not checked.
 - **Semantic newtypes & trait impls:** Unchecked unit/id wrappers (`Meters(f64)`, `UserId(u64)`) and newtypes written to implement an external trait while also forwarding are reported—suppress with a reason.
-- **Constructors that change their input:** A constructor or `From` that changes its parameter (`ids.sort()`, `limit += 1`) or builds from a changed copy (`trim`, `to_lowercase`, `clamp`, `max` and the like) makes the wrapper hold values of one form, so it is not reported. Changes made by other functions (`Self(normalize(name))`) are not seen.
+- **Constructors that change their input:** A constructor or `From` that changes its parameter (`ids.sort()`, `limit += 1`) or builds from a changed copy (`trim`, `to_lowercase`, `clamp`, `max` and the like) makes the wrapper hold values of one form, so it is not reported. A changed copy that is not stored (`log(name.trim()); Self(name)`) does not count. Changes made by other functions (`Self(normalize(name))`) are not seen.
 - **Local analysis limits:** Calling another method on `self` counts as work even if trivial (`(self.bits() & 3) as u8`); checks inside helper functions, free-function constructors, and module-local struct literals are not seen.
 
 ## When the finding is wrong

@@ -231,7 +231,9 @@ fn ends_diverging_fn(cx: &Cx<'_, '_>, at: HirId) -> bool {
         }
     }
     let owner = last.owner.def_id;
-    matches!(cx.tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn)
+    // A function inside another one is reported as that one, which does not say `!` for it.
+    cx.scope.holder_def() == Some(owner)
+        && matches!(cx.tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn)
         && hir_util::never_returns(cx.tcx, owner)
 }
 

@@ -1605,6 +1605,15 @@ pub fn first(queue: &[u32]) -> ! {
 pub fn returns() -> u32 {
     todo!()
 }
+
+pub fn holds_a_fn(ready: bool) {
+    fn stop() -> ! {
+        unimplemented!()
+    }
+    if !ready {
+        stop();
+    }
+}
 "#,
         )],
     );
@@ -1614,6 +1623,7 @@ pub fn returns() -> u32 {
         set(&[
             "panic-reachable-from-pub fx::fail",
             "panic-reachable-from-pub fx::first",
+            "panic-reachable-from-pub fx::holds_a_fn",
             "panic-reachable-from-pub fx::returns",
             "panic-reachable-from-pub fx::serve",
             "panic-reachable-from-pub fx::stop",
@@ -1645,13 +1655,18 @@ fn bool_literal_argument_reads_the_names_of_locals() {
     value + u32::from(signed)
 }
 
+fn skip(value: u32, _signed: bool) -> u32 {
+    value
+}
+
 fn draw(size: u32, fast: bool) -> u32 {
     size + u32::from(fast)
 }
 
 fn main() {
     let signed = false;
-    println!("{}", width(1, signed));
+    let _signed = false;
+    println!("{} {}", width(1, signed), skip(1, _signed));
     let flag = true;
     let fast = true;
     println!("{} {}", draw(1, flag), draw(2, fast));
@@ -1700,6 +1715,11 @@ fn forwarding_wrapper_sees_constructors_that_change_the_input() {
             "pub fn new(size: usize) -> Self {\n        Self(Vec::with_capacity(size))\n    }",
         ),
         wrapper(
+            "Logged",
+            "String",
+            "pub fn new(name: String) -> Self {\n        println!(\"{}\", name.trim());\n        Self(name)\n    }",
+        ),
+        wrapper(
             "Folded",
             "String",
             "fn raw(&self) -> &str {\n        &self.0\n    }",
@@ -1713,7 +1733,7 @@ fn forwarding_wrapper_sees_constructors_that_change_the_input() {
             ("src/names.rs", &names),
             (
                 "src/main.rs",
-                "mod names;\n\nuse names::{Folded, Kept, Lower, Sized, Sorted};\n\nfn main() {\n    let folded = Folded::from(String::from(\"A\"));\n    println!(\"{} {} {} {} {}\", Sorted::new(vec![1]).len(), Lower::new(\"A\").len(), Kept::new(&[1]).len(), Sized::new(1).len(), folded.len());\n}\n",
+                "mod names;\n\nuse names::{Folded, Kept, Logged, Lower, Sized, Sorted};\n\nfn main() {\n    let folded = Folded::from(String::from(\"A\"));\n    println!(\"{} {} {} {} {} {}\", Logged::new(String::new()).len(), Sorted::new(vec![1]).len(), Lower::new(\"A\").len(), Kept::new(&[1]).len(), Sized::new(1).len(), folded.len());\n}\n",
             ),
         ],
     );
@@ -1721,6 +1741,7 @@ fn forwarding_wrapper_sees_constructors_that_change_the_input() {
         found(&cli(&root, &["--only=forwarding-wrapper"]).unwrap().1),
         set(&[
             "forwarding-wrapper fx::names::Kept",
+            "forwarding-wrapper fx::names::Logged",
             "forwarding-wrapper fx::names::Sized",
         ])
     );
@@ -1755,7 +1776,7 @@ impl Store {
     }
 
     pub fn must_map(&self) -> &u32 {
-        self.map.as_ref().unwrap()
+        Option::unwrap(self.map.as_deref())
     }
 }
 "#,

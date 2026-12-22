@@ -55,6 +55,8 @@ const PASSES: [&str; 32] = [
     "write",
 ];
 
+const UNWRAPS: [&str; 2] = ["expect", "unwrap"];
+
 const OVERWRITES: [&str; 5] = ["replace", "set", "store", "swap", "take"];
 
 pub struct Wrappers {
@@ -276,6 +278,7 @@ impl<'tcx> Visitor<'tcx> for EffectsVisitor<'_, 'tcx> {
                 let parameter = self.func.is_param(callee);
                 let name = last_name(callee);
                 self.effects.computes |= !parameter && !PASSES.contains(&name);
+                self.effects.unwraps |= UNWRAPS.contains(&name);
                 if parameter {
                     self.effects.lending = Lending::Parameter;
                 }
@@ -322,7 +325,7 @@ impl<'tcx> Function<'_, 'tcx> {
         effects: &mut Effects,
     ) {
         effects.computes |= !PASSES.contains(&name);
-        effects.unwraps |= matches!(name, "expect" | "unwrap");
+        effects.unwraps |= UNWRAPS.contains(&name);
         if !OVERWRITES.contains(&name) {
             return;
         }

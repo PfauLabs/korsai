@@ -220,24 +220,29 @@ impl<'tcx> Visitor<'tcx> for InputCheck<'tcx> {
 }
 
 /// Whether the body changes a parameter before it uses it, so what it builds holds more than
-/// what it was given: `ids.sort()`, `limit = limit.max(1)`, `Self(name.to_lowercase())`.
+/// what it was given: `ids.sort()`, `limit = limit.max(1)`, `Self(name.to_lowercase())`. A
+/// changed copy does not count beside `Self(name)`, which stores the parameter as it came.
 fn changes_input(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
     let body = tcx.hir_body_owned_by(owner);
     let mut finder = InputChange {
         tcx,
         typeck: tcx.typeck(owner),
         params: body.params,
-        found: false,
+        in_place: false,
+        copy: false,
+        stored_as_is: false,
     };
     finder.visit_body(body);
-    finder.found
+    finder.in_place || finder.copy && !finder.stored_as_is
 }
 
 struct InputChange<'tcx> {
     tcx: TyCtxt<'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
     params: &'tcx [hir::Param<'tcx>],
-    found: bool,
+    in_place: bool,
+    copy: bool,
+    stored_as_is: bool,
 }
 
 impl<'tcx> InputChange<'tcx> {
@@ -268,6 +273,16 @@ impl<'tcx> InputChange<'tcx> {
         self.is_param(expr)
     }
 
+    fn builds_struct(&self, callee: &Expr<'_>) -> bool {
+        let ExprKind::Path(ref qpath) = callee.kind else {
+            return false;
+        };
+        matches!(
+            self.typeck.qpath_res(qpath, callee.hir_id),
+            Res::SelfCtor(_) | Res::Def(DefKind::Ctor(CtorOf::Struct, _), _)
+        )
+    }
+
     fn borrows_mutably(&self, expr: &Expr<'_>) -> bool {
         self.typeck.expr_adjustments(expr).iter().any(|adjustment| {
             matches!(
@@ -280,21 +295,23 @@ impl<'tcx> InputChange<'tcx> {
 
 impl<'tcx> Visitor<'tcx> for InputChange<'tcx> {
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-        self.found |= match expr.kind {
-            ExprKind::Assign(place, ..) | ExprKind::AssignOp(_, place, _) => {
-                self.is_owned_param(place)
+        match expr.kind {
+            ExprKind::Assign(place, ..)
+            | ExprKind::AssignOp(_, place, _)
+            | ExprKind::AddrOf(_, hir::Mutability::Mut, place) => {
+                self.in_place |= self.is_owned_param(place);
             }
-            ExprKind::AddrOf(_, hir::Mutability::Mut, place) => self.is_owned_param(place),
             ExprKind::MethodCall(_, receiver, ..) => {
-                self.is_owned_param(receiver) && self.borrows_mutably(receiver)
-                    || is_std_method(self.tcx, self.typeck, expr, &NORMALIZERS)
-                        && self.is_from_param(receiver)
+                self.in_place |= self.is_owned_param(receiver) && self.borrows_mutably(receiver);
+                self.copy |= is_std_method(self.tcx, self.typeck, expr, &NORMALIZERS)
+                    && self.is_from_param(receiver);
             }
-            _ => false,
-        };
-        if !self.found {
-            intravisit::walk_expr(self, expr);
+            ExprKind::Call(callee, [value]) if self.is_param(value) => {
+                self.stored_as_is |= self.builds_struct(callee);
+            }
+            _ => {}
         }
+        intravisit::walk_expr(self, expr);
     }
 }
 

@@ -102,7 +102,7 @@ impl<'tcx> Collector<'tcx> for CallSites {
             };
             // `let signed = false; to_ty(signed)` says what the value means.
             if matches!(via, BoolArgVia::Local)
-                && code == ident.name.as_str().trim_start_matches('_')
+                && code.trim_start_matches('_') == ident.name.as_str().trim_start_matches('_')
             {
                 continue;
             }
