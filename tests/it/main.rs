@@ -859,6 +859,80 @@ mod tests {
 }
 
 #[test]
+fn silent_error_leaves_functions_called_only_from_drop_alone() {
+    let root = workspace("clean", None);
+    fs::write(
+        root.join("src/lib.rs"),
+        r#"use std::path::PathBuf;
+
+pub struct Guard(PathBuf);
+
+impl Guard {
+    fn cleanup(&self) {
+        self.remove(2);
+    }
+
+    fn remove(&self, tries: u32) {
+        let _ = std::fs::remove_file(&self.0);
+        if tries > 0 {
+            self.remove(tries - 1);
+        }
+    }
+
+    fn shared(&self) {
+        let _ = std::fs::remove_dir(&self.0);
+    }
+
+    pub fn close(&self) {
+        self.shared();
+    }
+
+    pub fn exported(&self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+
+    fn never_called_from_drop(&self) {
+        let _ = std::fs::metadata(&self.0);
+    }
+
+    pub fn probe(&self) {
+        self.never_called_from_drop();
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.cleanup();
+        self.shared();
+        self.exported();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_test_may_call_it_too() {
+        super::Guard("x".into()).cleanup();
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        configured_keys(&Configuration {
+            root,
+            only: vec![korsai::Lint::SilentError],
+            ..Configuration::default()
+        }),
+        BTreeSet::from([
+            "silent-error clean::Guard::exported".to_owned(),
+            "silent-error clean::Guard::never_called_from_drop".to_owned(),
+            "silent-error clean::Guard::shared".to_owned(),
+        ])
+    );
+}
+
+#[test]
 fn blocking_in_async_catches_direct_and_transitive_but_allows_offload() {
     let root = workspace("clean", None);
     let src = root.join("src");

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::report::{
     HELD_IN_MIND, Site, is_production_site, item_display, item_location, legit, listed,
@@ -6,13 +6,19 @@ use super::report::{
 };
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{
-    ErrorTextMatch, FileId, ItemFlags, ItemId, ItemKind, Program, SwallowedError, Visibility,
+    ErrorTextMatch, FileId, ItemFlags, ItemId, ItemKind, Program, RefFlags, Reference,
+    SwallowedError, Visibility,
 };
 
 pub fn silent_errors(program: &Program) -> Vec<Diagnostic> {
+    let drop_only = drop_only_fns(program);
     let mut grouped: BTreeMap<(FileId, Option<ItemId>), Vec<&SwallowedError>> = BTreeMap::new();
     for swallowed in &program.swallowed_errors {
-        if !is_production_site(program, swallowed.file, swallowed.holder) {
+        if !is_production_site(program, swallowed.file, swallowed.holder)
+            || swallowed
+                .holder
+                .is_some_and(|holder| drop_only.contains(&holder))
+        {
             continue;
         }
         grouped
@@ -24,6 +30,44 @@ pub fn silent_errors(program: &Program) -> Vec<Diagnostic> {
         .into_iter()
         .filter_map(|((file, holder), sites)| report_silent(program, file, holder, sites))
         .collect()
+}
+
+/// Functions that production code uses only from `impl Drop` blocks, directly or through other such
+/// functions: like `drop` itself, they have no caller to report an error to. A function that code
+/// outside the workspace can call is not one of them.
+fn drop_only_fns(program: &Program) -> HashSet<ItemId> {
+    let mut users: HashMap<ItemId, Vec<&Reference>> = HashMap::new();
+    for reference in &program.references {
+        // A function that calls itself says nothing about who starts it.
+        if !reference.flags.contains(RefFlags::TEST) && reference.holder != Some(reference.item) {
+            users.entry(reference.item).or_default().push(reference);
+        }
+    }
+    users.retain(|&item, _| {
+        program.item(item).is_some_and(|found| {
+            found.kind == ItemKind::Function
+                && !found
+                    .flags
+                    .intersects(ItemFlags::TRAIT_IMPL | ItemFlags::ENTRY_OR_FFI)
+        }) && !program.used_outside(item)
+    });
+    let mut drop_only = HashSet::new();
+    loop {
+        let known = drop_only.len();
+        for (&item, references) in &users {
+            if references.iter().all(|reference| {
+                reference.flags.contains(RefFlags::IN_DROP)
+                    || reference
+                        .holder
+                        .is_some_and(|holder| drop_only.contains(&holder))
+            }) {
+                drop_only.insert(item);
+            }
+        }
+        if drop_only.len() == known {
+            return drop_only;
+        }
+    }
 }
 
 fn is_poison(entry: &SwallowedError) -> bool {
