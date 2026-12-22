@@ -121,6 +121,7 @@ fn report(
     }
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::SingleInstantiationGeneric,
         key: format!("{name}<{}>", decl.name),
         message: format!(

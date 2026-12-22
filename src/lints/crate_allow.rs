@@ -45,6 +45,7 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
         }
         diagnostics.push(Diagnostic {
             edits: Vec::new(),
+            declarations: Vec::new(),
             lint: Lint::UnwiredCode,
             key: format!("{file}#![allow({})]", attr.lint),
             message: format!(

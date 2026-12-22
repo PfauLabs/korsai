@@ -7,11 +7,13 @@ mod lookups;
 pub use lookups::check as check_lookups;
 
 use super::report::{
-    Site, counted, is_production_fn, is_production_node, item_display, legit, production_callees,
-    summarize_sites,
+    Site, clickable, counted, is_production_fn, is_production_node, item_display, item_location,
+    legit, production_callees, summarize_sites,
 };
-use super::{Diagnostic, Lint};
-use crate::facts::{FileId, ItemFlags, ItemId, LookupKind, PanicKind, PanicSite, Program};
+use super::{Diagnostic, Lint, Location};
+use crate::facts::{
+    FileId, ItemFlags, ItemId, ItemKind, LookupKind, PanicKind, PanicSite, Program,
+};
 use crate::models::normalize_crate_name;
 use crate::settings::{AllowPanic, PanicReachableOptions};
 use locks::{Locks, Row};
@@ -335,6 +337,12 @@ fn report(
     let analysed = lock_analysis(program, locks, found);
     let mut evidence = summary.notes;
     evidence.extend(analysed.evidence);
+    let declarations = match written_in {
+        Some(_) => Vec::new(),
+        None => path
+            .last()
+            .map_or_else(Vec::new, |&holder| index_impls(program, holder)),
+    };
     Some(Diagnostic {
         edits: Vec::new(),
         lint: Lint::PanicReachableFromPub,
@@ -343,8 +351,57 @@ fn report(
         location: summary.location,
         evidence,
         fix: fix(&subject, &root, found, analysed.fix.as_deref()),
-        legit_if: legit(Lint::PanicReachableFromPub, &legit_if(&root, found)),
+        legit_if: legit_in_index(
+            legit(Lint::PanicReachableFromPub, &legit_if(&root, found)),
+            &declarations,
+        ),
+        declarations,
     })
+}
+
+/// The `impl Index<..> for T` blocks that a panic in `holder` belongs to: the block of `index`
+/// or `index_mut` itself, then for `index_mut` the `Index` block of the same type and index.
+fn index_impls(program: &Program, holder: ItemId) -> Vec<Location> {
+    let Some(method) = program.item(holder) else {
+        return Vec::new();
+    };
+    let Some((block, name)) = method.name.rsplit_once("::") else {
+        return Vec::new();
+    };
+    let mut blocks = vec![block.to_owned()];
+    match name {
+        "index" if block.contains(" as Index<") => {}
+        "index_mut" if block.contains(" as IndexMut<") => {
+            blocks.push(block.replacen(" as IndexMut<", " as Index<", 1));
+        }
+        _ => return Vec::new(),
+    }
+    // The impls of one type can be in several modules; one for a type of outside code has no
+    // parent to go by.
+    blocks
+        .iter()
+        .flat_map(|block| {
+            program.iter_items().filter(move |(_, item)| {
+                item.kind == ItemKind::Impl
+                    && item.name == *block
+                    && item.parent == method.parent
+                    && (item.parent.is_some() || item.owner == method.owner)
+            })
+        })
+        .filter_map(|(id, _)| item_location(program, id))
+        .collect()
+}
+
+/// `legit_if` with the other place its comment can go: on the `impl Index`, the last of
+/// `impls`, where it covers `index` and `index_mut`.
+fn legit_in_index(legit_if: String, impls: &[Location]) -> String {
+    match impls.last() {
+        Some(at) => format!(
+            "{legit_if} here, or once for `index` and `index_mut` on the `impl Index` at {}",
+            clickable(at)
+        ),
+        None => legit_if,
+    }
 }
 
 const LOCK_FIX: &str = "a poisoned lock means that another holder panicked while it held the lock; make the code that runs under this lock unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops; `expect` on the lock result can stay";

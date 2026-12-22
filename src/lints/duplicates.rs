@@ -313,6 +313,7 @@ fn diagnostic(program: &Program, shared: &Shared, members: Vec<ItemId>) -> Optio
     names.sort();
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::SynonymFunction,
         key: format!("{}::{}", shared.scope, names.join(",")),
         message: format!("{} all {act} the same way", listed(&quoted)),
@@ -514,6 +515,7 @@ fn body_diagnostic(
     names.sort();
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::DuplicateBody,
         key: names.join(","),
         message: format!("{} have {same}", listed(&quoted(&copies))),

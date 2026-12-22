@@ -113,7 +113,9 @@ fn collect_tasks(selected: &BTreeSet<Lint>) -> Vec<Task> {
         }));
     }
     if has(Lint::UnwrapOnLookup) {
-        tasks.push(Task::Plain(|ctx| panics::check_lookups(ctx.program)));
+        tasks.push(Task::Plain(|ctx| {
+            panics::check_lookups(ctx.program, &ctx.options.panic_reachable_from_pub)
+        }));
     }
     if has(Lint::SingleImplTrait) {
         tasks.push(Task::Plain(|ctx| {

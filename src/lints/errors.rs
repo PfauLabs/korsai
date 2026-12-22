@@ -63,6 +63,7 @@ fn report_silent(
 
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::SilentError,
         message: format!("`{subject}` silently discards errors: {}", summary.labels),
         location: summary.location,
@@ -116,6 +117,7 @@ pub fn stringly_errors(program: &Program) -> Vec<Diagnostic> {
         };
         diagnostics.push(Diagnostic {
             edits: Vec::new(),
+            declarations: Vec::new(),
             lint: Lint::StringlyError,
             message: format!(
                 "`{name}` returns a stringly-typed error (`Result<_, String>` or `&str`)"
@@ -222,6 +224,7 @@ fn report_matched(
     };
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::StringlyMatchedError,
         message,
         location,

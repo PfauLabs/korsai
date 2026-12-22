@@ -207,6 +207,7 @@ fn report_direct(
 
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::BlockingInAsync,
         key: subject,
         message: format!(
@@ -261,6 +262,7 @@ fn report_transitive(
 
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::BlockingInAsync,
         key: subject.clone(),
         message: format!(

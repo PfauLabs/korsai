@@ -7,6 +7,7 @@ Flags struct fields that code outside the owning type mutates or receives mutabl
 ## What it catches
 
 - Struct fields mutated from outside the owning type—either directly on `pub` fields or through `&mut` accessors.
+- A setter that only stores its argument (`fn rewind(&mut self, at: usize) { self.offset = at }`) while other code reads the field: callers then decide its value. The message says that the field "is set from outside" and names the setter.
 - Reports external access sites alongside other leaked and encapsulated fields on the same struct.
 
 ## Example
@@ -22,7 +23,7 @@ warning[field-leak]: `RunQueue::items` is known outside `RunQueue`: 2 places in 
    = evidence: also known outside: head
    = evidence: kept: limit
    = fix: make `RunQueue::items` private and move the code in `runqueue::sched::policy::admit`, `runqueue::sched::policy::next` that uses it into methods of `RunQueue`
-   = legit if: `RunQueue` is plain data with no invariant tying `RunQueue::items` to its other fields; then add `// korsai-ignore[field-leak]: <reason>`
+   = legit if: `RunQueue` is plain data with no invariant tying `RunQueue::items` to its other fields; then add `// korsai-ignore[field-leak]: <reason>` to the field at src/queue/ring.rs:2:16
 ```
 
 ## How to fix
@@ -33,12 +34,16 @@ warning[field-leak]: `RunQueue::items` is known outside `RunQueue`: 2 places in 
 ## Exemptions & limitations
 
 - **Skipped automatically:** CLI argument structs (`clap` derives), scalar enums, `Option<scalar>` fields, derived impls, and standard adapters (`get_mut`, `into_inner`).
+- **Generated files:** uses in them do not count; uses in handwritten code of the same field still do.
 - **Plain DTOs:** Data-transfer structs meant to expose public fields are still reported; suppress them inline or exclude their path.
 
 ## When the finding is wrong
 
-If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[field-leak]: <reason>` for the whole file):
+If the finding's `legit if:` holds, suppress it with a reason on the field, which covers every use of it (a comment on the use that the finding points at works too, and `// korsai-ignore-file[field-leak]: <reason>` covers the whole file):
 
 ```rust
-// korsai-ignore[field-leak]: <reason>
+pub struct Input {
+    // korsai-ignore[field-leak]: <reason>
+    offset: usize,
+}
 ```

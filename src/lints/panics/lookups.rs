@@ -4,12 +4,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{lookup_fix, path_to, reach_from_public_api, when_it_panics};
+use super::{
+    index_impls, is_ignored, legit_in_index, lookup_fix, path_to, reach_from_public_api,
+    when_it_panics,
+};
 use crate::facts::{FileId, ItemId, LookupKind, PanicSite, Program};
 use crate::lints::report::{
     Site, is_production_node, item_display, legit, production_callees, summarize_sites,
 };
 use crate::lints::{Diagnostic, Lint};
+use crate::settings::PanicReachableOptions;
 
 /// An `unwrap` or an `expect` of a lookup that this rule reports. Constant input has the fix
 /// of `panic-reachable-from-pub`, and a workspace macro writes its sites into its callers.
@@ -17,9 +21,12 @@ pub(super) fn is_lookup(site: &PanicSite) -> bool {
     site.lookup.is_some() && !site.const_input && site.macro_body.is_none()
 }
 
-pub fn check(program: &Program) -> Vec<Diagnostic> {
+/// `options`: the panics that the project accepts in `panic-reachable-from-pub` are accepted on
+/// a lookup too.
+pub fn check(program: &Program, options: &PanicReachableOptions) -> Vec<Diagnostic> {
     let mut sites: BTreeMap<(ItemId, FileId), Vec<&PanicSite>> = BTreeMap::new();
-    for site in program.panic_sites.iter().filter(|site| is_lookup(site)) {
+    let judged = |site: &&PanicSite| is_lookup(site) && !is_ignored(site, options);
+    for site in program.panic_sites.iter().filter(judged) {
         let Some(file) = program.file(site.file) else {
             continue;
         };
@@ -91,6 +98,7 @@ fn report(
         .filter_map(|site| site.lookup.as_ref().map(|lookup| lookup.kind))
         .collect();
     let fixes: Vec<&str> = kinds.into_iter().map(lookup_fix).collect();
+    let declarations = index_impls(program, holder);
     Some(Diagnostic {
         edits: Vec::new(),
         lint: Lint::UnwrapOnLookup,
@@ -102,9 +110,13 @@ fn report(
         location: summary.location,
         evidence: summary.notes,
         fix: format!("in `{name}`, {}", fixes.join("; ")),
-        legit_if: legit(
-            Lint::UnwrapOnLookup,
-            "the item is there by a contract of another crate that no type of this code can carry (a framework that registers the key before it calls this code); a check elsewhere in this code is a reason to restructure, not to suppress",
+        legit_if: legit_in_index(
+            legit(
+                Lint::UnwrapOnLookup,
+                "the item is there by a contract of another crate that no type of this code can carry (a framework that registers the key before it calls this code); a check elsewhere in this code is a reason to restructure, not to suppress",
+            ),
+            &declarations,
         ),
+        declarations,
     })
 }

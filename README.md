@@ -237,8 +237,7 @@ count_test_impls = false
 self_scope = "workspace"                      # trait-crate (default) or workspace
 
 [workspace.metadata.korsai.rules.panic-reachable-from-pub]
-allow_expect = true
-ignore_kinds = ["poisoned"]
+allow = ["expect", "poisoned"]                # "expect" also covers unwrap-on-lookup
 
 # Extend or override built-in Crate Models (see models/)
 [workspace.metadata.korsai.models]
@@ -260,6 +259,8 @@ let _ = stream.shutdown();
 
 // korsai-ignore-file[long-file]: cohesive protocol state machine
 ```
+
+Two rules also take the comment on a declaration, instead of on the code that uses it: `field-leak` on the field, and `panic-reachable-from-pub` / `unwrap-on-lookup` on an `impl Index`.
 
 Adopt gradually on existing codebases with `--write-baseline korsai-baseline.json` / `--baseline korsai-baseline.json` (keyed by symbol, not line number).
 

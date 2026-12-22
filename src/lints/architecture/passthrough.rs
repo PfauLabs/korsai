@@ -127,6 +127,7 @@ fn layer_diagnostic(
         .collect();
     Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::PassThroughLayer,
         key: name.clone(),
         message: format!("`{name}` is a pass-through layer over `{target_name}`"),
@@ -311,6 +312,7 @@ fn wrapper_diagnostic(own: &RawLayerType, forwarded: &[String], built: &[String]
     let name = key_path(&own.key);
     Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::ForwardingWrapper,
         key: name.clone(),
         message: format!("`{name}` only forwards to its field and holds no invariant"),

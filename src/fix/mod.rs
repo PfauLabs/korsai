@@ -961,6 +961,7 @@ mod tests {
                 fix: String::new(),
                 legit_if: String::new(),
                 edits: Vec::new(),
+                declarations: Vec::new(),
             },
             spans: vec![Span {
                 file: "src".to_owned(),

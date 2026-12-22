@@ -52,6 +52,9 @@ pub struct Diagnostic {
     /// The changes to the source that `korsai fix` makes for the finding; empty when the fix
     /// needs a person.
     pub edits: Vec<Edit>,
+    /// Where the thing the finding is about is declared, when that is not its location: a
+    /// suppression there silences the finding too.
+    pub declarations: Vec<Location>,
 }
 
 /// A change to one file that `korsai fix` makes. Points are 1-based lines and columns

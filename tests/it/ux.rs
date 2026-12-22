@@ -731,3 +731,284 @@ fn fix_drops_a_shim_and_imports_the_item_from_its_crate() {
         "{app}"
     );
 }
+
+fn write_package(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = workspace("suppress", None);
+    fs::remove_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n"
+        ),
+    )
+    .unwrap();
+    for (path, text) in files {
+        fs::write(root.join(path), text).unwrap();
+    }
+    root
+}
+
+const INDEXED: &str = r#"use std::collections::HashMap;
+use std::ops::{Index, IndexMut};
+
+#[derive(Clone, Copy)]
+pub struct Id(usize);
+
+pub struct Defs(Vec<u32>);
+
+/*defs*/
+#[allow(clippy::all)]
+impl Index<Id> for Defs {
+    type Output = u32;
+
+    fn index(&self, id: Id) -> &u32 {
+        &self.0[id.0]
+    }
+}
+
+/*defs_mut*/
+impl IndexMut<Id> for Defs {
+    fn index_mut(&mut self, id: Id) -> &mut u32 {
+        &mut self.0[id.0]
+    }
+}
+
+impl Index<(usize, usize)> for Defs {
+    type Output = [u32];
+
+    fn index(&self, (from, to): (usize, usize)) -> &[u32] {
+        &self.0[from..to]
+    }
+}
+
+pub struct Named(HashMap<u32, String>);
+
+/*named*/
+impl Index<u32> for Named {
+    type Output = str;
+
+    fn index(&self, id: u32) -> &str {
+        self.0.get(&id).expect("registered")
+    }
+}
+
+impl Defs {
+    pub fn raw(&self, at: usize) -> u32 {
+        self.0[at]
+    }
+}
+
+pub fn bump(defs: &mut Defs, id: Id) -> u32 {
+    defs[id] += 1;
+    defs[id]
+}
+"#;
+
+#[test]
+fn a_suppression_on_an_index_impl_covers_index_and_index_mut_of_that_index() {
+    let ignore = "// korsai-ignore[panic-reachable-from-pub]: ids come from `push`";
+    let run = |changes: &[(&str, &str)]| {
+        let text = changes.iter().fold(INDEXED.to_owned(), |text, (from, to)| {
+            text.replace(from, to)
+        });
+        let root = write_package("indexed", &[("src/lib.rs", &text)]);
+        cli(&root, &["--profile=architecture"]).unwrap().1
+    };
+    let index = "panic-reachable-from-pub indexed::<Defs as Index<Id>>::index";
+    let index_mut = "panic-reachable-from-pub indexed::<Defs as IndexMut<Id>>::index_mut";
+    let named = "unwrap-on-lookup indexed::<Named as Index<u32>>::index";
+    let others = [
+        "panic-reachable-from-pub indexed::<Defs as Index<(usize, usize)>>::index",
+        "panic-reachable-from-pub indexed::Defs::raw",
+    ];
+    let with = |more: &[&str]| set(&[&others, more].concat());
+
+    // The uses (`bump`) are never findings: the panic is in the impl.
+    let plain = run(&[]);
+    assert_eq!(found(&plain), with(&[index, index_mut, named]));
+    let legit_if = |key: &str| {
+        let found = plain.diagnostics.iter().find(|found| found.key == key);
+        found.unwrap().legit_if.clone()
+    };
+    for key in [
+        "indexed::<Defs as Index<Id>>::index",
+        "indexed::<Defs as IndexMut<Id>>::index_mut",
+    ] {
+        let text = legit_if(key);
+        assert!(text.ends_with("`impl Index` at src/lib.rs:11:1"), "{text}");
+    }
+    assert!(legit_if("indexed::Defs::raw").ends_with("<reason>`"));
+
+    let on_index = run(&[("/*defs*/", ignore)]);
+    assert_eq!(found(&on_index), with(&[named]));
+    assert_eq!((on_index.suppressed, notes(&on_index)), (2, Vec::new()));
+
+    // The block of `index_mut` alone does not silence `index`.
+    let on_index_mut = run(&[("/*defs_mut*/", ignore)]);
+    assert_eq!(found(&on_index_mut), with(&[index, named]));
+    // Both comments silence something, so neither is unused.
+    let on_both = run(&[("/*defs*/", ignore), ("/*defs_mut*/", ignore)]);
+    assert_eq!(found(&on_both), with(&[named]));
+    assert_eq!(notes(&on_both), Vec::<String>::new());
+
+    let lookup = "// korsai-ignore[unwrap-on-lookup]: every id is registered";
+    let on_named = run(&[("/*named*/", lookup)]);
+    assert_eq!(found(&on_named), with(&[index, index_mut]));
+    // The comment has to name the rule of the finding.
+    let wrong_rule = run(&[("/*named*/", ignore)]);
+    assert_eq!(found(&wrong_rule), with(&[index, index_mut, named]));
+    assert_eq!(notes(&wrong_rule).len(), 1);
+}
+
+const INPUT: &str = "pub struct Input {
+    bytes: Vec<u8>,
+    /*offset*/
+    offset: usize,
+    /*mark*/
+    pub(crate) mark: Vec<usize>,
+}
+
+impl Input {
+    pub fn new(bytes: Vec<u8>) -> Input {
+        Input { bytes, offset: 0, mark: Vec::new() }
+    }
+
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub fn rewind(&mut self, at: usize) {
+        self.offset = at;
+    }
+
+    pub fn step(&mut self) -> Option<u8> {
+        let byte = self.bytes.get(self.offset).copied();
+        self.offset += 1;
+        self.mark.clear();
+        byte
+    }
+}
+";
+
+const READERS: &str = "use crate::input::Input;
+
+pub fn peek(input: &mut Input) -> Option<u8> {
+    let at = input.offset();
+    let byte = input.step();
+    input.rewind(at);
+    byte
+}
+
+pub fn restart(input: &mut Input) {
+    input.mark.push(1);
+    input.rewind(0);
+}
+";
+
+#[test]
+fn a_suppression_on_a_field_covers_every_use_and_a_setter_is_named_as_one() {
+    let run = |from: &str, to: &str| {
+        let root = write_package(
+            "fx",
+            &[
+                ("src/lib.rs", "pub mod input;\npub mod readers;\n"),
+                ("src/input.rs", &INPUT.replace(from, to)),
+                ("src/readers.rs", READERS),
+            ],
+        );
+        cli(&root, &["--only=field-leak"]).unwrap().1
+    };
+    let offset = "field-leak fx::input::Input::offset";
+    let mark = "field-leak fx::input::Input::mark";
+
+    let plain = run("", "");
+    assert_eq!(found(&plain), set(&[offset, mark]));
+    let of = |key: &str| {
+        let found = plain.diagnostics.iter().find(|found| found.key == key);
+        found.unwrap().clone()
+    };
+    let set_only = of("fx::input::Input::offset");
+    assert_eq!(
+        set_only.message,
+        "`Input::offset` is set from outside `Input` through `Input::rewind`: 2 places in 1 module"
+    );
+    assert_eq!(
+        set_only.evidence[..2],
+        [
+            "set here by `fx::readers::peek`, through `Input::rewind`",
+            "src/readers.rs:12:11: set by `fx::readers::restart`, through `Input::rewind`",
+        ]
+    );
+    assert!(
+        set_only.fix.contains("setter `Input::rewind`"),
+        "{}",
+        set_only.fix
+    );
+    assert!(
+        set_only
+            .legit_if
+            .ends_with("to the field at src/input.rs:4:5"),
+        "{}",
+        set_only.legit_if
+    );
+    let direct = of("fx::input::Input::mark");
+    assert!(
+        direct.message.contains("is known outside `Input`"),
+        "{}",
+        direct.message
+    );
+    assert!(
+        direct.evidence[0].starts_with("used here by"),
+        "{:?}",
+        direct.evidence
+    );
+
+    let ignore = "// korsai-ignore[field-leak]: a cursor, any offset is fine";
+    let silenced = run("/*offset*/", ignore);
+    assert_eq!(found(&silenced), set(&[mark]));
+    assert_eq!((silenced.suppressed, notes(&silenced)), (1, Vec::new()));
+    let trailing = run("offset: usize,", &format!("offset: usize, {ignore}"));
+    assert_eq!(found(&trailing), set(&[mark]));
+}
+
+#[test]
+fn field_leak_counts_only_the_uses_in_handwritten_files() {
+    let run = |readers: &str, header: &str, config: &str| {
+        let root = write_package(
+            "fx",
+            &[
+                (
+                    "src/lib.rs",
+                    "pub mod codec;\npub mod input;\npub mod readers;\n",
+                ),
+                ("src/input.rs", INPUT),
+                (
+                    "src/codec.rs",
+                    &format!(
+                        "{header}\nuse crate::input::Input;\n\npub fn retry(input: &mut Input) {{\n    input.rewind(1);\n}}\n"
+                    ),
+                ),
+                ("src/readers.rs", readers),
+            ],
+        );
+        write_toml(&root, config);
+        cli(&root, &["--only=field-leak"]).unwrap().1.diagnostics
+    };
+    let header = "// This file is automatically generated from PDS descriptor";
+    let by_config = "generated = [\"src/codec.rs\"]\n";
+    let handwritten = "use crate::input::Input;\n\npub fn restart(input: &mut Input) {\n    input.rewind(0);\n}\n";
+
+    let all = run(handwritten, "", "");
+    assert!(all[0].message.ends_with("2 places in 2 modules"), "{all:?}");
+    for (header, config) in [(header, ""), ("", by_config)] {
+        let found = run(handwritten, header, config);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0].message.ends_with("1 place in 1 module"),
+            "{found:?}"
+        );
+        assert_eq!(found[0].location.as_ref().unwrap().file, "src/readers.rs");
+        assert_eq!(run("", header, config), []);
+    }
+}

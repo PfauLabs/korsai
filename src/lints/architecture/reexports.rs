@@ -171,6 +171,7 @@ impl Shim<'_> {
         }
         Some(Diagnostic {
             edits: self.edits(program, target_imports),
+            declarations: Vec::new(),
             lint: Lint::ShimReexport,
             key: self.alias.clone(),
             message: format!(

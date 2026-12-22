@@ -166,6 +166,7 @@ fn diagnostic(program: &Program, id: ItemId, first_use: Option<&Location>) -> Op
     ));
     Some(Diagnostic {
         edits: narrow_pub(program, id, "pub(crate)"),
+        declarations: Vec::new(),
         lint: Lint::PubWithoutWorkspaceUser,
         key: path.clone(),
         message: format!("`{path}` is `pub`, but only its own library uses it"),
