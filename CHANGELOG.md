@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-22
+
 ### Added
 
 - A `korsai-ignore[field-leak]` comment on the field declaration now silences the finding, so it no longer has to sit on whichever use comes first. The finding's `legit if:` names the field's location.
@@ -555,7 +557,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.14.3...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/PfauLabs/korsai/compare/v0.14.3...v0.15.0
 [0.14.3]: https://github.com/PfauLabs/korsai/compare/v0.14.2...v0.14.3
 [0.14.2]: https://github.com/PfauLabs/korsai/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/PfauLabs/korsai/compare/v0.14.0...v0.14.1
