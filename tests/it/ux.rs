@@ -1155,6 +1155,108 @@ fn silent_error_knows_failures_that_are_dealt_with() {
     );
 }
 
+const SHOWN_ELSEWHERE: &str = r#"use std::fs;
+use std::path::Path;
+use std::process::Child;
+
+struct ErrorGuaranteed;
+
+fn emit() -> ErrorGuaranteed {
+    ErrorGuaranteed
+}
+
+fn checked(input: &str) -> Result<u32, ErrorGuaranteed> {
+    input.parse().map_err(|_| emit())
+}
+
+enum Token {
+    Number(u32),
+    Err(String),
+}
+
+fn makes_dir_for_a_file(path: &Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(path, "x")
+}
+
+fn makes_dir_for_a_file_nobody_checks(path: &Path) {
+    let _ = fs::create_dir_all(path);
+    let _ = fs::write(path.join("x"), "x");
+}
+
+fn makes_dir_after_the_file(path: &Path) -> std::io::Result<()> {
+    fs::write(path, "x")?;
+    let _ = fs::create_dir_all(path);
+    Ok(())
+}
+
+fn makes_dir_only(path: &Path) {
+    let _ = fs::create_dir_all(path);
+}
+
+fn cancels(mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn waits_only(mut child: Child) {
+    let _ = child.wait();
+}
+
+fn already_reported() {
+    let _ = checked("x");
+}
+
+fn keeps_the_failure(input: &str) -> Token {
+    input
+        .parse()
+        .map(Token::Number)
+        .unwrap_or_else(|_: std::num::ParseIntError| Token::Err(input.to_owned()))
+}
+
+fn invents_a_number(input: &str) -> Token {
+    input
+        .parse()
+        .map(Token::Number)
+        .unwrap_or_else(|_: std::num::ParseIntError| Token::Number(0))
+}
+
+fn main() {
+    let path = Path::new("x");
+    println!("{:?}", makes_dir_for_a_file(path).is_ok());
+    println!("{:?}", makes_dir_after_the_file(path).is_ok());
+    makes_dir_for_a_file_nobody_checks(path);
+    makes_dir_only(path);
+    already_reported();
+    for token in [keeps_the_failure("1"), invents_a_number("1")] {
+        match token {
+            Token::Number(number) => println!("{number}"),
+            Token::Err(text) => println!("{text}"),
+        }
+    }
+    for run in [cancels, waits_only] {
+        run(std::process::Command::new("true").spawn().expect("starts"));
+    }
+}
+"#;
+
+#[test]
+fn silent_error_knows_failures_that_show_elsewhere() {
+    let root = write_package("fx", &[("src/main.rs", SHOWN_ELSEWHERE)]);
+    assert_eq!(
+        found(&cli(&root, &["--only=silent-error"]).unwrap().1),
+        set(&[
+            "silent-error fx::invents_a_number",
+            "silent-error fx::makes_dir_after_the_file",
+            "silent-error fx::makes_dir_for_a_file_nobody_checks",
+            "silent-error fx::makes_dir_only",
+            "silent-error fx::waits_only",
+        ])
+    );
+}
+
 const LOCAL_IMPLS: &str = r#"trait Visit {
     fn visit(&mut self, value: u32);
 }

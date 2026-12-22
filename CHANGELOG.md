@@ -22,6 +22,7 @@ All notable changes to `korsai` are documented here. The format follows
 - `single-impl-trait` now sees implementations inside function bodies; before, it said that such a trait has no implementation and told you to delete it.
 - `single-impl-trait` now counts fieldless types whose methods do real work, such as stateless parsers, and implementations that calls reach through the trait. Only stand-ins that give a constant are left out.
 - `silent-error` no longer reports a dropped `Err(())` of a function in the same crate that reports the failure itself, an `if let Ok(..)` that returns and leaves the failure to the statements below, or a stored `Result` taken out with `Vec::remove`, and accepts "discard" in a comment as a stated intent.
+- `silent-error` no longer reports discards whose failure shows anyway: `fs::create_dir_all` before the function creates a file, `child.kill()` with the `child.wait()` after it, `ErrorGuaranteed`, `salsa::Cancelled`, and a fallback that holds a variant named `Err` or `Error`.
 - `field-leak` now treats a `pub(self)` field like one without a visibility, which means the same.
 
 ## [0.15.0] - 2026-12-22

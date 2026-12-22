@@ -3,7 +3,7 @@
 //! without `else`.
 
 use rustc_attr_ir::LangItem;
-use rustc_hir::def::{DefKind, Res};
+use rustc_hir::def::Res;
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
     Arm, Block, BodyId, Expr, ExprKind, HirId, MatchSource, Node, Pat, PatKind, QPath, Stmt,
@@ -15,6 +15,8 @@ use rustc_span::{Span, sym};
 
 use korsai::models::schema::ActiveModels;
 
+use super::discards::{discarded_stmt_expr, is_mem_drop, mentions};
+use super::idioms::{falls_back_to_an_error_variant, shows_elsewhere};
 use super::reported::callee_reports;
 use crate::errors::{
     self, LogFilter, builds_errors, closure_logs, explained_by_comment, in_module,
@@ -112,7 +114,8 @@ fn detect_stmt<'tcx>(
     }
     let expr = discarded_stmt_expr(tcx, typeck, stmt)?;
     let error = discarded_result(tcx, typeck, expr, models)?;
-    (!aborted_join_handle(tcx, stmt, expr, error)).then_some(error)
+    (!aborted_join_handle(tcx, stmt, expr, error) && !shows_elsewhere(tcx, typeck, stmt, expr))
+        .then_some(error)
 }
 
 /// `let Ok(..) = fallible() else { continue; }` / `else { return; }` / `else { return Ok(..); }`
@@ -184,38 +187,6 @@ fn explained_by_group_comment<'tcx>(
     false
 }
 
-/// The discarded expression of `let _ = expr;`, `let _unused = expr;`, `expr.ok();`, or
-/// `mem::drop(expr);`.
-fn discarded_stmt_expr<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typeck: &TypeckResults<'tcx>,
-    stmt: &'tcx Stmt<'tcx>,
-) -> Option<&'tcx Expr<'tcx>> {
-    match stmt.kind {
-        StmtKind::Let(local) if local.els.is_none() => {
-            let init = local.init?;
-            match local.pat.kind {
-                PatKind::Wild => Some(init),
-                PatKind::Binding(_, binding, ident, None)
-                    if ident.as_str().starts_with('_')
-                        && !is_used_after(tcx, stmt, binding, ident.as_str()) =>
-                {
-                    Some(init)
-                }
-                _ => None,
-            }
-        }
-        StmtKind::Semi(expr) => match expr.kind {
-            ExprKind::MethodCall(seg, receiver, [], _) if seg.ident.as_str() == "ok" => {
-                Some(receiver)
-            }
-            ExprKind::Call(callee, [arg]) if is_mem_drop(tcx, typeck, callee) => Some(arg),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 fn has_blank_line_between(tcx: TyCtxt<'_>, earlier: Span, later: Span) -> bool {
     let source_map = tcx.sess.source_map();
     let (Ok(prev_end), Ok(next_start)) = (
@@ -266,13 +237,13 @@ pub fn detect_expr<'tcx>(
             let silent = match name {
                 "unwrap_or" => {
                     let arg = args.first()?;
-                    !(hir_util::is_lang_ctor(tcx, typeck, arg, LangItem::ResultErr)
+                    !(falls_back_to_an_error_variant(tcx, typeck, arg)
                         || (err_ty.is_unit() && is_error_sentinel_expr(arg)))
                 }
                 "unwrap_or_else" => {
                     let arg = args.first()?;
                     closure_ignores_param(tcx, arg)
-                        && !closure_returns_err(tcx, typeck, arg)
+                        && !falls_back_to_an_error_variant(tcx, typeck, arg)
                         && !closure_diverges(tcx, typeck, arg)
                 }
                 _ => true,
@@ -672,46 +643,6 @@ fn lists_a_directory<'tcx>(
     hir_util::call_def_id(typeck, expr).is_some_and(|did| {
         matches!(tcx.crate_name(did.krate).as_str(), "std" | "tokio")
             && tcx.item_name(did).as_str() == "read_dir"
-    })
-}
-
-fn is_mem_drop(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, callee: &Expr<'_>) -> bool {
-    let ExprKind::Path(ref qpath) = callee.kind else {
-        return false;
-    };
-    typeck.hir_owner == callee.hir_id.owner
-        && matches!(
-            typeck.qpath_res(qpath, callee.hir_id),
-            Res::Def(DefKind::Fn, did) if tcx.is_diagnostic_item(sym::mem_drop, did)
-        )
-}
-
-/// Whether the `_`-prefixed local is read later in its block, in the compiled code or in the
-/// source (a logging macro may expand to nothing when its feature is off).
-fn is_used_after<'tcx>(tcx: TyCtxt<'tcx>, stmt: &Stmt<'tcx>, binding: HirId, name: &str) -> bool {
-    let Node::Block(block) = tcx.parent_hir_node(stmt.hir_id) else {
-        return true;
-    };
-    let rest_stmts = block
-        .stmts
-        .iter()
-        .position(|later| later.hir_id == stmt.hir_id)
-        .map_or(&[][..], |idx| &block.stmts[idx + 1..]);
-    hir_util::has_local_use_in_tail(tcx, binding, rest_stmts, block.expr)
-        || tcx
-            .sess
-            .source_map()
-            .span_to_snippet(stmt.span.between(block.span.shrink_to_hi()))
-            .is_ok_and(|rest| mentions(&rest, name))
-}
-
-/// `name` appears in `text` as a whole identifier.
-fn mentions(text: &str, name: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
-    text.match_indices(name).any(|(at, _)| {
-        let before = text[..at].chars().next_back();
-        let after = text[at + name.len()..].chars().next();
-        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
     })
 }
 
@@ -1162,25 +1093,6 @@ fn expr_contains_ret<'tcx>(expr: &'tcx Expr<'tcx>) -> bool {
     };
     finder.visit_expr(expr);
     finder.found
-}
-
-/// `|_| Err(..)`: the failure of an outer wrapper (a join, a budget) becomes a typed error.
-fn closure_returns_err<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typeck: &TypeckResults<'tcx>,
-    expr: &Expr<'_>,
-) -> bool {
-    let ExprKind::Closure(closure) = expr.kind else {
-        return false;
-    };
-    let mut value = tcx.hir_body(closure.body).value;
-    while let ExprKind::Block(block, _) = value.kind {
-        match (block.stmts, block.expr) {
-            ([], Some(tail)) => value = tail,
-            _ => break,
-        }
-    }
-    hir_util::is_lang_ctor(tcx, typeck, value, LangItem::ResultErr)
 }
 
 /// `|_| ..` or `|_e| ..` where `_e` is not mentioned in the closure's source.
