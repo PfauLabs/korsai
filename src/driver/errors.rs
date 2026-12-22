@@ -246,6 +246,10 @@ pub fn is_ignored_err_type<'tcx>(
             let is_std = paths::is_std_crate(tcx, adt.did().krate);
             let name = tcx.item_name(adt.did());
             let name = name.as_str();
+            // rustc's token for an error that is reported already, which its libraries share.
+            if name == "ErrorGuaranteed" {
+                return true;
+            }
             // `try_*` control flow: the operation would block or the value does not fit,
             // and the caller falls back on purpose.
             (is_std

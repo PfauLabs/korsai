@@ -1,0 +1,6 @@
+[crate]
+name = "salsa"
+version = ">=0.17"
+
+[silent_error]
+normal_err_types = ["salsa::Cancelled"]
