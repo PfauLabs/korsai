@@ -62,6 +62,7 @@ fn report(program: &Program, stub: &StubFn) -> Option<Diagnostic> {
     };
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::FakeImplementation,
         key: name.clone(),
         message: format!(

@@ -97,6 +97,7 @@ fn report_untyped(
 
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::UntypedJson,
         message,
         location: summary.location,

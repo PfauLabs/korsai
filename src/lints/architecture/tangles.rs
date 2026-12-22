@@ -185,6 +185,7 @@ fn diagnostic(
     };
     Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::Tangle,
         key: names.join(","),
         message,

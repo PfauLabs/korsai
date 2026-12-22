@@ -83,6 +83,7 @@ fn holders(path: &str) -> impl Iterator<Item = (&str, &str)> {
 fn long_file(file: &File) -> Diagnostic {
     Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::LongFile,
         key: file.path.clone(),
         message: format!(
@@ -143,6 +144,7 @@ fn wide_directory(program: &Program, directory: &str, members: &BTreeSet<&str>) 
         .next();
     Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::WideDirectory,
         key: shown.to_owned(),
         message: format!(

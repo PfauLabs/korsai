@@ -100,6 +100,7 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
             .map(|file| Location::at(file.path.clone(), info.line, info.column));
         diagnostics.push(Diagnostic {
             edits: Vec::new(),
+            declarations: Vec::new(),
             lint: Lint::SingleImplTrait,
             key: name,
             message,

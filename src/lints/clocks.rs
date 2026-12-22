@@ -387,6 +387,7 @@ fn report(
     }
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::TimeInTest,
         message: format!("`{test}` uses the real clock: {}", summary.labels),
         key: test,

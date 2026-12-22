@@ -827,6 +827,7 @@ mod tests {
         let report = Report {
             diagnostics: vec![Diagnostic {
                 edits: Vec::new(),
+                declarations: Vec::new(),
                 lint: crate::Lint::WideDirectory,
                 key: "./".to_owned(),
                 message: "`./` is wide".to_owned(),

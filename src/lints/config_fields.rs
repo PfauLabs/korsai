@@ -80,6 +80,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         }
         diagnostics.push(Diagnostic {
             edits: Vec::new(),
+            declarations: Vec::new(),
             lint: Lint::InertConfigField,
             key: key_path(&raw.field),
             message: format!(

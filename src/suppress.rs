@@ -1,6 +1,8 @@
 //! Inline suppressions:
 //! `// korsai-ignore[<rule>, ...]: <reason>` covers the next line of code, or its own line
 //! when it follows code, and `// korsai-ignore-file[<rule>]: <reason>` covers the whole file.
+//! A finding is silenced at its location or at one of its declarations (the field of a
+//! `field-leak`, the `impl Index` of a panic in `index`).
 //! The older `// korsai: allow(<rule>) — <reason>` and, in a file's header,
 //! `//! korsai: allow(<rule>) — <reason>` still work, with a note naming the new form.
 //! A comment without a rule, with an unknown rule or without a reason is ignored with a note.
@@ -354,8 +356,8 @@ pub fn apply(
 ) -> Outcome {
     let mut to_read: BTreeSet<&str> = files.iter().map(String::as_str).collect();
     for diagnostic in &diagnostics {
-        if let Some(location) = &diagnostic.location {
-            to_read.insert(location.file.as_str());
+        for place in diagnostic.location.iter().chain(&diagnostic.declarations) {
+            to_read.insert(place.file.as_str());
         }
     }
     let paths: Vec<&str> = to_read.into_iter().collect();
@@ -367,26 +369,13 @@ pub fn apply(
             kept.push(diagnostic);
             continue;
         };
-        let covering = sources.get_mut(&location.file).and_then(|source| {
-            source.iter_mut().find_map(|directive| {
-                if !directive.covers(location.line) {
-                    return None;
-                }
-                let Validity::Valid(rules) = &mut directive.validity else {
-                    return None;
-                };
-                rules
-                    .iter_mut()
-                    .find(|(lint, _)| *lint == diagnostic.lint)
-                    .map(|(_, used)| used)
-            })
-        });
-        match covering {
-            Some(used) => {
-                *used = true;
-                suppressed += 1;
-            }
-            None => kept.push(diagnostic),
+        let silenced = std::iter::once(location)
+            .chain(&diagnostic.declarations)
+            .any(|place| silence(&mut sources, place, diagnostic.lint));
+        if silenced {
+            suppressed += 1;
+        } else {
+            kept.push(diagnostic);
         }
     }
 
@@ -429,6 +418,25 @@ pub fn apply(
         suppressed,
         notes,
     }
+}
+
+/// Whether a valid suppression covers `lint` at `place`; the first that does counts as used.
+fn silence(sources: &mut BTreeMap<String, Vec<Directive>>, place: &Location, lint: Lint) -> bool {
+    let used = sources.get_mut(&place.file).and_then(|source| {
+        source.iter_mut().find_map(|directive| {
+            if !directive.covers(place.line) {
+                return None;
+            }
+            let Validity::Valid(rules) = &mut directive.validity else {
+                return None;
+            };
+            rules
+                .iter_mut()
+                .find(|(named, _)| *named == lint)
+                .map(|(_, used)| used)
+        })
+    });
+    used.map(|used| *used = true).is_some()
 }
 
 fn read_file_directives(workspace: &Path, file: &str) -> Vec<Directive> {
@@ -572,6 +580,7 @@ mod tests {
             fix: String::new(),
             legit_if: String::new(),
             edits: Vec::new(),
+            declarations: Vec::new(),
         };
         let outcome = apply(&dir, &files, |_, lint| selected.contains(&lint), vec![diag]);
         let _ = fs::remove_dir_all(&dir);

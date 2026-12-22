@@ -68,6 +68,7 @@ fn report_bool_args(program: &Program, mut args: Vec<&BoolArg>) -> Option<Diagno
     push_overflow(&mut evidence, args.len(), "more call");
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::BoolLiteralArgument,
         key: format!("{name}({param})"),
         message: format!(
@@ -143,6 +144,7 @@ fn report_tuple_indexes(program: &Program, mut reads: Vec<&TupleIndex>) -> Optio
     let fix = format!("return a struct from `{name}` whose fields name the parts of the tuple");
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::TupleReturnIndexed,
         key: name,
         message,

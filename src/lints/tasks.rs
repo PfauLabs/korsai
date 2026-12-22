@@ -46,6 +46,7 @@ fn report(program: &Program, task: &DetachedTask) -> Option<Diagnostic> {
     };
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::DetachedFallibleTask,
         key: subject.clone(),
         message: format!(
@@ -96,6 +97,7 @@ fn report_held(program: &Program, held: &HeldAcrossAwait) -> Option<Diagnostic> 
 
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::HeldAcrossAwait,
         key: format!("{subject}:{}", held.guard_type),
         message: format!(

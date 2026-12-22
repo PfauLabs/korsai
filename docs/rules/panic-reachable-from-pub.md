@@ -98,7 +98,7 @@ A section is clean only when every expression is of a kind that cannot panic: re
 Under `[workspace.metadata.korsai.rules.panic-reachable-from-pub]` (or `korsai.toml`):
 
 - `allow` — opt out of specific panic constructs by project policy:
-  - `"expect"` — `.expect("...")` / `.expect_err("...")` with a non-empty reason (`.unwrap()` and empty `.expect("")` are still reported);
+  - `"expect"` — `.expect("...")` / `.expect_err("...")` with a non-empty reason (`.unwrap()` and empty `.expect("")` are still reported). It also covers the lookups that `unwrap-on-lookup` reports;
   - `"poisoned"` — `Mutex::lock` / `RwLock::read` / `RwLock::write` poisoning unwraps;
   - `"assert"` — `assert!`, `assert_eq!`, `assert_ne!`;
   - `"unreachable"` — `unreachable!` (`todo!`, `unimplemented!`, and `panic!` remain reported);
@@ -125,4 +125,11 @@ If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai
 
 ```rust
 // korsai-ignore[panic-reachable-from-pub]: <reason>
+```
+
+A panic in the `index` or `index_mut` of an `impl Index` can also be suppressed once, on the `impl Index` block: the comment covers `index` and the `index_mut` of `impl IndexMut` for the same type and index. Code that indexes the type (`defs[id]`) needs no comment of its own.
+
+```rust
+// korsai-ignore[panic-reachable-from-pub]: <reason>
+impl Index<LocalId> for LocalDefs { .. }
 ```

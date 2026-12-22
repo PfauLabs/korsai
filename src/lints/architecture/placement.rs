@@ -253,6 +253,7 @@ fn diagnostic(
     };
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::ImplAwayFromType,
         key: item_display(program, impl_item)?,
         message,
@@ -375,6 +376,7 @@ pub fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
         };
         diagnostics.push(Diagnostic {
             edits,
+            declarations: Vec::new(),
             lint: Lint::AccessorBesidePubField,
             key: accessor_path.clone(),
             message: format!(

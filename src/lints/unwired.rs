@@ -371,6 +371,7 @@ fn report_suppressed(program: &Program, id: ItemId) -> Option<Diagnostic> {
     let name = item_display(program, id)?;
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: Vec::new(),
         lint: Lint::UnwiredCode,
         message: format!(
             "`{name}` is unused in production and suppressed with `#[allow(dead_code)]`"
@@ -503,6 +504,7 @@ fn report_group(
     let ids: Vec<ItemId> = members.iter().map(|&(id, _)| id).collect();
     Some(Diagnostic {
         edits: deletion(program, test_count, &ids),
+        declarations: Vec::new(),
         lint: Lint::UnwiredCode,
         message,
         location,
@@ -575,6 +577,7 @@ fn report_single(
     };
     Diagnostic {
         edits: deletion(program, test_count + unreachable, &[only]),
+        declarations: Vec::new(),
         lint: Lint::UnwiredCode,
         message,
         location,

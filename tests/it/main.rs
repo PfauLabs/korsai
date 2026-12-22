@@ -6660,6 +6660,44 @@ fn main() {
 }
 "#;
 
+/// `allow = ["expect"]` accepts an `expect` with a reason on a lookup too, whichever rule reports
+/// it; an `unwrap` and an empty reason stay.
+#[test]
+fn allowed_expects_are_accepted_on_lookups() {
+    let root = workspace("suppress", None);
+    fs::remove_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        "use std::collections::HashMap;\n\npub fn expected(map: &HashMap<u32, u32>) -> u32 {\n    *map.get(&1).expect(\"registered\")\n}\n\npub fn empty(map: &HashMap<u32, u32>) -> u32 {\n    *map.get(&1).expect(\"\")\n}\n\npub fn unwrapped(map: &HashMap<u32, u32>) -> u32 {\n    *map.get(&1).unwrap()\n}\n",
+    )
+    .unwrap();
+    let manifest =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n";
+    let run_with = |allow: &str| {
+        fs::write(
+            root.join("Cargo.toml"),
+            format!(
+                "{manifest}\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nallow = [{allow}]\n"
+            ),
+        )
+        .unwrap();
+        keys(root.clone())
+    };
+    let lookups = |names: &[&str]| -> BTreeSet<String> {
+        names
+            .iter()
+            .map(|name| format!("unwrap-on-lookup app::{name}"))
+            .collect()
+    };
+    assert_eq!(run_with(""), lookups(&["empty", "expected", "unwrapped"]));
+    assert_eq!(
+        run_with("\"panic\""),
+        lookups(&["empty", "expected", "unwrapped"])
+    );
+    assert_eq!(run_with("\"expect\""), lookups(&["empty", "unwrapped"]));
+}
+
 /// An `unwrap` or an `expect` on a lookup in a collection is an `unwrap-on-lookup` finding with
 /// the fix for the shape of that lookup, in a binary and in a library function that no public
 /// one reaches as well; `panic-reachable-from-pub` leaves it to that rule unless it runs alone.

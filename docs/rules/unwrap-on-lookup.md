@@ -47,6 +47,7 @@ The fix follows the shape of the lookup:
 - **Not lookups:** `next` on an iterator that the code keeps (`let mut it = v.iter(); .. it.next().unwrap()`) is a step of a walk, which `zip` or the value of a `peek` replaces; it stays with `panic-reachable-from-pub`, like every other `unwrap`. `text.split(..).next()` is not reported at all: a text without the separator is its own first item.
 - **Constant input** (`TABLE.first().unwrap()` where only `const fn`s compute the input) and lookups that a workspace `macro_rules!` writes stay with `panic-reachable-from-pub`.
 - **Seen before:** a key counts as put in or looked up by the same function when a call of `insert`, `entry`, `contains_key`, `get`, `iter`, `keys`, `push` and the like on the same place (`self.items`, a local) comes before the lookup in its body. A check in a caller does not count: the fix is then the one for a key that other code puts in.
+- **Allowed `expect`:** `allow = ["expect"]` under `[rules.panic-reachable-from-pub]` accepts an `expect` with a non-empty reason here too; `unwrap` and `expect("")` are still reported.
 - **Tests and generated files** are skipped.
 
 ## When the finding is wrong
@@ -55,4 +56,11 @@ If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai
 
 ```rust
 // korsai-ignore[unwrap-on-lookup]: <reason>
+```
+
+A panic in the `index` or `index_mut` of an `impl Index` can also be suppressed once, on the `impl Index` block: the comment covers `index` and the `index_mut` of `impl IndexMut` for the same type and index. Code that indexes the type (`defs[id]`) needs no comment of its own.
+
+```rust
+// korsai-ignore[unwrap-on-lookup]: <reason>
+impl Index<LocalId> for LocalDefs { .. }
 ```

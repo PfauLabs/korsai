@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::facts::{ItemFlags, ItemId, ItemKind, NodeId, Program, Visibility};
+use crate::facts::{ItemFlags, ItemId, ItemKind, NodeId, Program, Visibility, Wrapper};
 use crate::graph::{Graph, ThingId, Use};
 use crate::lints::report::{
-    HELD_IN_MIND, bare_name, clickable, counted, item_display, legit, listed, push_overflow,
+    HELD_IN_MIND, bare_name, clickable, counted, item_display, item_location, legit, listed,
+    push_overflow,
 };
 use crate::lints::{Diagnostic, Lint, Location};
 
@@ -116,7 +117,11 @@ fn is_benign_access(
     field_private: bool,
     owner_home: NodeId,
 ) -> bool {
-    if usage.copies || is_wrapper_adapter(program, usage) || is_read_only_accessor(program, usage) {
+    if usage.copies
+        || in_generated_file(program, usage)
+        || is_wrapper_adapter(program, usage)
+        || is_read_only_accessor(program, usage)
+    {
         return true;
     }
     field_private
@@ -125,6 +130,15 @@ fn is_benign_access(
             .references
             .get(usage.reference)
             .is_some_and(|r| r.from == owner_home)
+}
+
+/// Nobody moves generated code into a method by hand.
+fn in_generated_file(program: &Program, usage: &Use) -> bool {
+    program
+        .references
+        .get(usage.reference)
+        .and_then(|reference| program.file(reference.file))
+        .is_some_and(|file| file.generated)
 }
 
 fn is_wrapper_adapter(program: &Program, usage: &Use) -> bool {
@@ -137,9 +151,22 @@ fn is_read_only_accessor(program: &Program, usage: &Use) -> bool {
     usage.through.is_some_and(|wrapper| {
         matches!(
             program.wrappers.get(&wrapper),
-            Some(crate::facts::Wrapper::Accessor { to_read: true, .. })
+            Some(Wrapper::Accessor { to_read: true, .. })
         )
     })
+}
+
+/// Whether a call of `wrapper` only writes `field`: `fn rewind(&mut self, at: usize) { self.at = at }`.
+fn is_setter(program: &Program, wrapper: ItemId, field: ItemId) -> bool {
+    let mut at = wrapper;
+    for _ in 0..256 {
+        match program.wrappers.get(&at) {
+            Some(Wrapper::Forwarder { target, .. }) => at = *target,
+            Some(Wrapper::Accessor { stored, .. }) => return stored.contains(&field),
+            None => return false,
+        }
+    }
+    false
 }
 
 fn works(program: &Program, usage: &Use) -> bool {
@@ -187,25 +214,28 @@ fn is_type(program: &Program, id: ItemId) -> bool {
         .is_some_and(|item| item.kind == ItemKind::Type)
 }
 
-fn diagnostic(
-    program: &Program,
-    graph: &Graph,
-    owner_type: ItemId,
-    thing: ThingId,
-    field: ItemId,
-    uses: &[&Use],
-    others: &[String],
-) -> Option<Diagnostic> {
-    let tree = &program.tree;
-    let mut sites: BTreeMap<(String, u32), (u32, String, Option<String>)> = BTreeMap::new();
-    let mut places: BTreeMap<NodeId, BTreeSet<(String, u32)>> = BTreeMap::new();
+/// A place outside the type that uses the field; its file and line are the key.
+struct Place {
+    column: u32,
+    from: String,
+    through: Option<String>,
+    /// `through` is a setter of the field.
+    sets: bool,
+}
+
+type Places = BTreeMap<(String, u32), Place>;
+
+/// The places of `uses`, one per line, and the modules they are in.
+fn places(program: &Program, field: ItemId, uses: &[&Use]) -> (Places, BTreeSet<NodeId>) {
+    let mut sites = Places::new();
+    let mut modules = BTreeSet::new();
     for usage in uses {
         let Some(reference) = program.references.get(usage.reference) else {
             continue;
         };
         let from = match reference.holder {
             Some(holder) => item_display(program, holder),
-            None => Some(tree.display(reference.from)),
+            None => Some(program.tree.display(reference.from)),
         };
         let Some(from) = from else {
             continue;
@@ -223,67 +253,120 @@ fn diagnostic(
             continue;
         };
         // One place per line: the first reference on it gives the column.
-        let site_key = (file.path.clone(), reference.line);
-        places
-            .entry(reference.from)
-            .or_default()
-            .insert(site_key.clone());
+        modules.insert(reference.from);
         sites
-            .entry(site_key)
-            .or_insert((reference.column, from, through));
+            .entry((file.path.clone(), reference.line))
+            .or_insert_with(|| Place {
+                column: reference.column,
+                from,
+                through,
+                sets: usage
+                    .through
+                    .is_some_and(|wrapper| is_setter(program, wrapper, field)),
+            });
     }
-    let home = tree.display(graph.thing(thing)?.home);
+    (sites, modules)
+}
+
+/// One line for each place, up to the limit.
+fn place_notes(sites: &Places) -> Vec<String> {
+    // The first place is the finding's location, so it needs none of its own.
+    let mut notes: Vec<String> = sites
+        .iter()
+        .take(HELD_IN_MIND)
+        .enumerate()
+        .map(|(index, ((file, line), place))| {
+            let from = &place.from;
+            let caller = match &place.through {
+                Some(wrapper) => format!("`{from}`, through `{wrapper}`"),
+                None => format!("`{from}`"),
+            };
+            let verb = if place.sets { "set" } else { "used" };
+            if index == 0 {
+                return format!("{verb} here by {caller}");
+            }
+            let at = Location::at(file.clone(), *line, place.column);
+            format!("{}: {verb} by {caller}", clickable(&at))
+        })
+        .collect();
+    push_overflow(&mut notes, sites.len(), "more place");
+    notes
+}
+
+fn diagnostic(
+    program: &Program,
+    graph: &Graph,
+    owner_type: ItemId,
+    thing: ThingId,
+    field: ItemId,
+    uses: &[&Use],
+    others: &[String],
+) -> Option<Diagnostic> {
+    let (sites, modules) = places(program, field, uses);
+    let home = program.tree.display(graph.thing(thing)?.home);
     let type_name = &program.item(owner_type)?.name;
     let field_item = program.item(field)?;
     let field_name = &field_item.name;
     let field_private =
         !program.field(field).may_escape || field_item.visibility == Visibility::Private;
-    // The first place is the finding's location, so it needs none of its own.
-    let mut evidence: Vec<String> = sites
-        .iter()
-        .take(HELD_IN_MIND)
-        .enumerate()
-        .map(|(index, ((file, line), (column, from, through)))| {
-            let caller = match through {
-                Some(wrapper) => format!("`{from}`, through `{wrapper}`"),
-                None => format!("`{from}`"),
-            };
-            if index == 0 {
-                return format!("used here by {caller}");
-            }
-            let at = Location::at(file.clone(), *line, *column);
-            format!("{}: used by {caller}", clickable(&at))
-        })
-        .collect();
-    push_overflow(&mut evidence, sites.len(), "more place");
+    let mut evidence = place_notes(&sites);
     evidence.extend(others.iter().cloned());
     let mut outsiders: Vec<String> = sites
         .values()
-        .map(|(_, from, _)| format!("`{from}`"))
+        .map(|place| format!("`{}`", place.from))
         .collect();
     outsiders.sort_unstable();
     outsiders.dedup();
-    let fix = fix_message(field_private, field_name, type_name, &sites, &outsiders);
+    let mut wrappers: Vec<String> = sites
+        .values()
+        .filter_map(|place| place.through.as_ref().map(|wrapper| format!("`{wrapper}`")))
+        .collect();
+    wrappers.sort_unstable();
+    wrappers.dedup();
+    let only_set = !wrappers.is_empty() && sites.values().all(|place| place.sets);
+    let known = if only_set {
+        format!(
+            "is set from outside `{type_name}` through {}",
+            listed(&wrappers)
+        )
+    } else {
+        format!("is known outside `{type_name}`")
+    };
+    let fix = if field_private && only_set {
+        format!(
+            "replace the setter {} of `{field_name}` with methods of `{type_name}` that do what {} set it for",
+            listed(&wrappers),
+            listed(&outsiders)
+        )
+    } else {
+        fix_message(field_private, field_name, type_name, &wrappers, &outsiders)
+    };
+    let declaration = item_location(program, field);
+    let mut legit_if = legit(
+        Lint::FieldLeak,
+        &format!(
+            "`{type_name}` is plain data with no invariant tying `{field_name}` to its other fields"
+        ),
+    );
+    if let Some(at) = &declaration {
+        legit_if = format!("{legit_if} to the field at {}", clickable(at));
+    }
     Some(Diagnostic {
         edits: Vec::new(),
+        declarations: declaration.into_iter().collect(),
         lint: Lint::FieldLeak,
         key: format!("{home}::{field_name}"),
         message: format!(
-            "`{field_name}` is known outside `{type_name}`: {} in {}",
+            "`{field_name}` {known}: {} in {}",
             counted(sites.len(), "place"),
-            counted(places.len(), "module")
+            counted(modules.len(), "module")
         ),
         location: sites
             .first_key_value()
-            .map(|((file, line), (column, _, _))| Location::at(file.clone(), *line, *column)),
+            .map(|((file, line), place)| Location::at(file.clone(), *line, place.column)),
         evidence,
         fix,
-        legit_if: legit(
-            Lint::FieldLeak,
-            &format!(
-                "`{type_name}` is plain data with no invariant tying `{field_name}` to its other fields"
-            ),
-        ),
+        legit_if,
     })
 }
 
@@ -291,7 +374,7 @@ fn fix_message(
     field_private: bool,
     field_name: &str,
     type_name: &str,
-    sites: &BTreeMap<(String, u32), (u32, String, Option<String>)>,
+    accessors: &[String],
     outsiders: &[String],
 ) -> String {
     if !field_private {
@@ -300,12 +383,6 @@ fn fix_message(
             listed(outsiders)
         );
     }
-    let mut accessors: Vec<String> = sites
-        .values()
-        .filter_map(|(_, _, through)| through.as_ref().map(|wrapper| format!("`{wrapper}`")))
-        .collect();
-    accessors.sort_unstable();
-    accessors.dedup();
     if accessors.is_empty() {
         format!(
             "keep `{field_name}` private to `{type_name}` and move the code in {} that uses it into methods of `{type_name}`",
@@ -314,7 +391,7 @@ fn fix_message(
     } else {
         format!(
             "remove or narrow the accessor {} exposing `{field_name}` and move the code in {} that uses it into methods of `{type_name}`",
-            listed(&accessors),
+            listed(accessors),
             listed(outsiders)
         )
     }
