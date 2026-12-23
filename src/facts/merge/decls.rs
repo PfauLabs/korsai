@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Merger;
 use crate::facts::instances;
@@ -14,11 +16,11 @@ use crate::wire::{
 
 impl Merger {
     pub(super) fn merge_traits(&mut self, crates: &[CrateFacts]) {
-        let mut seen_traits: HashMap<ItemId, usize> = HashMap::new();
+        let mut seen_traits: FxHashMap<ItemId, usize> = FxHashMap::default();
         // An impl goes by `<Self as Trait>`, which two traits of one name share: the trait
         // tells them apart.
-        let mut seen_prod_impls: HashSet<(&CanonicalKey, &CanonicalKey)> = HashSet::new();
-        let mut seen_test_impls: HashSet<(&CanonicalKey, &CanonicalKey)> = HashSet::new();
+        let mut seen_prod_impls: FxHashSet<(&CanonicalKey, &CanonicalKey)> = FxHashSet::default();
+        let mut seen_test_impls: FxHashSet<(&CanonicalKey, &CanonicalKey)> = FxHashSet::default();
 
         for krate in crates {
             let production = krate.is_production_unit();
@@ -196,7 +198,7 @@ impl Merger {
 
     /// Collects the body fingerprints of production units, one per function.
     pub(super) fn merge_bodies(&mut self, crates: &[CrateFacts]) {
-        let mut seen: HashSet<ItemId> = HashSet::new();
+        let mut seen: FxHashSet<ItemId> = FxHashSet::default();
         for krate in crates.iter().filter(|krate| krate.is_production_unit()) {
             for raw in &krate.body_hashes {
                 let Some(item) = self.item_id(&raw.item) else {
@@ -217,8 +219,8 @@ impl Merger {
     /// Collects re-exports from production units, and import paths from every unit; an import
     /// that only a test unit or a test module compiles is a test import.
     pub(super) fn merge_declarations(&mut self, crates: &[CrateFacts]) {
-        let mut seen_reexports: HashSet<(Option<FileId>, u32, u32)> = HashSet::new();
-        let mut seen_imports: HashSet<(Option<FileId>, u32, u32)> = HashSet::new();
+        let mut seen_reexports: FxHashSet<(Option<FileId>, u32, u32)> = FxHashSet::default();
+        let mut seen_imports: FxHashSet<(Option<FileId>, u32, u32)> = FxHashSet::default();
         for krate in crates {
             let production = krate.is_production_unit();
             let package = self.package(&krate.package);
@@ -286,8 +288,8 @@ impl Merger {
 
     /// The type parameters of workspace items and the arguments production code gives them.
     pub(super) fn merge_instantiations(&mut self, crates: &[CrateFacts]) {
-        let mut seen: HashSet<(GenericParam, TyArg, Option<ItemId>)> = HashSet::new();
-        let mut seen_bounds: HashSet<(ItemId, BoundKind, Option<ItemId>)> = HashSet::new();
+        let mut seen: FxHashSet<(GenericParam, TyArg, Option<ItemId>)> = FxHashSet::default();
+        let mut seen_bounds: FxHashSet<(ItemId, BoundKind, Option<ItemId>)> = FxHashSet::default();
         for krate in crates.iter().filter(|krate| krate.is_production_unit()) {
             let package = self.package(&krate.package);
             for raw in &krate.generic_params {
@@ -355,7 +357,7 @@ impl Merger {
         &mut self,
         krate: &CrateFacts,
         package: NodeId,
-        seen: &mut HashSet<(ItemId, BoundKind, Option<ItemId>)>,
+        seen: &mut FxHashSet<(ItemId, BoundKind, Option<ItemId>)>,
     ) {
         for raw in krate.bound_sites.iter().filter(|raw| !raw.test) {
             let Some(trait_item) = self.item_id(&raw.trait_key) else {

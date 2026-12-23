@@ -1,13 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::wire::{
     CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawBlockingCall, RawBodyHash, RawBoolArg,
     RawBoundSite, RawClock, RawClockContext, RawConfigField, RawConfigUse, RawConversion,
     RawDetachedTask, RawDispatch, RawEnvGateCall, RawErrorTextMatch, RawFieldRead, RawForwarder,
     RawGenericParam, RawHeldAcrossAwait, RawImportPath, RawInstantiation, RawItem, RawJsonAccess,
-    RawLayerFn, RawLayerType, RawLockSection, RawLogSwallow, RawPanicSite, RawReexport, RawRef,
+    RawLayerFn, RawLayerType, RawLockSection, RawLogSwallow, RawPanicSite, RawReexport,
     RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo, RawTupleIndex,
-    WireBoundKind, WireLayer, WireLock, WireSection, WireTyArg,
+    References, WireBoundKind, WireLayer, WireLock, WireSection, WireTyArg,
 };
 
 /// Where an item is defined: file and line.
@@ -35,8 +35,9 @@ pub(super) fn target_segment(krate: &CrateFacts) -> Option<&str> {
 pub(super) fn fold_targets(crates: &mut [CrateFacts]) {
     // Several definitions can share a key (split `impl Foo` blocks), so a key maps to every place
     // it is defined at.
-    let mut namespace: HashMap<String, HashMap<CanonicalKey, HashSet<Defined>>> = HashMap::new();
-    let mut target_index: HashMap<(String, String), usize> = HashMap::new();
+    let mut namespace: FxHashMap<String, FxHashMap<CanonicalKey, FxHashSet<Defined>>> =
+        FxHashMap::default();
+    let mut target_index: FxHashMap<(String, String), usize> = FxHashMap::default();
     let mut groups: Vec<(String, String, Vec<usize>)> = Vec::new();
     for (idx, krate) in crates.iter().enumerate() {
         match target_segment(krate) {
@@ -199,15 +200,15 @@ impl Rekeyer<'_> {
 
     fn calls(
         &self,
-        references: &mut [RawRef],
+        references: &mut References,
         dispatches: &mut [RawDispatch],
         panic_sites: &mut [RawPanicSite],
         lock_sections: &mut [RawLockSection],
     ) {
-        for raw in references {
-            self.site(&mut raw.from, &mut raw.holder);
-            self.key(&mut raw.item);
+        for module in &mut references.modules {
+            self.path(module);
         }
+        self.keys(&mut references.keys);
         for raw in dispatches {
             self.key(&mut raw.holder);
             self.key(&mut raw.callee);

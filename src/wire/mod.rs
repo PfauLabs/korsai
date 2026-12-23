@@ -343,7 +343,7 @@ pub struct CrateFacts {
     pub modules: Vec<RawModule>,
     pub files: Vec<RawFile>,
     pub items: Vec<RawItem>,
-    pub references: Vec<RawRef>,
+    pub references: References,
     pub forwarders: Vec<RawForwarder>,
     pub accessors: Vec<RawAccessor>,
     pub clocks: Vec<RawClock>,

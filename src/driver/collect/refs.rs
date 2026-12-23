@@ -1,15 +1,33 @@
 //! References to workspace definitions: what keeps items alive and ties modules together.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+
 use rustc_hir::def::Res;
 use rustc_hir::def_id::DefId;
 
-use korsai::wire::{CrateFacts, RawRef, RefFlags};
+use korsai::wire::{self, CanonicalKey, CrateFacts, RawRef, RefFlags};
 
 use crate::walk::{Collector, Cx, Reference};
 
 #[derive(Default)]
 pub struct References {
-    references: Vec<RawRef>,
+    known: wire::References,
+    /// The indices of what the tables of `known` hold.
+    files: HashMap<String, u32>,
+    modules: HashMap<Vec<String>, u32>,
+    keys: HashMap<CanonicalKey, u32>,
+}
+
+/// The index of `value` in `table`, which gets it when it is new.
+fn index<T: Clone + Eq + Hash>(ids: &mut HashMap<T, u32>, table: &mut Vec<T>, value: T) -> u32 {
+    if let Some(&id) = ids.get(&value) {
+        return id;
+    }
+    let id = u32::try_from(table.len()).unwrap_or(u32::MAX);
+    table.push(value.clone());
+    ids.insert(value, id);
+    id
 }
 
 impl<'tcx> Collector<'tcx> for References {
@@ -44,12 +62,20 @@ impl<'tcx> Collector<'tcx> for References {
         flags.set(RefFlags::DEBUG_ONLY, cx.scope.debug_only());
         flags.set(RefFlags::IN_ASYNC, cx.scope.in_async());
         flags.set(RefFlags::IN_DROP, cx.scope.in_drop());
-        self.references.push(RawRef {
-            file: site.file,
+        let known = &mut self.known;
+        let file = index(&mut self.files, &mut known.files, site.file);
+        let from = index(&mut self.modules, &mut known.modules, cx.scope.module());
+        let holder = cx
+            .scope
+            .holder()
+            .map(|holder| index(&mut self.keys, &mut known.keys, holder));
+        let item = index(&mut self.keys, &mut known.keys, item);
+        known.refs.push(RawRef {
+            file,
             line: site.line,
             column: site.column,
-            from: cx.scope.module(),
-            holder: cx.scope.holder(),
+            from,
+            holder,
             item,
             access: reference.access,
             result: reference.result,
@@ -58,6 +84,6 @@ impl<'tcx> Collector<'tcx> for References {
     }
 
     fn finish(self: Box<Self>, facts: &mut CrateFacts) {
-        facts.references = self.references;
+        facts.references = self.known;
     }
 }

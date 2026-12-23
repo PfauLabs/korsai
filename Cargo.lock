@@ -35,6 +35,7 @@ name = "korsai"
 version = "0.16.0"
 dependencies = [
  "lexopt",
+ "rustc-hash",
  "serde",
  "serde_json",
  "toml",
@@ -69,6 +70,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "rustc-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "serde"

@@ -11,7 +11,7 @@ use super::facts::{
     RawFile, RawForwarder, RawGenericParam, RawHeldAcrossAwait, RawImportPath, RawInstantiation,
     RawItem, RawJsonAccess, RawLayerFn, RawLayerType, RawLockSection, RawLogSwallow, RawModule,
     RawPanicSite, RawReexport, RawRef, RawSourceErasure, RawStubFn, RawSwallowedError,
-    RawTraitImpl, RawTraitInfo, RawTupleIndex,
+    RawTraitImpl, RawTraitInfo, RawTupleIndex, References, entry,
 };
 use super::{
     CanonicalKey, CrateFacts, ItemFlags, RefFlags, Role, TargetKind, WireAccess, WireFieldFacts,
@@ -144,11 +144,7 @@ macro_rules! define_compact_crate_facts {
                     .map(|item| pack_item(&mut interner, item))
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(serde::ser::Error::custom)?;
-                let references = self
-                    .references
-                    .iter()
-                    .map(|reference| pack_ref(&mut interner, reference))
-                    .collect::<Result<Vec<_>, _>>()
+                let references = pack_refs(&mut interner, &self.references)
                     .map_err(serde::ser::Error::custom)?;
                 let derive_used = self
                     .derive_used
@@ -186,7 +182,13 @@ macro_rules! define_compact_crate_facts {
                     .map(|item| unpack_item(item, &compact.str_tbl, &compact.mod_tbl, &keys))
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(serde::de::Error::custom)?;
-                let references = compact
+                let derive_used = compact
+                    .derive_used
+                    .into_iter()
+                    .map(|id| lookup(&keys, id, "key").cloned())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(serde::de::Error::custom)?;
+                let refs = compact
                     .references
                     .into_iter()
                     .map(|reference| {
@@ -194,12 +196,12 @@ macro_rules! define_compact_crate_facts {
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(serde::de::Error::custom)?;
-                let derive_used = compact
-                    .derive_used
-                    .into_iter()
-                    .map(|id| lookup(&keys, id, "key").cloned())
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(serde::de::Error::custom)?;
+                let references = References {
+                    files: compact.str_tbl,
+                    modules: compact.mod_tbl,
+                    keys,
+                    refs,
+                };
                 Ok(CrateFacts {
                     wire_version: compact.wire_version,
                     package: compact.package,
@@ -491,34 +493,49 @@ fn pack_item<'a>(
     })
 }
 
-fn pack_ref<'a>(
+fn pack_refs<'a>(
     interner: &mut WireInterner<'a>,
-    reference: &'a RawRef,
-) -> Result<CompactRef, &'static str> {
-    let file = interner.string(&reference.file)?;
-    let from = interner.module(&reference.from)?;
-    let holder = reference
-        .holder
-        .as_ref()
+    references: &'a References,
+) -> Result<Vec<CompactRef>, &'static str> {
+    let files = references
+        .files
+        .iter()
+        .map(|file| interner.string(file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let modules = references
+        .modules
+        .iter()
+        .map(|module| interner.module(module))
+        .collect::<Result<Vec<_>, _>>()?;
+    let keys = references
+        .keys
+        .iter()
         .map(|key| interner.key(key))
-        .transpose()?;
-    let item = interner.key(&reference.item)?;
-    Ok(CompactRef(
-        file,
-        reference.line,
-        reference.column,
-        from,
-        holder,
-        item,
-        pack_ref_meta(reference),
-    ))
+        .collect::<Result<Vec<_>, _>>()?;
+    let at = |table: &[u32], index: u32| {
+        entry(table, index)
+            .copied()
+            .ok_or("reference outside its table")
+    };
+    references
+        .refs
+        .iter()
+        .map(|reference| {
+            Ok(CompactRef(
+                at(&files, reference.file)?,
+                reference.line,
+                reference.column,
+                at(&modules, reference.from)?,
+                reference.holder.map(|key| at(&keys, key)).transpose()?,
+                at(&keys, reference.item)?,
+                pack_ref_meta(reference),
+            ))
+        })
+        .collect()
 }
 
 fn lookup<'a, T>(table: &'a [T], id: u32, label: &'static str) -> Result<&'a T, String> {
-    usize::try_from(id)
-        .ok()
-        .and_then(|idx| table.get(idx))
-        .ok_or_else(|| format!("invalid {label} index {id}"))
+    entry(table, id).ok_or_else(|| format!("invalid {label} index {id}"))
 }
 
 fn resolve_keys(
@@ -626,19 +643,19 @@ fn unpack_ref(
         1..=4 => Some(access_from_u8(result_code - 1).map_err(str::to_owned)?),
         _ => return Err(format!("invalid reference result code {result_code}")),
     };
-    let file = lookup(strings, file_id, "string")?.clone();
-    let from = lookup(modules, from_id, "module")?.clone();
-    let holder = holder_id
-        .map(|id| lookup(keys, id, "key").cloned())
-        .transpose()?;
-    let item = lookup(keys, item_id, "key")?.clone();
+    lookup(strings, file_id, "string")?;
+    lookup(modules, from_id, "module")?;
+    lookup(keys, item_id, "key")?;
+    if let Some(id) = holder_id {
+        lookup(keys, id, "key")?;
+    }
     Ok(RawRef {
-        file,
+        file: file_id,
         line,
         column,
-        from,
-        holder,
-        item,
+        from: from_id,
+        holder: holder_id,
+        item: item_id,
         access,
         result,
         flags,
@@ -648,6 +665,7 @@ fn unpack_ref(
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use super::entry;
 
     fn key(pkg: &str, module: &[&str], kind: WireItemKind, name: &str) -> CanonicalKey {
         CanonicalKey {
@@ -765,49 +783,49 @@ mod tests {
         ]
     }
 
-    fn sample_refs(keys: &[CanonicalKey; 6]) -> Vec<RawRef> {
-        let [k_type, k_fn, k_field, k_const, k_impl, k_var] = keys;
-        vec![
+    fn sample_refs(keys: &[CanonicalKey; 6]) -> References {
+        let [k_type, k_fn, k_field, k_const, k_impl, k_var] = [0, 1, 2, 3, 4, 5];
+        let refs = vec![
             RawRef {
-                file: "src/net/http.rs".to_owned(),
+                file: 0,
                 line: 45,
                 column: 12,
-                from: vec!["net".to_owned(), "http".to_owned()],
-                holder: Some(k_fn.clone()),
-                item: k_field.clone(),
+                from: 0,
+                holder: Some(k_fn),
+                item: k_field,
                 access: WireAccess::CopyOrRead,
                 result: None,
                 flags: RefFlags::EMPTY,
             },
             RawRef {
-                file: "src/net/http.rs".to_owned(),
+                file: 0,
                 line: 46,
                 column: 12,
-                from: vec!["net".to_owned(), "http".to_owned()],
+                from: 0,
                 holder: None,
-                item: k_const.clone(),
+                item: k_const,
                 access: WireAccess::SharedBorrow,
                 result: Some(WireAccess::CopyOrRead),
                 flags: RefFlags::TEST,
             },
             RawRef {
-                file: "src/net/http.rs".to_owned(),
+                file: 0,
                 line: 47,
                 column: 12,
-                from: vec!["net".to_owned(), "http".to_owned()],
-                holder: Some(k_fn.clone()),
-                item: k_fn.clone(),
+                from: 0,
+                holder: Some(k_fn),
+                item: k_fn,
                 access: WireAccess::MethodCall,
                 result: Some(WireAccess::SharedBorrow),
                 flags: RefFlags::OFFLOADED | RefFlags::FOREIGN_MACRO,
             },
             RawRef {
-                file: "src/net/http.rs".to_owned(),
+                file: 0,
                 line: 48,
                 column: 12,
-                from: vec!["net".to_owned(), "http".to_owned()],
-                holder: Some(k_fn.clone()),
-                item: k_type.clone(),
+                from: 0,
+                holder: Some(k_fn),
+                item: k_type,
                 access: WireAccess::Work,
                 result: Some(WireAccess::MethodCall),
                 flags: RefFlags::TEST
@@ -817,17 +835,43 @@ mod tests {
                     | RefFlags::IN_ASYNC,
             },
             RawRef {
-                file: "src/net/mod.rs".to_owned(),
+                file: 1,
                 line: 9,
                 column: 4,
-                from: vec!["net".to_owned()],
-                holder: Some(k_impl.clone()),
-                item: k_var.clone(),
+                from: 1,
+                holder: Some(k_impl),
+                item: k_var,
                 access: WireAccess::Work,
                 result: Some(WireAccess::Work),
                 flags: RefFlags::DEBUG_ONLY,
             },
-        ]
+        ];
+        References {
+            files: vec!["src/net/http.rs".to_owned(), "src/net/mod.rs".to_owned()],
+            modules: vec![
+                vec!["net".to_owned(), "http".to_owned()],
+                vec!["net".to_owned()],
+            ],
+            keys: keys.to_vec(),
+            refs,
+        }
+    }
+
+    /// The references with what their indices name: a round trip may number the tables anew.
+    fn named(references: &References) -> Vec<impl PartialEq + std::fmt::Debug + use<'_>> {
+        references
+            .refs
+            .iter()
+            .map(|raw| {
+                (
+                    (references.file(raw), raw.line, raw.column),
+                    references.module(raw),
+                    raw.holder.map(|holder| entry(&references.keys, holder)),
+                    references.item(raw),
+                    (raw.access, raw.result, raw.flags),
+                )
+            })
+            .collect()
     }
 
     #[test]
@@ -897,7 +941,7 @@ mod tests {
         assert_eq!(decoded.dispatches[0].callee, original.dispatches[0].callee);
 
         assert_eq!(decoded.items, original.items);
-        assert_eq!(decoded.references, original.references);
+        assert_eq!(named(&decoded.references), named(&original.references));
         assert_eq!(decoded.json_accesses, original.json_accesses);
     }
 
@@ -913,7 +957,7 @@ mod tests {
         let decoded: CrateFacts = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(decoded.wire_version, 0);
         assert_eq!(decoded.items, Vec::<RawItem>::new());
-        assert_eq!(decoded.references, Vec::<RawRef>::new());
+        assert_eq!(decoded.references, References::default());
 
         let bad_index = r#"{"wire_version":51,"references":[[99,1,1,0,null,0,0]]}"#;
         assert!(serde_json::from_str::<CrateFacts>(bad_index).is_err());
