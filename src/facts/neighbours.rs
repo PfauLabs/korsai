@@ -83,7 +83,13 @@ struct Manifest {
 
 impl Manifest {
     fn read(path: &Path, dir: &Path) -> Option<Self> {
-        let table: toml::Table = toml::from_str(&fs::read_to_string(path).ok()?).ok()?;
+        let mut table: toml::Table = toml::from_str(&fs::read_to_string(path).ok()?).ok()?;
+        // Settings of other tools, where a `path` can mean anything.
+        for owner in ["package", "workspace"] {
+            if let Some(toml::Value::Table(owner)) = table.get_mut(owner) {
+                owner.remove("metadata");
+            }
+        }
         let mut manifest = Self {
             paths: BTreeSet::new(),
             is_workspace: table.contains_key("workspace"),

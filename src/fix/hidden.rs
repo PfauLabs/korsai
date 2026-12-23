@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::diagnostic::Error;
 use crate::scan::{Piece, Scanner, code_chars, string_literal_len};
+use crate::wire::canonicalize;
 
 #[derive(Deserialize, Default)]
 struct CargoManifest {
@@ -344,9 +345,19 @@ fn read(path: &Path) -> Result<String, Error> {
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
+    rust_files_below(dir, &mut Vec::new(), out);
+}
+
+/// `above` holds the real paths of the directories on the way to `dir`: a symlink back to one
+/// of them would never end.
+fn rust_files_below(dir: &Path, above: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) {
+    let (Ok(real), Ok(entries)) = (canonicalize(dir), fs::read_dir(dir)) else {
         return;
     };
+    if above.contains(&real) {
+        return;
+    }
+    above.push(real);
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name();
@@ -355,11 +366,12 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
             continue;
         }
         if path.is_dir() {
-            rust_files(&path, out);
+            rust_files_below(&path, above, out);
         } else if name.ends_with(".rs") {
             out.push(path);
         }
     }
+    above.pop();
 }
 
 /// The byte ranges of the gated items in `text`, each with the name of the module it

@@ -148,6 +148,11 @@ fn an_excluded_project_may_use_the_public_api_of_a_member() {
 #[test]
 fn fix_leaves_what_an_excluded_project_mentions() {
     let root = excluded("neighbour-fix");
+    // Two links back to the directory they are in: following them never ends.
+    #[cfg(unix)]
+    for link in ["a", "b"] {
+        std::os::unix::fs::symlink(".", root.join("tools/search").join(link)).unwrap();
+    }
     let arguments = ["fix", &root.display().to_string(), "--allow-dirty"].map(str::to_owned);
     let (Request::Fix(fixing), configuration) = parse(arguments).unwrap() else {
         panic!("not a fix request");
@@ -168,7 +173,7 @@ fn fix_leaves_what_an_excluded_project_mentions() {
 /// One library per way to name it, each with a function that nothing in the workspace calls.
 #[test]
 fn neighbours_are_found_by_every_kind_of_path_dependency() {
-    const LIBS: [&str; 9] = [
+    const LIBS: [&str; 10] = [
         "plain",
         "renamed",
         "dev",
@@ -178,6 +183,7 @@ fn neighbours_are_found_by_every_kind_of_path_dependency() {
         "patched",
         "ignored",
         "lonely",
+        "asset",
     ];
     let mut files: Vec<(String, String)> = LIBS
         .iter()
@@ -207,7 +213,8 @@ fn neighbours_are_found_by_every_kind_of_path_dependency() {
             "[dependencies]\nplain = { path = \"../ws/plain\" }\nother = { package = \"renamed\", path = \"../ws/renamed\" }\n\
              [dev-dependencies]\ndev = { path = \"../ws/dev\" }\n\
              [build-dependencies]\nbuild = { path = \"../ws/build\" }\n\
-             [target.'cfg(windows)'.dependencies.windows]\npath = \"../ws/windows\"",
+             [target.'cfg(windows)'.dependencies.windows]\npath = \"../ws/windows\"\n\
+             [package.metadata.bundle]\npath = \"../ws/asset\"",
         ),
     );
     add(
@@ -238,6 +245,7 @@ fn neighbours_are_found_by_every_kind_of_path_dependency() {
     assert_eq!(
         found(&report),
         set(&[
+            "unwired-code asset::only_outside",
             "unwired-code ignored::only_outside",
             "unwired-code lonely::only_outside",
         ])
