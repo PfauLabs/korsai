@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
@@ -39,12 +40,35 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
+/// Directories to delete when the thread ends. The test harness runs each test on its own thread.
+struct Scratch(Vec<PathBuf>);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Scratch> = const { RefCell::new(Scratch(Vec::new())) };
+}
+
+/// An empty directory that is deleted when the test ends.
+fn scratch(name: &str) -> PathBuf {
+    let at = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}-{at}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    SCRATCH.with_borrow_mut(|scratch| scratch.0.push(dir.clone()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 fn workspace(fixture: &str, variant: Option<&str>) -> PathBuf {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let at = NEXT.fetch_add(1, Ordering::Relaxed);
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("{fixture}-{}-{at}", std::process::id()));
-    let _ = fs::remove_dir_all(&scratch);
+    let scratch = scratch(fixture);
     copy(&tests.join("fixtures").join(fixture), &scratch);
     if let Some(variant) = variant {
         copy(
@@ -7567,12 +7591,7 @@ fn audit_batch_2_log_and_swallow_benign_output_main_effect() {
 // === Audit Batch 3 ===
 
 fn scratch_workspace(tag: &str) -> PathBuf {
-    let at = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("audit-b3-{tag}-{}-{at}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+    scratch(&format!("audit-b3-{tag}"))
 }
 
 fn write_ws_file(root: &Path, rel: &str, content: &str) {
@@ -9438,10 +9457,7 @@ fn extract_non_cargo_manifest(root: &Path) -> PathBuf {
 
 #[test]
 fn non_cargo_driver_and_facts_manifest_end_to_end() {
-    let at = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("non-cargo-e2e-{}-{at}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("non-cargo-e2e");
     let manifest = extract_non_cargo_manifest(&root);
 
     let result = korsai::check(&Configuration {
@@ -9496,7 +9512,6 @@ fn non_cargo_driver_and_facts_manifest_end_to_end() {
         json["findings"].as_array().unwrap().len(),
         result.diagnostics.len()
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// Runs `korsai-driver --korsai-discover` the way Buck2's prelude runs clippy, and returns the
@@ -9559,7 +9574,6 @@ fn compile_dependency(root: &Path, name: &str, package_dir: &str) -> String {
 /// compiles.
 #[cfg(unix)]
 fn write_buck2_workspace(root: &Path) {
-    let _ = fs::remove_dir_all(root);
     write_non_cargo_workspace(root);
     let lib = root.join("crates/core_lib/src/lib.rs");
     let mut source = fs::read_to_string(&lib).unwrap();
@@ -9608,9 +9622,7 @@ fn referenced_packages(facts: &korsai::wire::CrateFacts) -> BTreeSet<&str> {
 #[cfg(unix)]
 #[test]
 fn discovering_driver_finds_own_crates_and_test_targets() {
-    let at = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("discover-{}-{at}", std::process::id()));
+    let root = scratch("discover");
     write_buck2_workspace(&root);
 
     let core = compile_dependency(&root, "core_lib", "crates/core_lib");
@@ -9709,19 +9721,13 @@ fn discovering_driver_finds_own_crates_and_test_targets() {
             Some(file)
         );
     }
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
 #[test]
 fn non_cargo_driver_preserves_relative_paths_in_symlinked_sandbox() {
-    let at = NEXT.fetch_add(1, Ordering::Relaxed);
-    let real_repo = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("non-cargo-repo-{}-{at}", std::process::id()));
-    let execroot = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("non-cargo-sandbox-{}-{at}", std::process::id()));
-    let _ = fs::remove_dir_all(&real_repo);
-    let _ = fs::remove_dir_all(&execroot);
+    let real_repo = scratch("non-cargo-repo");
+    let execroot = scratch("non-cargo-sandbox");
 
     let (_, core_plan, _) = write_non_cargo_workspace(&real_repo);
     fs::create_dir_all(execroot.join("crates/core_lib/src")).unwrap();
@@ -9763,9 +9769,6 @@ fn non_cargo_driver_preserves_relative_paths_in_symlinked_sandbox() {
         "expected symlinked source file to stay workspace-relative in facts: {:?}",
         facts.items
     );
-
-    let _ = fs::remove_dir_all(&real_repo);
-    let _ = fs::remove_dir_all(&execroot);
 }
 
 fn write_per_crate_config_workspace(root: &Path) {
@@ -9821,10 +9824,7 @@ fn write_per_crate_config_workspace(root: &Path) {
 #[test]
 fn per_crate_package_metadata_and_rule_exclusions() {
     use korsai::Lint;
-    let at = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("per-crate-cfg-{}-{at}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("per-crate-cfg");
     write_per_crate_config_workspace(&root);
 
     let cfg = Configuration {
@@ -9913,8 +9913,6 @@ fn per_crate_package_metadata_and_rule_exclusions() {
         "expected root per-rule exclude_packages to silence silent-error in demo-stdlib: {:?}",
         report.diagnostics
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 const MACRO_LEAK_PROC_MACRO_SRC: &str = r##"
@@ -10073,8 +10071,6 @@ fn macro_expanded_guards_tasks_and_derives_do_not_leak_while_user_code_stays_che
         blocking.is_empty(),
         "expected external derive macro blocking call not to leak: {blocking:?}"
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 const STRING_POSITION_PANICS_SRC: &str = r#"

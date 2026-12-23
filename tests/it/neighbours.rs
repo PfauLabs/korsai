@@ -9,9 +9,7 @@ use korsai::{Configuration, Report, Request, check, fix, parse};
 
 /// Writes a repository; `git` also makes it one for git.
 fn repository(name: &str, git: bool, files: &[(&str, &str)]) -> PathBuf {
-    let root =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = super::scratch(name);
     for (path, text) in files {
         let path = root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

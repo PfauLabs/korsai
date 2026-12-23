@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use korsai::{Configuration, Report, check, parse};
 
@@ -234,18 +234,6 @@ pub fn entry(x: u32) -> u32 {
 }
 ";
 
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "korsai-models-test-{}-{}-{}",
-        std::process::id(),
-        name,
-        super::NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn write_file(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
@@ -304,7 +292,7 @@ fn write_hmac_workspace(root: &Path, hmac_version: &str) {
 
 #[test]
 fn builtin_hmac_trait_method_on_concrete_self_and_version_gating() {
-    let root = temp_dir("hmac");
+    let root = super::scratch("models-hmac");
     write_hmac_workspace(&root, "0.12.1");
 
     // 1. Auto-activated `hmac` 0.12.1 preset suppresses Hmac (type alias -> CoreWrapper<HmacCore>)
@@ -380,7 +368,7 @@ fn assert_sdk_modeled(root: &Path) {
 
 #[test]
 fn inline_models_in_korsai_toml_and_workspace_metadata() {
-    let root = temp_dir("inline");
+    let root = super::scratch("models-inline");
     write_sdk_workspace(&root);
 
     // Baseline without `[models]`:
@@ -413,7 +401,7 @@ fn inline_models_in_korsai_toml_and_workspace_metadata() {
 
 #[test]
 fn external_model_file_invalidates_cache_and_reports_errors() {
-    let root = temp_dir("external-cache");
+    let root = super::scratch("models-external-cache");
     write_file(
         &root.join("Cargo.toml"),
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
@@ -512,7 +500,7 @@ pub async fn read_on_the_window_thread() -> usize {
 
 #[test]
 fn gpui_released_entities_and_background_executor() {
-    let root = temp_dir("gpui");
+    let root = super::scratch("models-gpui");
     write_file(
         &root.join("Cargo.toml"),
         "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",

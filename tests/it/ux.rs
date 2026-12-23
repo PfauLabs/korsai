@@ -8,7 +8,7 @@ use std::process::Command;
 use korsai::{Color, Configuration, Format, Report, check, parse, render};
 use serde_json::Value;
 
-use super::workspace;
+use super::{scratch, workspace};
 
 const UNWIRED: [&str; 3] = [
     "unwired-code mixed::missing_reason",
@@ -275,10 +275,7 @@ fn korsai_toml_mistakes_are_errors() {
 }
 
 fn scratch_file(name: &str) -> PathBuf {
-    let path =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
-    let _ = fs::remove_file(&path);
-    path
+    scratch("file").join(name)
 }
 
 #[test]
