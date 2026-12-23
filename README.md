@@ -268,7 +268,7 @@ Adopt gradually on existing codebases with `--write-baseline korsai-baseline.jso
 
 ## Credits
 
-korsai started as a port of [deslop-please](https://github.com/deterministic-machines/deslop-please) by [Xiangpeng Hao](https://github.com/XiangpengHao) and the other contributors there. `module-cycle`, `tangle`, `field-leak`, `wide-directory`, `long-file` and `time-in-test` come from that project, korsai runs them on types and calls resolved by rustc. Thank you! The license of the ported code is in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
+korsai started as a port of [deslop-please](https://github.com/deterministic-machines/deslop-please) by [Xiangpeng Hao](https://github.com/XiangpengHao) and the other contributors there. `module-cycle`, `tangle`, `field-leak`, `wide-directory`, `long-file` and `time-in-test` come from that project. Thank you! The license of the ported code is in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
 
 ---
 

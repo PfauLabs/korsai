@@ -14,6 +14,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 - korsai now reads the body of a function that an attribute macro of another package turns into a wrapper, such as `#[salsa::tracked] fn`. Before, it skipped the body and the function, so it missed errors, panics and unused queries there, and `single-instantiation-generic` did not count the types used there.
 - `single-impl-trait` no longer reports salsa database traits, which tracked functions take as `&dyn Db` only.
+- Release archives now contain `LICENSE` and `THIRD_PARTY_LICENSES`.
 
 ## [0.16.0] - 2026-12-22
 
