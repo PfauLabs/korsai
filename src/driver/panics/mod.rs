@@ -615,7 +615,8 @@ pub fn in_const_context(tcx: TyCtxt<'_>, hir_id: HirId) -> bool {
     )
 }
 
-/// The functions the panicking macros of `core` and `std` call.
+/// The functions the panicking macros of `core` and `std` call. All of them return `!`, unlike
+/// `set_hook` and `take_hook`, which `std` defines in the same module.
 fn is_panic_entry(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     let krate = tcx.crate_name(def_id.krate);
     if krate != sym::core && krate != sym::std {
@@ -628,6 +629,8 @@ fn is_panic_entry(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     tcx.opt_parent(def_id).is_some_and(|parent| {
         matches!(tcx.def_kind(parent), DefKind::Mod)
             && tcx.item_name(parent).as_str() == "panicking"
+            && matches!(tcx.def_kind(def_id), DefKind::Fn)
+            && hir_util::never_returns(tcx, def_id)
     })
 }
 
