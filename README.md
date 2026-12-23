@@ -158,11 +158,17 @@ Without the plugin, add one line to `AGENTS.md` / `CLAUDE.md`:
 ```yaml
 - uses: actions/checkout@v7
 - uses: PfauLabs/korsai@vX.Y.Z
-  with:
-    profile: slop
+  # with:
+  #   path: backend                      # the project, `.` by default
+  #   profile: slop                      # all rules by default
+  #   only: silent-error,duplicate-body  # run just these rules
+  #   ignore: time-in-test               # skip these rules
+  #   baseline: korsai-baseline.json     # accept the findings in this file
+  #   sarif: korsai.sarif                # a report for github/codeql-action/upload-sarif
+  #   fail-on-findings: false            # report without failing the step
 ```
 
-The tag is the korsai release to run. Findings become annotations on the pull request and fail the step. Inputs: `path`, `profile`, `only`, `ignore`, `baseline`, `sarif` (a report for `github/codeql-action/upload-sarif`) and `fail-on-findings`. Cache `target/korsai` to make later runs faster.
+The tag is the korsai release to run. Findings become annotations on the pull request and fail the step. Cache `target/korsai` to make later runs faster.
 
 </details>
 
