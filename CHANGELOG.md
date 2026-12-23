@@ -19,6 +19,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 - korsai now reads the body of a function that an attribute macro of another package turns into a wrapper, such as `#[salsa::tracked] fn`. Before, it skipped the body and the function, so it missed errors, panics and unused queries there, and `single-instantiation-generic` did not count the types used there.
 - `panic-reachable-from-pub` no longer takes `std::panic::set_hook`, `take_hook` and `update_hook` for a `panic!`. They panic only on a thread that is already panicking.
+- `korsai fix` no longer changes files while it tries its fixes. Before, also `--dry-run` wrote every change into the workspace and put the files back at the end, so a run that was killed (a timeout, Ctrl-C) left them changed, often in a state that does not compile. Now the compiler gets the changed text from korsai, `--dry-run` never writes to the workspace, and `korsai fix` writes once, when the result is known to build. When a file changes while korsai tries the fixes, it writes none of them and says so.
 - `single-impl-trait` no longer reports salsa database traits, which tracked functions take as `&dyn Db` only.
 - Release archives now contain `LICENSE` and `THIRD_PARTY_LICENSES`.
 

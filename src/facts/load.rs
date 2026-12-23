@@ -13,7 +13,7 @@ use crate::diagnostic::Error;
 use crate::models::normalize_crate_name;
 use crate::models::schema::ModelsConfig;
 use crate::wire::{
-    CrateFacts, PackageInfo, Role, StableHash, TargetInfo, TargetKind, WorkspacePlan,
+    CrateFacts, EditedSources, PackageInfo, Role, StableHash, TargetInfo, TargetKind, WorkspacePlan,
 };
 
 /// korsai's own Cargo target directory, relative to the workspace root. Build scripts write
@@ -194,6 +194,7 @@ pub(super) fn load(
     located: CargoLocated,
     configuration: &Configuration,
     models_config: &ModelsConfig,
+    edits: &EditedSources,
 ) -> Result<LoadedWorkspace, Error> {
     let CargoLocated {
         sysroot,
@@ -243,6 +244,13 @@ pub(super) fn load(
     fs::write(&models_path, &models_bytes)
         .map_err(|e| Error::io("failed to write crate models", e))?;
 
+    let edits_path = target_dir.join("edits.json");
+    if !edits.is_empty() {
+        let bytes =
+            serde_json::to_vec(edits).map_err(|e| Error::json("failed to serialize edits", e))?;
+        fs::write(&edits_path, bytes).map_err(|e| Error::io("failed to write edits", e))?;
+    }
+
     // Units of excluded members match no plan target and are skipped by `Build::units`.
     let members: HashMap<String, String> = ws_members
         .list
@@ -262,6 +270,8 @@ pub(super) fn load(
         workspace_root,
         target_dir,
         plan_path,
+        edits,
+        edits_path,
         configuration,
     };
 

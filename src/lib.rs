@@ -15,6 +15,8 @@ pub mod wire;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use wire::EditedSources;
+
 pub use config::{Color, Configuration, Fixing, Format, Request, USAGE, parse};
 pub use diagnostic::{Change, Diagnostic, Edit, Error, Lint, Location, Note};
 pub use facts::models;
@@ -117,6 +119,11 @@ fn whole(report: Report, act: &str) -> Result<Report, Error> {
 /// cannot be written, Cargo or `korsai-driver` cannot analyze the workspace, or
 /// `--write-baseline` is given and some packages do not compile.
 pub fn check(configuration: &Configuration) -> Result<Report, Error> {
+    check_edited(configuration, &EditedSources::default())
+}
+
+/// [`check`] of the workspace with `edits` in place of the files they name.
+fn check_edited(configuration: &Configuration, edits: &EditedSources) -> Result<Report, Error> {
     let located = facts::locate(configuration)?;
     let members = located.workspace_members();
     let settings = settings::Settings::load(configuration, located.workspace_root(), &members)?;
@@ -124,7 +131,7 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         Some(path) => baseline::read(path)?,
         None => BTreeSet::new(),
     };
-    let (mut program, failure) = facts::analyze(located, configuration, settings.models())?;
+    let (mut program, failure) = facts::analyze(located, configuration, settings.models(), edits)?;
     for file in &mut program.files {
         if settings.generated(&file.path) {
             file.generated = true;
@@ -182,6 +189,7 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         .collect();
     let outcome = suppress::apply(
         &settings.workspace,
+        edits,
         &files,
         |file, lint| {
             let pkg = file_packages.get(file).map(String::as_str);

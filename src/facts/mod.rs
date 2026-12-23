@@ -13,6 +13,7 @@ use std::path::Path;
 
 use crate::config::Configuration;
 use crate::diagnostic::Error;
+use crate::wire::EditedSources;
 use models::schema::ModelsConfig;
 
 pub use crate::wire::TargetKind;
@@ -73,15 +74,17 @@ pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
     }
 }
 
-/// Compiles the workspace (or loads pre-extracted facts) and merges them. Comes with the failure
+/// Compiles the workspace, with `edits` in place of the files they name (or loads pre-extracted
+/// facts), and merges the facts. Comes with the failure
 /// when some packages did not compile: the program then holds the facts of the others.
 pub fn analyze(
     located: Located,
     configuration: &Configuration,
     models: &ModelsConfig,
+    edits: &EditedSources,
 ) -> Result<(Program, Option<BuildFailure>), Error> {
     let loaded = match located.kind {
-        LocatedKind::Cargo(cargo) => load::load(cargo, configuration, models)?,
+        LocatedKind::Cargo(cargo) => load::load(cargo, configuration, models, edits)?,
         LocatedKind::Manifest(manifest) => manifest::load(manifest)?,
     };
     let program = merge::merge(loaded.crates, &loaded.packages);

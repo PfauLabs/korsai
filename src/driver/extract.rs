@@ -18,7 +18,7 @@ use crate::collect::refs::References;
 use crate::collect::sections::LockSections;
 use crate::collect::swallowed::SwallowedErrors;
 use crate::collect::wrappers::WrapperFns;
-use crate::files::{FilePathCache, normalize_lexical, relative_path};
+use crate::files::{EditedFiles, FilePathCache, normalize_lexical, relative_path};
 use crate::keys::KeyBuilder;
 use crate::walk::Walker;
 use crate::walk::scan::CrateScan;
@@ -29,11 +29,12 @@ pub fn extract(
     ws_root: &Path,
     plan: &WorkspacePlan,
     models: &ActiveModels,
+    edits: EditedFiles,
     target: &TargetInfo,
     is_test_harness: bool,
 ) -> CrateFacts {
     let keys = KeyBuilder::new(tcx, plan, target);
-    let paths = Rc::new(FilePathCache::new(ws_root));
+    let paths = Rc::new(FilePathCache::new(ws_root, edits));
     let manifest_dir = plan
         .packages
         .iter()

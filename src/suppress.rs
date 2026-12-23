@@ -14,6 +14,7 @@ use std::path::Path;
 
 use crate::diagnostic::{Diagnostic, Lint, Location, Note};
 use crate::scan::{Piece, Scanner};
+use crate::wire::EditedSources;
 
 const MARKER: &str = "korsai-ignore";
 const LEGACY_MARKER: &str = "korsai:";
@@ -350,6 +351,7 @@ pub struct Outcome {
 /// while selected.
 pub fn apply(
     workspace: &Path,
+    edits: &EditedSources,
     files: &BTreeSet<String>,
     is_active: impl Fn(&str, Lint) -> bool,
     diagnostics: Vec<Diagnostic>,
@@ -361,7 +363,7 @@ pub fn apply(
         }
     }
     let paths: Vec<&str> = to_read.into_iter().collect();
-    let mut sources = load_sources(workspace, &paths);
+    let mut sources = load_sources(workspace, edits, &paths);
     let mut kept = Vec::new();
     let mut suppressed = 0;
     for diagnostic in diagnostics {
@@ -447,8 +449,15 @@ fn read_file_directives(workspace: &Path, file: &str) -> Vec<Directive> {
     directives(file, &text)
 }
 
-fn load_sources(workspace: &Path, paths: &[&str]) -> BTreeMap<String, Vec<Directive>> {
-    let loaded = crate::parallel_map(paths, |&file| read_file_directives(workspace, file));
+fn load_sources(
+    workspace: &Path,
+    edits: &EditedSources,
+    paths: &[&str],
+) -> BTreeMap<String, Vec<Directive>> {
+    let loaded = crate::parallel_map(paths, |&file| match edits.get(file) {
+        Some(text) => directives(file, text),
+        None => read_file_directives(workspace, file),
+    });
     paths
         .iter()
         .zip(loaded)
@@ -582,7 +591,13 @@ mod tests {
             edits: Vec::new(),
             declarations: Vec::new(),
         };
-        let outcome = apply(&dir, &files, |_, lint| selected.contains(&lint), vec![diag]);
+        let outcome = apply(
+            &dir,
+            &EditedSources::default(),
+            &files,
+            |_, lint| selected.contains(&lint),
+            vec![diag],
+        );
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(outcome.suppressed, 1);
         assert_eq!(outcome.kept, []);
