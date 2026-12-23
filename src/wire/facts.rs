@@ -113,19 +113,58 @@ pub struct RawCrateAllow {
     pub lint: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub struct RawRef {
-    pub file: String,
+    /// Index into [`References::files`].
+    pub file: u32,
     pub line: u32,
     /// 1-based character column of `line`.
     pub column: u32,
-    pub from: Vec<String>,
-    pub holder: Option<CanonicalKey>,
-    pub item: CanonicalKey,
+    /// Index into [`References::modules`].
+    pub from: u32,
+    /// Indices into [`References::keys`].
+    pub holder: Option<u32>,
+    pub item: u32,
     pub access: WireAccess,
     pub result: Option<WireAccess>,
     pub flags: RefFlags,
+}
+
+/// The references of a crate. The files, modules and keys they name are stored once and named
+/// by index: a large workspace has hundreds of thousands of references to a few thousand items.
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
+pub struct References {
+    pub files: Vec<String>,
+    pub modules: Vec<Vec<String>>,
+    pub keys: Vec<CanonicalKey>,
+    pub refs: Vec<RawRef>,
+}
+
+impl References {
+    #[must_use]
+    pub fn file(&self, reference: &RawRef) -> Option<&str> {
+        entry(&self.files, reference.file).map(String::as_str)
+    }
+
+    /// The module the reference is written in.
+    #[must_use]
+    pub fn module(&self, reference: &RawRef) -> Option<&[String]> {
+        entry(&self.modules, reference.from).map(Vec::as_slice)
+    }
+
+    #[must_use]
+    pub fn item(&self, reference: &RawRef) -> Option<&CanonicalKey> {
+        entry(&self.keys, reference.item)
+    }
+}
+
+/// The entry of `table` that a reference names by `index`.
+pub(crate) fn entry<T>(table: &[T], index: u32) -> Option<&T> {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| table.get(index))
 }
 
 /// A place in production code that panics on some input: `unwrap`, `expect`, indexing, a

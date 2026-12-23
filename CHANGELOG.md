@@ -10,6 +10,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 - `dyn_supertraits` in `[workspace.metadata.korsai.models.single_impl]`: traits whose subtraits a framework takes as `dyn Trait` only, which `single-impl-trait` then leaves alone.
 
+### Changed
+
+- korsai needs about a third less memory of its own on large workspaces, and a run after which nothing changed is faster. On rust-analyzer it now takes about 0.5 s and 400 MB instead of 0.7 s and 620 MB.
+
 ### Fixed
 
 - korsai now reads the body of a function that an attribute macro of another package turns into a wrapper, such as `#[salsa::tracked] fn`. Before, it skipped the body and the function, so it missed errors, panics and unused queries there, and `single-instantiation-generic` did not count the types used there.

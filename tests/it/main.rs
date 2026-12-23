@@ -1908,7 +1908,7 @@ fn stale_or_missing_facts_are_regenerated() {
         assert_eq!(facts.wire_version, korsai::wire::WIRE_VERSION);
         facts.wire_version = 0;
         facts.items.clear();
-        facts.references.clear();
+        facts.references = korsai::wire::References::default();
         fs::write(file, serde_json::to_vec(&facts).unwrap()).unwrap();
     }
     assert_eq!(keys(root.clone()), expected);
@@ -9592,6 +9592,18 @@ fn write_buck2_workspace(root: &Path) {
     }
 }
 
+/// The packages of the items that `facts` refer to.
+#[cfg(unix)]
+fn referenced_packages(facts: &korsai::wire::CrateFacts) -> BTreeSet<&str> {
+    let references = &facts.references;
+    references
+        .refs
+        .iter()
+        .filter_map(|reference| references.item(reference))
+        .map(|item| item.package.as_str())
+        .collect()
+}
+
 #[cfg(unix)]
 #[test]
 fn discovering_driver_finds_own_crates_and_test_targets() {
@@ -9644,12 +9656,10 @@ fn discovering_driver_finds_own_crates_and_test_targets() {
 
     let app: korsai::wire::CrateFacts =
         serde_json::from_slice(&fs::read(root.join(&app_facts)).unwrap()).unwrap();
-    let packages: BTreeSet<&str> = app
-        .references
-        .iter()
-        .map(|reference| reference.item.package.as_str())
-        .collect();
-    assert_eq!(packages, BTreeSet::from(["app", "core_lib"]));
+    assert_eq!(
+        referenced_packages(&app),
+        BTreeSet::from(["app", "core_lib"])
+    );
 
     let mut facts = vec![serde_json::json!(lib_facts), serde_json::json!(app_facts)];
     facts.extend(

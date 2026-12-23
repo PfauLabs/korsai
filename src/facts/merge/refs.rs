@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::Merger;
 use crate::facts::program::{
@@ -8,7 +10,7 @@ use crate::facts::program::{
 use crate::facts::tree::NodeId;
 use crate::wire::{
     CanonicalKey, ClockContextKind, CrateFacts, ForwardTarget, RawAccessor, RawForwarder, RawRef,
-    Role, WireAccess,
+    Role, WireAccess, entry,
 };
 
 type RefDedupKey = (
@@ -25,14 +27,14 @@ type RefDedupKey = (
 
 #[derive(Default)]
 struct ClockAccum<'a> {
-    seen_clocks: HashSet<(FileId, u32, Option<ItemId>, &'a str)>,
+    seen_clocks: FxHashSet<(FileId, u32, Option<ItemId>, &'a str)>,
     contexts: BTreeMap<(ItemId, ClockContextKind), String>,
     env_gate_calls: BTreeSet<(ItemId, ItemId)>,
 }
 
 struct RefAccum {
-    seen_prod: HashSet<RefDedupKey>,
-    seen_all: HashSet<(RefDedupKey, bool)>,
+    seen_prod: FxHashSet<RefDedupKey>,
+    seen_all: FxHashSet<(RefDedupKey, bool)>,
     entries: Vec<(Reference, WireAccess)>,
     unindexed_cross_pkg: BTreeMap<(NodeId, NodeId), BTreeSet<CanonicalKey>>,
 }
@@ -45,12 +47,12 @@ impl Merger {
         let prod_refs: usize = crates
             .iter()
             .filter(|k| k.is_production_unit())
-            .map(|k| k.references.len())
+            .map(|k| k.references.refs.len())
             .sum();
-        let total_refs: usize = crates.iter().map(|k| k.references.len()).sum();
+        let total_refs: usize = crates.iter().map(|k| k.references.refs.len()).sum();
         let mut refs = RefAccum {
-            seen_prod: HashSet::with_capacity(prod_refs),
-            seen_all: HashSet::with_capacity(total_refs),
+            seen_prod: FxHashSet::with_capacity_and_hasher(prod_refs, FxBuildHasher),
+            seen_all: FxHashSet::with_capacity_and_hasher(total_refs, FxBuildHasher),
             entries: Vec::with_capacity(prod_refs),
             unindexed_cross_pkg: BTreeMap::new(),
         };
@@ -58,7 +60,7 @@ impl Merger {
         let mut raw_forwarders: Vec<&'a RawForwarder> = Vec::new();
         let mut raw_accessors: Vec<&'a RawAccessor> = Vec::new();
 
-        let targets_with_prod: HashSet<(&str, &str)> = crates
+        let targets_with_prod: FxHashSet<(&str, &str)> = crates
             .iter()
             .filter(|k| k.is_production_unit())
             .map(|k| (k.package.as_str(), k.target_src.as_str()))
@@ -104,16 +106,29 @@ impl Merger {
         accum: &mut RefAccum,
     ) {
         let unit_is_test = role != Role::Normal || (krate.is_test_harness && has_prod_pass);
-        for raw in &krate.references {
-            let Some(item_id) = self.item_id(&raw.item) else {
-                self.record_unindexed_cross_pkg_ref(krate, unit_is_test, package, raw, accum);
+        let table = &krate.references;
+        let items: Vec<Option<ItemId>> = table.keys.iter().map(|key| self.item_id(key)).collect();
+        let files: Vec<Option<FileId>> = table
+            .files
+            .iter()
+            .map(|file| self.file_id(Some(file)))
+            .collect();
+        let item_at = |index| entry(&items, index).copied().flatten();
+        let mut modules: FxHashMap<u32, NodeId> = FxHashMap::default();
+        for raw in &table.refs {
+            let holder = raw.holder.and_then(item_at);
+            let Some(item_id) = item_at(raw.item) else {
+                if !unit_is_test {
+                    self.record_unindexed_cross_pkg_ref(krate, package, raw, holder, accum);
+                }
                 continue;
             };
-            let Some(&file_id) = self.file_ids.get(&raw.file) else {
+            let Some(file_id) = entry(&files, raw.file).copied().flatten() else {
                 continue;
             };
-            let from = self.ensure_module(package, &raw.from);
-            let holder = raw.holder.as_ref().and_then(|key| self.item_id(key));
+            let from = *modules.entry(raw.from).or_insert_with(|| {
+                self.ensure_module(package, table.module(raw).unwrap_or_default())
+            });
             let dedup_key: RefDedupKey = (
                 file_id,
                 raw.line,
@@ -163,23 +178,26 @@ impl Merger {
         }
     }
 
+    /// Counts a production reference to an item of another package that no unit defines.
     fn record_unindexed_cross_pkg_ref(
         &mut self,
         krate: &CrateFacts,
-        unit_is_test: bool,
         package: NodeId,
         raw: &RawRef,
+        holder: Option<ItemId>,
         accum: &mut RefAccum,
     ) {
-        if unit_is_test
-            || raw.item.package == krate.package
+        let table = &krate.references;
+        let (Some(item), Some(module)) = (table.item(raw), table.module(raw)) else {
+            return;
+        };
+        if item.package == krate.package
             || raw.flags.contains(RefFlags::TEST)
-            || !self.file_ids.contains_key(&raw.file)
+            || self.file_id(table.file(raw)).is_none()
         {
             return;
         }
-        let from = self.ensure_module(package, &raw.from);
-        let holder = raw.holder.as_ref().and_then(|key| self.item_id(key));
+        let from = self.ensure_module(package, module);
         if self.program.tree.is_test(from)
             || holder
                 .and_then(|h| self.program.item(h))
@@ -187,13 +205,13 @@ impl Merger {
         {
             return;
         }
-        let dep = self.package(&raw.item.package);
+        let dep = self.package(&item.package);
         if package != dep {
             accum
                 .unindexed_cross_pkg
                 .entry((package, dep))
                 .or_default()
-                .insert(raw.item.clone());
+                .insert(item.clone());
         }
     }
 
@@ -289,8 +307,8 @@ impl Merger {
     pub(super) fn resolve_wrappers(
         &self,
         raw_accessors: &[&RawAccessor],
-    ) -> HashMap<ItemId, Wrapper> {
-        let mut wrappers = HashMap::new();
+    ) -> FxHashMap<ItemId, Wrapper> {
+        let mut wrappers = FxHashMap::default();
         for forwarder in &self.program.forwarders {
             let Callee::Workspace(target) = forwarder.target else {
                 continue;
@@ -321,7 +339,7 @@ impl Merger {
                 unwraps: raw.unwraps,
             });
         }
-        let read: HashSet<ItemId> = wrappers
+        let read: FxHashSet<ItemId> = wrappers
             .values()
             .filter_map(|wrapper| match wrapper {
                 Wrapper::Accessor {
@@ -359,9 +377,9 @@ impl Merger {
     }
 }
 
-fn reaches(wrappers: &HashMap<ItemId, Wrapper>, from: ItemId, to: ItemId) -> bool {
+fn reaches(wrappers: &FxHashMap<ItemId, Wrapper>, from: ItemId, to: ItemId) -> bool {
     let mut at = from;
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
     loop {
         if at == to {
             return true;
@@ -424,7 +442,8 @@ pub(super) fn relax(program: &mut Program, accesses: &[WireAccess]) {
 mod tests {
     use crate::facts::load::WorkspacePackages;
     use crate::wire::{
-        CanonicalKey, CrateFacts, RawModule, RawRef, RefFlags, Role, WireAccess, WireItemKind,
+        CanonicalKey, CrateFacts, RawModule, RawRef, RefFlags, References, Role, WireAccess,
+        WireItemKind,
     };
 
     #[test]
@@ -447,11 +466,11 @@ mod tests {
             kind: WireItemKind::Constant,
             name: "Local::X".to_owned(),
         };
-        let make_ref = |line: u32, item: CanonicalKey, flags: RefFlags| RawRef {
-            file: "app/src/main.rs".to_owned(),
+        let make_ref = |line: u32, item: u32, flags: RefFlags| RawRef {
+            file: 0,
             line,
             column: 1,
-            from: Vec::new(),
+            from: 0,
             holder: None,
             item,
             access: WireAccess::CopyOrRead,
@@ -471,12 +490,17 @@ mod tests {
                 test_only: false,
                 declared: None,
             }],
-            references: vec![
-                make_ref(1, missing_a.clone(), RefFlags::EMPTY),
-                make_ref(2, missing_a, RefFlags::EMPTY),
-                make_ref(3, missing_b, RefFlags::TEST),
-                make_ref(4, same_pkg, RefFlags::EMPTY),
-            ],
+            references: References {
+                files: vec!["app/src/main.rs".to_owned()],
+                modules: vec![Vec::new()],
+                keys: vec![missing_a, missing_b, same_pkg],
+                refs: vec![
+                    make_ref(1, 0, RefFlags::EMPTY),
+                    make_ref(2, 0, RefFlags::EMPTY),
+                    make_ref(3, 1, RefFlags::TEST),
+                    make_ref(4, 2, RefFlags::EMPTY),
+                ],
+            },
             ..CrateFacts::default()
         };
         let program = super::super::merge(vec![app], &WorkspacePackages::default());

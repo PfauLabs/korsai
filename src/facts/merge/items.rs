@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Merger;
 use crate::facts::program::{FileId, Gate, Item, ItemFlags, ItemId, ItemKind};
@@ -34,9 +34,9 @@ struct ItemGateFacts<'a> {
 
 impl Merger {
     pub(super) fn merge_modules_and_files(&mut self, crates: &[CrateFacts]) {
-        let mut module_passes: HashMap<NodeId, SeenPasses> = HashMap::new();
-        let mut file_passes: HashMap<FileId, SeenPasses> = HashMap::new();
-        let mut inline_mods: HashMap<NodeId, (&str, usize)> = HashMap::new();
+        let mut module_passes: FxHashMap<NodeId, SeenPasses> = FxHashMap::default();
+        let mut file_passes: FxHashMap<FileId, SeenPasses> = FxHashMap::default();
+        let mut inline_mods: FxHashMap<NodeId, (&str, usize)> = FxHashMap::default();
 
         for krate in crates {
             let non_prod_unit = !krate.is_production_unit();
@@ -164,7 +164,7 @@ impl Merger {
         }
 
         let mut children_of: Vec<Vec<ItemId>> = vec![Vec::new(); self.program.items.len()];
-        let mut with_members: HashSet<ItemId> = HashSet::new();
+        let mut with_members: FxHashSet<ItemId> = FxHashSet::default();
         for (index, facts) in gate_facts.iter().enumerate() {
             if let Some(parent_id) = facts.parent.and_then(|key| self.item_id(key))
                 && let Some(item) = self.program.items.get_mut(index)

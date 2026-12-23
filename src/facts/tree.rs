@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(u32);
@@ -24,7 +24,7 @@ pub struct Node {
 #[derive(Debug, Clone)]
 pub struct Tree {
     nodes: Vec<Node>,
-    children: Vec<HashMap<String, NodeId>>,
+    children: Vec<FxHashMap<String, NodeId>>,
 }
 
 impl Default for Tree {
@@ -46,7 +46,7 @@ impl Tree {
         };
         Tree {
             nodes: vec![root],
-            children: vec![HashMap::new()],
+            children: vec![FxHashMap::default()],
         }
     }
 
@@ -84,7 +84,7 @@ impl Tree {
             package,
             in_test,
         });
-        self.children.push(HashMap::new());
+        self.children.push(FxHashMap::default());
         if let Some(by_name) = self.children.get_mut(parent.index()) {
             by_name.insert(name.to_owned(), id);
         }

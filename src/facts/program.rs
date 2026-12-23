@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::tree::{NodeId, Tree};
 pub use crate::wire::{
@@ -18,32 +20,32 @@ pub struct Program {
     pub files: Vec<File>,
     /// The files and places of the `mod` items of each module but the crate roots; a library and a
     /// binary of one package can both declare it.
-    pub module_declarations: HashMap<NodeId, BTreeSet<(String, WirePoint)>>,
+    pub module_declarations: FxHashMap<NodeId, BTreeSet<(String, WirePoint)>>,
     pub items: Vec<Item>,
     pub references: Vec<Reference>,
-    pub wrappers: HashMap<ItemId, Wrapper>,
+    pub wrappers: FxHashMap<ItemId, Wrapper>,
     pub clock_uses: Vec<ClockUse>,
     pub clock_contexts: Vec<ClockContext>,
     /// `(test, helper)` where `test` returns early on a call to `helper`.
     pub env_gate_calls: Vec<(ItemId, ItemId)>,
-    pub publishable_packages: HashSet<NodeId>,
+    pub publishable_packages: FxHashSet<NodeId>,
     /// Publishable libraries that a registry would accept (`publish` names a registry, or
     /// `description` and `license` / `license-file` are set).
-    pub registry_packages: HashSet<NodeId>,
+    pub registry_packages: FxHashSet<NodeId>,
     /// Whether any non-excluded workspace member declares a `[[bin]]` target.
     pub has_binary_target: bool,
     /// Workspace packages that declare a `[[bin]]` target with `required-features` whose
     /// binary was not compiled in the loaded units.
     pub uncompiled_bin_packages: BTreeSet<NodeId>,
-    pub dev_only_packages: HashSet<NodeId>,
-    pub build_only_packages: HashSet<NodeId>,
+    pub dev_only_packages: FxHashSet<NodeId>,
+    pub build_only_packages: FxHashSet<NodeId>,
     /// The workspace packages each package depends on as a normal dependency.
-    pub workspace_deps: HashMap<NodeId, BTreeSet<NodeId>>,
+    pub workspace_deps: FxHashMap<NodeId, BTreeSet<NodeId>>,
     /// Distinct unindexed cross-package `RawRef` targets referenced by production code,
     /// per `(from_pkg, dep_pkg)` (e.g. macro-generated public items absent from `items`).
     pub unindexed_cross_pkg_refs: BTreeMap<(NodeId, NodeId), usize>,
     /// Features of each package that only dev-dependency edges switch on.
-    pub dev_only_features: HashMap<NodeId, BTreeSet<String>>,
+    pub dev_only_features: FxHashMap<NodeId, BTreeSet<String>>,
     pub swallowed_errors: Vec<SwallowedError>,
     pub blocking_calls: Vec<BlockingCall>,
     pub error_text_matches: Vec<ErrorTextMatch>,
@@ -58,7 +60,7 @@ pub struct Program {
     pub test_dispatches: Vec<(ItemId, ItemId)>,
     pub traits: Vec<TraitInfo>,
     pub trait_impls: Vec<TraitImpl>,
-    pub derive_used: HashSet<ItemId>,
+    pub derive_used: FxHashSet<ItemId>,
     pub log_swallows: Vec<LogSwallow>,
     pub source_erasures: Vec<SourceErasure>,
     pub detached_tasks: Vec<DetachedTask>,
@@ -73,20 +75,20 @@ pub struct Program {
     /// Fields filled in by a derived `Deserialize` or clap parser, by field key.
     pub config_fields: Vec<ConfigField>,
     /// Reads of workspace fields outside derive-generated code, by field key.
-    pub field_reads: HashMap<CanonicalKey, FieldReads>,
+    pub field_reads: FxHashMap<CanonicalKey, FieldReads>,
     /// Types production code deserializes (`false`) or serializes (`true`).
-    pub config_uses: HashSet<RawConfigUse>,
+    pub config_uses: FxHashSet<RawConfigUse>,
     /// Production inherent methods and free functions, by item key.
     pub layer_fns: Vec<RawLayerFn>,
-    pub layer_types: HashMap<CanonicalKey, RawLayerType>,
+    pub layer_types: FxHashMap<CanonicalKey, RawLayerType>,
     /// Production impls of `From`, `TryFrom` and `FromStr` for workspace types.
     pub conversions: Vec<RawConversion>,
     /// The tree node of every module layer.
-    pub layer_modules: HashMap<WireLayer, NodeId>,
+    pub layer_modules: FxHashMap<WireLayer, NodeId>,
     /// Layer functions exported by a publishable library.
-    pub public_layer_fns: HashSet<CanonicalKey>,
+    pub public_layer_fns: FxHashSet<CanonicalKey>,
     /// Every item, by its key.
-    pub item_ids: HashMap<CanonicalKey, ItemId>,
+    pub item_ids: FxHashMap<CanonicalKey, ItemId>,
     /// Workspace types named by exported non-body item signatures (fields, consts, statics,
     /// traits, trait items, type generics), from production units.
     pub item_sig_types: BTreeMap<ItemId, Vec<ItemId>>,
@@ -105,18 +107,18 @@ pub struct Program {
     pub instantiations: Vec<Instantiation>,
     /// The types production code gives each type parameter, directly or through other
     /// generics.
-    pub instance_sets: HashMap<GenericParam, InstanceSet>,
+    pub instance_sets: FxHashMap<GenericParam, InstanceSet>,
     /// The concrete types test code gives each type parameter, one place for each type.
-    pub test_instances: HashMap<GenericParam, BTreeMap<u64, TestInstance>>,
+    pub test_instances: FxHashMap<GenericParam, BTreeMap<u64, TestInstance>>,
     /// Places in production code that name a workspace trait as a bound, one per trait, kind
     /// and holder.
     pub bound_sites: Vec<BoundSite>,
     /// Precomputed set of trait item IDs for O(1) trait membership checks.
-    pub trait_ids: HashSet<ItemId>,
+    pub trait_ids: FxHashSet<ItemId>,
     /// Precomputed direct child items for each item, indexed by `ItemId::index()`.
     pub(super) children_of: Vec<Vec<ItemId>>,
     /// Precomputed types that own at least one field or variant.
-    pub with_members: HashSet<ItemId>,
+    pub with_members: FxHashSet<ItemId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

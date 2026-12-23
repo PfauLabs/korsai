@@ -3,7 +3,7 @@ mod items;
 mod refs;
 mod sites;
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use super::load::WorkspacePackages;
 use super::program::{File, FileId, Item, ItemId, Program};
@@ -13,8 +13,8 @@ use crate::wire::{CanonicalKey, CrateFacts};
 #[derive(Default)]
 pub(super) struct Merger {
     pub(super) program: Program,
-    pub(super) file_ids: HashMap<String, FileId>,
-    pub(super) key_to_id: HashMap<CanonicalKey, ItemId>,
+    pub(super) file_ids: FxHashMap<String, FileId>,
+    pub(super) key_to_id: FxHashMap<CanonicalKey, ItemId>,
 }
 
 pub(super) fn merge(mut crates: Vec<CrateFacts>, packages: &WorkspacePackages) -> Program {

@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hash::FxHashSet;
 
 use super::Merger;
 use crate::facts::program::{
@@ -25,7 +27,7 @@ impl Merger {
 
     /// Production reads of a returned tuple's field by position, one per place.
     fn merge_tuple_indexes(&mut self, crates: &[CrateFacts]) {
-        let mut seen: HashSet<(FileId, u32, u32)> = HashSet::new();
+        let mut seen: FxHashSet<(FileId, u32, u32)> = FxHashSet::default();
         for krate in crates {
             if !krate.is_production_unit() {
                 continue;
@@ -59,7 +61,7 @@ impl Merger {
     /// Production calls that pass a `bool` written in the code to a `bool` parameter of a
     /// workspace function whose name does not say what the parameter means.
     fn merge_bool_args(&mut self, crates: &[CrateFacts]) {
-        let mut seen: HashSet<(FileId, u32, u32, u32)> = HashSet::new();
+        let mut seen: FxHashSet<(FileId, u32, u32, u32)> = FxHashSet::default();
         for krate in crates {
             if !krate.is_production_unit() {
                 continue;
@@ -109,7 +111,7 @@ impl Merger {
 
     /// Panic sites and resolved trait calls of production code, one per place.
     fn merge_panics(&mut self, crates: &[CrateFacts]) {
-        let mut seen_sites: HashSet<(FileId, u32, u32, Option<ItemId>)> = HashSet::new();
+        let mut seen_sites: FxHashSet<(FileId, u32, u32, Option<ItemId>)> = FxHashSet::default();
         let mut dispatches: BTreeSet<(ItemId, ItemId)> = BTreeSet::new();
         let mut test_dispatches: BTreeSet<(ItemId, ItemId)> = BTreeSet::new();
         for krate in crates {
@@ -175,9 +177,10 @@ impl Merger {
     }
 
     fn merge_errors_and_blocking(&mut self, crates: &[CrateFacts]) {
-        let mut seen_errors: HashSet<(FileId, u32, Option<ItemId>, &str)> = HashSet::new();
-        let mut seen_blocking: HashSet<(FileId, u32, Option<ItemId>, &str, bool)> = HashSet::new();
-        let mut seen_text_matches: HashSet<(FileId, u32, u32, ItemId)> = HashSet::new();
+        let mut seen_errors: FxHashSet<(FileId, u32, Option<ItemId>, &str)> = FxHashSet::default();
+        let mut seen_blocking: FxHashSet<(FileId, u32, Option<ItemId>, &str, bool)> =
+            FxHashSet::default();
+        let mut seen_text_matches: FxHashSet<(FileId, u32, u32, ItemId)> = FxHashSet::default();
 
         for krate in crates {
             if !krate.is_production_unit() {
@@ -267,7 +270,7 @@ impl Merger {
     fn merge_error_text_helpers(
         &mut self,
         crates: &[CrateFacts],
-        seen_text_matches: &mut HashSet<(FileId, u32, u32, ItemId)>,
+        seen_text_matches: &mut FxHashSet<(FileId, u32, u32, ItemId)>,
     ) {
         let mut text_calls: BTreeMap<(ItemId, u32), BTreeSet<(ItemId, String)>> = BTreeMap::new();
         for krate in crates {
@@ -333,7 +336,7 @@ impl Merger {
     }
 
     fn merge_json_accesses(&mut self, crates: &[CrateFacts]) {
-        let mut seen: HashSet<JsonSeen<'_>> = HashSet::new();
+        let mut seen: FxHashSet<JsonSeen<'_>> = FxHashSet::default();
         for krate in crates {
             if !krate.is_production_unit() {
                 continue;
@@ -365,8 +368,8 @@ impl Merger {
 
     /// `log-and-swallow` and `error-source-erasure` sites of production code, one per place.
     fn merge_swallows(&mut self, crates: &[CrateFacts]) {
-        let mut seen_swallows: HashSet<(FileId, u32, u32)> = HashSet::new();
-        let mut seen_erasures: HashSet<(FileId, u32, u32)> = HashSet::new();
+        let mut seen_swallows: FxHashSet<(FileId, u32, u32)> = FxHashSet::default();
+        let mut seen_erasures: FxHashSet<(FileId, u32, u32)> = FxHashSet::default();
         for krate in crates {
             if !krate.is_production_unit() {
                 continue;
@@ -421,9 +424,9 @@ impl Merger {
 
     /// Detached tasks and stub functions of production targets (not tests, benches or examples).
     fn merge_tasks_and_stubs(&mut self, crates: &[CrateFacts]) {
-        let mut seen_tasks: HashSet<(FileId, u32, u32)> = HashSet::new();
-        let mut seen_held: HashSet<(FileId, u32, u32, &str)> = HashSet::new();
-        let mut seen_stubs: HashSet<ItemId> = HashSet::new();
+        let mut seen_tasks: FxHashSet<(FileId, u32, u32)> = FxHashSet::default();
+        let mut seen_held: FxHashSet<(FileId, u32, u32, &str)> = FxHashSet::default();
+        let mut seen_stubs: FxHashSet<ItemId> = FxHashSet::default();
         for krate in crates {
             if !krate.is_production_unit() || krate.target_kind == TargetKind::Example {
                 continue;
@@ -498,7 +501,7 @@ impl Merger {
 
     /// Acquisitions of locks in production code, one per place and lock.
     fn merge_locks(&mut self, crates: &[CrateFacts]) {
-        let mut seen: HashSet<LockSeen<'_>> = HashSet::new();
+        let mut seen: FxHashSet<LockSeen<'_>> = FxHashSet::default();
         for krate in crates {
             if !krate.is_production_unit() {
                 continue;

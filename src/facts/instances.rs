@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::program::{
     GenericParam, InstanceArg, InstanceSet, ItemFlags, ItemId, ItemKind, Program, TestInstance,
@@ -9,9 +11,9 @@ use crate::wire::{CanonicalKey, CrateFacts, WireArgKind, WireTyArg};
 
 /// Gives each parameter the concrete types it takes, directly and through the parameters of
 /// other generic items that pass theirs on.
-pub(super) fn instance_sets(program: &Program) -> HashMap<GenericParam, InstanceSet> {
+pub(super) fn instance_sets(program: &Program) -> FxHashMap<GenericParam, InstanceSet> {
     let markers = markers(program);
-    let mut sets: HashMap<GenericParam, InstanceSet> = HashMap::new();
+    let mut sets: FxHashMap<GenericParam, InstanceSet> = FxHashMap::default();
     let mut edges: BTreeMap<GenericParam, BTreeSet<GenericParam>> = BTreeMap::new();
     for instantiation in &program.instantiations {
         let set = sets.entry(instantiation.param).or_default();
@@ -140,8 +142,8 @@ fn keep(list: &mut BTreeMap<u64, InstanceArg>, hash: u64, arg: InstanceArg) -> b
 /// Workspace types without fields or variants that are the argument of one parameter only:
 /// they exist to fill it. The parameters of an `impl` block repeat those of its type and do
 /// not count.
-fn markers(program: &Program) -> HashSet<ItemId> {
-    let mut uses: HashMap<ItemId, HashSet<GenericParam>> = HashMap::new();
+fn markers(program: &Program) -> FxHashSet<ItemId> {
+    let mut uses: FxHashMap<ItemId, FxHashSet<GenericParam>> = FxHashMap::default();
     for instantiation in &program.instantiations {
         if let TyArg::Type { key: Some(key), .. } = instantiation.arg
             && !owned_by(program, instantiation.param, ItemKind::Impl)
@@ -165,7 +167,7 @@ fn markers(program: &Program) -> HashSet<ItemId> {
 /// items that forward their parameters, for both the test-use exemption and finding evidence.
 pub(super) fn merge_test_instances(
     crates: &[CrateFacts],
-    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    key_to_id: &FxHashMap<CanonicalKey, ItemId>,
     program: &mut Program,
 ) {
     let mut edges: BTreeMap<GenericParam, BTreeSet<GenericParam>> = BTreeMap::new();
@@ -249,7 +251,7 @@ pub(super) fn merge_test_instances(
 }
 
 fn propagate_test_instances(
-    test_instances: &mut HashMap<GenericParam, BTreeMap<u64, TestInstance>>,
+    test_instances: &mut FxHashMap<GenericParam, BTreeMap<u64, TestInstance>>,
     edges: &BTreeMap<GenericParam, BTreeSet<GenericParam>>,
 ) {
     const MAX_TEST_INSTANCES: usize = 32;
