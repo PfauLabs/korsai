@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The macOS bundles are back. A wrong check in the release workflow kept them out of 0.18.0.
+
 ## [0.18.0] - 2026-12-23
 
 ### Added

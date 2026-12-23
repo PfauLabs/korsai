@@ -2,7 +2,7 @@
 # Runs the executables of a `-binstall` archive the way cargo-binstall leaves them: in a
 # `bin` with other programs, here also a rustc and a `lib` that are not korsai's. Checks that
 #   korsai check       names `korsai setup` while the toolchain is missing
-#   korsai setup       installs it into an empty RUSTUP_HOME, and no default toolchain
+#   korsai setup       installs it into an empty RUSTUP_HOME and leaves the default toolchain
 #   korsai check       reports no findings in tests/fixtures/clean
 #   cargo korsai       runs the same korsai
 #   korsai fix         leaves alone what only another platform's code uses
@@ -44,9 +44,12 @@ if korsai check > "$tmp/before" 2>&1; then
 fi
 grep "korsai setup" "$tmp/before"
 
+# None on most machines, but some rustup packages come with one (GitHub's macOS runners).
+default="$(rustup default 2>/dev/null || true)"
 korsai setup
-if rustup default >/dev/null 2>&1; then
-  echo "korsai setup set a default toolchain: $(rustup default)" >&2
+after="$(rustup default 2>/dev/null || true)"
+if [ "$after" != "$default" ]; then
+  echo "korsai setup changed the default toolchain from '$default' to '$after'" >&2
   exit 1
 fi
 
