@@ -37,6 +37,12 @@ fn main() -> ExitCode {
     println!("cargo:rustc-env=KORSAI_BUILD_SYSROOT={build_sysroot}");
     println!("cargo:rustc-env=KORSAI_HOST={host}");
 
+    let Some(rustc_driver) = rustc_driver_library(Path::new(sysroot)) else {
+        eprintln!("korsai build.rs: no `rustc_driver` shared library in `{sysroot}`");
+        return ExitCode::FAILURE;
+    };
+    println!("cargo:rustc-env=KORSAI_RUSTC_DRIVER={rustc_driver}");
+
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_unix = std::env::var_os("CARGO_CFG_UNIX").is_some();
 
@@ -65,6 +71,24 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// The file name of the library that korsai-driver links against. The hash in it differs
+/// between compiler versions. Windows keeps DLLs in `bin`.
+fn rustc_driver_library(sysroot: &Path) -> Option<String> {
+    let entries = ["lib", "bin"]
+        .iter()
+        .filter_map(|dir| fs::read_dir(sysroot.join(dir)).ok())
+        .flatten()
+        .flatten();
+    entries
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .find(|name| {
+            name.trim_start_matches("lib").starts_with("rustc_driver-")
+                && [".so", ".dylib", ".dll"]
+                    .iter()
+                    .any(|extension| name.ends_with(extension))
+        })
 }
 
 fn verify_rustc(rustc: &str, sysroot: &str, host: &str, pinned: &str) -> Result<(), String> {
@@ -132,7 +156,8 @@ fn toolchain_mismatch_message(pinned: &str, found: &str) -> String {
          `llvm-tools-preview`), found {found}.\n\n\
          Recommended (prebuilt standalone bundle, no nightly Rust needed):\n  \
          brew install PfauLabs/tap/korsai\n  \
-         curl -LsSf https://github.com/PfauLabs/korsai/releases/latest/download/install.sh | sh\n\n\
+         curl -LsSf https://github.com/PfauLabs/korsai/releases/latest/download/install.sh | sh\n  \
+         cargo binstall --git https://github.com/PfauLabs/korsai korsai && korsai setup\n\n\
          To build from source with rustup (`cargo install --git` ignores `rust-toolchain.toml`):\n  \
          rustup toolchain install {pinned} --component rustc-dev llvm-tools-preview\n  \
          cargo +{pinned} install --git https://github.com/PfauLabs/korsai --locked korsai\n\n\

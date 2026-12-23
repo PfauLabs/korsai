@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -6,6 +7,9 @@ use crate::diagnostic::Error;
 
 const BUILD_SYSROOT: &str = env!("KORSAI_BUILD_SYSROOT");
 const TOOLCHAIN: &str = env!("KORSAI_TOOLCHAIN");
+pub(super) const HOST: &str = env!("KORSAI_HOST");
+/// The library korsai-driver links against, whose name differs between compiler versions.
+const RUSTC_DRIVER: &str = env!("KORSAI_RUSTC_DRIVER");
 
 pub(super) fn setup(target: Option<&str>) -> Result<(), Error> {
     if let Some(triple) = target
@@ -20,29 +24,42 @@ pub(super) fn setup(target: Option<&str>) -> Result<(), Error> {
         }
         return Ok(());
     }
-    eprintln!("korsai: installing `{TOOLCHAIN}` with `rustc-dev` via rustup...");
+    let toolchain = host_toolchain();
+    eprintln!("korsai: installing `{toolchain}` via rustup...");
+    let had_default = Command::new("rustup")
+        .arg("default")
+        .output()
+        .is_ok_and(|output| output.status.success());
     run_tool(
-        Command::new("rustup").args([
-            "toolchain",
-            "install",
-            TOOLCHAIN,
-            "--profile",
-            "minimal",
-            "--component",
-            "rustc-dev",
-            "--component",
-            "llvm-tools-preview",
-        ]),
-        &format!("rustup failed to install `{TOOLCHAIN}`"),
+        // korsai itself runs on this host, so its toolchain does too, whatever rustup's own
+        // host is (an x86_64 korsai on Apple Silicon).
+        Command::new("rustup")
+            .args(["toolchain", "install", &toolchain, "--profile", "minimal"])
+            .args(["--no-self-update", "--force-non-host"]),
+        &format!("rustup failed to install `{toolchain}`"),
     )?;
-    if let Some(triple) = target {
-        eprintln!("korsai: adding the `{triple}` standard library to `{TOOLCHAIN}` via rustup...");
+    if !had_default {
+        // rustup makes the first toolchain the default one; the user's projects must not
+        // start to build with korsai's nightly.
         run_tool(
-            Command::new("rustup").args(["target", "add", "--toolchain", TOOLCHAIN, triple]),
+            Command::new("rustup").args(["default", "none"]),
+            "rustup failed to leave the default toolchain unset",
+        )?;
+    }
+    if let Some(triple) = target {
+        eprintln!("korsai: adding the `{triple}` standard library to `{toolchain}` via rustup...");
+        run_tool(
+            Command::new("rustup").args(["target", "add", "--toolchain", &toolchain, triple]),
             &format!("rustup failed to add target `{triple}`"),
         )?;
     }
     Ok(())
+}
+
+/// The pinned nightly for the host korsai was built for: the driver cannot load the
+/// libraries of another one.
+fn host_toolchain() -> String {
+    format!("{TOOLCHAIN}-{HOST}")
 }
 
 fn is_target_triple(triple: &str) -> bool {
@@ -234,7 +251,7 @@ pub(super) fn resolve_sysroot() -> Result<PathBuf, Error> {
     if let Some(sysroot) = local_sysroot() {
         return Ok(sysroot);
     }
-    if let Some(via_rustup) = rustup_sysroot(TOOLCHAIN) {
+    if let Some(via_rustup) = rustup_sysroot(&host_toolchain()) {
         return Ok(via_rustup);
     }
     Err(Error::toolchain(format!(
@@ -242,26 +259,13 @@ pub(super) fn resolve_sysroot() -> Result<PathBuf, Error> {
     )))
 }
 
-/// Resolves the `rustc` binary using `KORSAI_SYSROOT`, the bundled sysroot next to the
-/// executable, `KORSAI_BUILD_SYSROOT`, `RUSTC`, or a plain `rustc` fallback.
-pub(crate) fn rustc_path() -> PathBuf {
-    if let Some(explicit) = std::env::var_os("KORSAI_SYSROOT")
-        && !explicit.is_empty()
-    {
-        let path = PathBuf::from(explicit);
-        if is_valid_sysroot(&path) {
-            return tool_path(&path, "rustc");
-        }
-    }
-    if let Some(sysroot) = local_sysroot() {
-        return tool_path(&sysroot, "rustc");
-    }
-    if let Some(rustc) = std::env::var_os("RUSTC")
-        && !rustc.is_empty()
-    {
-        return PathBuf::from(rustc);
-    }
-    PathBuf::from(if cfg!(windows) { "rustc.exe" } else { "rustc" })
+/// The `rustc` of the compiler korsai checks with.
+///
+/// # Errors
+///
+/// Returns an error when that compiler is not installed.
+pub(crate) fn rustc_path() -> Result<PathBuf, Error> {
+    Ok(tool_path(&resolve_sysroot()?, "rustc"))
 }
 
 fn local_sysroot() -> Option<PathBuf> {
@@ -270,7 +274,7 @@ fn local_sysroot() -> Option<PathBuf> {
     }
     if !BUILD_SYSROOT.is_empty() {
         let build_sysroot = PathBuf::from(BUILD_SYSROOT);
-        if is_valid_sysroot(&build_sysroot) {
+        if has_own_compiler(&build_sysroot) {
             return Some(build_sysroot);
         }
     }
@@ -282,11 +286,50 @@ fn bundled_sysroot() -> Option<PathBuf> {
     // Fine if it fails: the unresolved path is still where the executable runs from.
     let resolved = crate::wire::canonicalize(&exe).unwrap_or(exe);
     let prefix = resolved.parent()?.parent()?;
-    is_valid_sysroot(prefix).then(|| prefix.to_path_buf())
+    has_own_compiler(prefix).then(|| prefix.to_path_buf())
 }
 
 fn is_valid_sysroot(dir: &Path) -> bool {
     tool_path(dir, "rustc").is_file() && dir.join("lib").is_dir()
+}
+
+/// Whether `dir` holds the very compiler korsai-driver was built with. korsai may sit in a
+/// `bin` next to another one, such as `/usr/local/bin`.
+fn has_own_compiler(dir: &Path) -> bool {
+    is_valid_sysroot(dir) && library_dir(dir).join(RUSTC_DRIVER).is_file()
+}
+
+fn library_dir(sysroot: &Path) -> PathBuf {
+    sysroot.join(if cfg!(windows) { "bin" } else { "lib" })
+}
+
+/// The variable that makes the system find the compiler's libraries in `sysroot` for
+/// korsai-driver, with its value. `None` when the driver finds them by its rpath: in a
+/// release bundle, or in the toolchain it was built with. Windows has no rpath.
+pub(super) fn library_path(sysroot: &Path) -> Option<(&'static str, OsString)> {
+    if !cfg!(windows) && local_sysroot().is_some() {
+        return None;
+    }
+    let variable = if cfg!(windows) {
+        "PATH"
+    } else if cfg!(target_os = "macos") {
+        "DYLD_FALLBACK_LIBRARY_PATH"
+    } else {
+        "LD_LIBRARY_PATH"
+    };
+    let mut dirs = vec![library_dir(sysroot)];
+    match std::env::var_os(variable) {
+        Some(inherited) => dirs.extend(std::env::split_paths(&inherited)),
+        // What dyld searches while the variable is unset.
+        None if cfg!(target_os = "macos") => {
+            dirs.extend(std::env::var_os("HOME").map(|home| Path::new(&home).join("lib")));
+            dirs.extend(["/usr/local/lib", "/usr/lib"].map(PathBuf::from));
+        }
+        None => {}
+    }
+    // An empty entry would mean the current directory.
+    dirs.retain(|dir| !dir.as_os_str().is_empty());
+    Some((variable, std::env::join_paths(dirs).ok()?))
 }
 
 fn rustup_sysroot(toolchain: &str) -> Option<PathBuf> {
@@ -298,7 +341,7 @@ fn rustup_sysroot(toolchain: &str) -> Option<PathBuf> {
         return None;
     }
     let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    is_valid_sysroot(&path).then_some(path)
+    has_own_compiler(&path).then_some(path)
 }
 
 pub(super) fn cargo_path(sysroot: &Path) -> PathBuf {

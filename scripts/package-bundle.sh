@@ -6,6 +6,8 @@
 #   lib/rustlib/<host>/lib/{*.rlib,libstd-*,libtest-*}
 #   lib/rustlib/<host>/bin/
 #   LICENSE, THIRD_PARTY_LICENSES
+# and, for cargo-binstall, a second archive <bundle>-binstall with the three korsai
+# executables and the licenses only.
 #
 # On Windows (run from Git Bash) the binaries end in .exe, cargo-korsai.exe is a copy,
 # the compiler DLLs sit in bin/ next to korsai-driver.exe (Windows has no rpath and
@@ -133,9 +135,9 @@ rpaths() {
 }
 
 leaks=0
-for bin in "$STAGE_DIR/bin/korsai$EXE" "$STAGE_DIR/bin/korsai-driver$EXE"; do
+for bin in "$TARGET_DIR"/release/{korsai,korsai-driver,cargo-korsai}"$EXE"; do
   if LC_ALL=C grep -aqF "$SYSROOT" "$bin"; then
-    echo "error: ${bin#"$OUT_DIR"/} embeds the build sysroot path $SYSROOT" >&2
+    echo "error: ${bin##*/} embeds the build sysroot path $SYSROOT" >&2
     leaks=1
   fi
 done
@@ -163,19 +165,29 @@ if [ "$leaks" -ne 0 ]; then
 fi
 echo "Host path check: no build sysroot or absolute rpath in the bundle."
 
-# 6. Pack the archive
-mkdir -p "$OUT_DIR"
-if [ "$WINDOWS" -eq 1 ]; then
-  (cd "$OUT_DIR" && 7z a -tzip -bd "${BUNDLE_NAME}.zip" "$BUNDLE_NAME" >/dev/null)
-else
-  tar -C "$OUT_DIR" -czf "$ARCHIVE" "$BUNDLE_NAME"
-fi
+# 6. Pack the archives. cargo-binstall installs the executables Cargo.toml declares and drops
+#    everything else, so its archive has nothing else, and cargo-korsai as a real file.
+BINSTALL_NAME="${BUNDLE_NAME}-binstall"
+rm -rf "${OUT_DIR:?}/$BINSTALL_NAME" "$OUT_DIR/$BINSTALL_NAME".*
+mkdir -p "$OUT_DIR/$BINSTALL_NAME"
+for bin in korsai korsai-driver cargo-korsai; do
+  cp "$TARGET_DIR/release/$bin$EXE" "$OUT_DIR/$BINSTALL_NAME/"
+done
+cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_LICENSES" "$OUT_DIR/$BINSTALL_NAME/"
 
-if command -v sha256sum >/dev/null 2>&1; then
-  (cd "$OUT_DIR" && sha256sum "${BUNDLE_NAME}.${ARCHIVE_EXT}" > "${BUNDLE_NAME}.${ARCHIVE_EXT}.sha256")
-else
-  (cd "$OUT_DIR" && shasum -a 256 "${BUNDLE_NAME}.${ARCHIVE_EXT}" > "${BUNDLE_NAME}.${ARCHIVE_EXT}.sha256")
-fi
+for name in "$BUNDLE_NAME" "$BINSTALL_NAME"; do
+  file="${name}.${ARCHIVE_EXT}"
+  if [ "$WINDOWS" -eq 1 ]; then
+    (cd "$OUT_DIR" && 7z a -tzip -bd "$file" "$name" >/dev/null)
+  else
+    tar -C "$OUT_DIR" -czf "$OUT_DIR/$file" "$name"
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$OUT_DIR" && sha256sum "$file" > "$file.sha256")
+  else
+    (cd "$OUT_DIR" && shasum -a 256 "$file" > "$file.sha256")
+  fi
+done
 
 echo "Bundle size: $(du -sh "$STAGE_DIR" | awk '{print $1}') unpacked, $(du -h "$ARCHIVE" | awk '{print $1}') compressed"
 # Only a breakdown to read: Windows has no lib/lib*, and du's complaint must not fail the build.

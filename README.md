@@ -50,6 +50,13 @@ curl -LsSf https://github.com/PfauLabs/korsai/releases/latest/download/install.s
 irm https://github.com/PfauLabs/korsai/releases/latest/download/install.ps1 | iex
 ```
 
+[`cargo binstall`](https://github.com/cargo-bins/cargo-binstall) installs the executables only, so `korsai setup` gets the compiler they need through `rustup` (korsai 0.18.0 or newer):
+
+```bash
+cargo binstall --git https://github.com/PfauLabs/korsai korsai
+korsai setup   # the pinned nightly, minimal profile; your default toolchain stays as it is
+```
+
 Run from any Cargo workspace root:
 
 ```bash

@@ -174,23 +174,30 @@ pub struct Active {
 }
 
 impl Active {
-    pub fn of(root: &Path, target: Option<&str>, all_features: bool) -> Self {
-        let mut rustc = Command::new(crate::facts::rustc_path());
+    /// # Errors
+    ///
+    /// Returns an error when rustc does not tell its `cfg`: without it, code that this
+    /// build leaves out would pass for compiled.
+    pub fn of(root: &Path, target: Option<&str>, all_features: bool) -> Result<Self, Error> {
+        let mut rustc = Command::new(crate::facts::rustc_path()?);
         rustc.current_dir(root).args(["--print", "cfg"]);
         if let Some(target) = target {
             rustc.args(["--target", target]);
         }
-        let set = rustc
+        let output = rustc
             .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map_or_else(BTreeSet::new, |output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .map(str::to_owned)
-                    .collect()
-            });
-        Self { set, all_features }
+            .map_err(|e| Error::io("failed to run rustc --print cfg", e))?;
+        if !output.status.success() {
+            return Err(Error::toolchain(format!(
+                "rustc --print cfg failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        let set = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        Ok(Self { set, all_features })
     }
 
     /// Whether the build leaves out code under `#[cfg(predicate)]`: the predicate is not

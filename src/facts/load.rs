@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cargo::{BuildFailure, CargoCheck, toml_string};
 use super::neighbours::{self, Neighbours};
-use super::toolchain::{cargo_path, find_driver, resolve_sysroot, tool_path};
+use super::toolchain::{HOST, cargo_path, find_driver, resolve_sysroot, tool_path};
 use crate::BUG_REPORT_URL;
 use crate::config::Configuration;
 use crate::diagnostic::Error;
@@ -680,7 +680,6 @@ fn query_resolved_crates(
     lockfile: &Path,
     configuration: &Configuration,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
-    const HOST: &str = env!("KORSAI_HOST");
     let resolved: ResolvedMetadata = run_cargo_metadata(cargo_bin, rustc_bin, |cmd| {
         cmd.current_dir(workspace_root).arg("--config").arg(format!(
             "resolver.lockfile-path={}",
