@@ -14,8 +14,8 @@ pub struct Location {
 impl Location {
     /// A finding about the name at `line` and `column`; the output measures where it ends.
     #[must_use]
-    pub fn at(file: String, line: u32, column: u32) -> Location {
-        Location {
+    pub fn at(file: String, line: u32, column: u32) -> Self {
+        Self {
             file,
             line,
             column,
@@ -25,8 +25,8 @@ impl Location {
 
     /// The start of `file`, for findings about a whole file.
     #[must_use]
-    pub fn file_start(file: String) -> Location {
-        Location::at(file, 1, 1)
+    pub fn file_start(file: String) -> Self {
+        Self::at(file, 1, 1)
     }
 }
 
@@ -164,21 +164,21 @@ impl Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::Cli(message)
-            | Error::Config(message)
-            | Error::Cargo(message)
-            | Error::Toolchain(message)
-            | Error::Fix(message)
-            | Error::Baseline(message) => f.write_str(message),
-            Error::Io { context, source } => write!(f, "{context}: {source}"),
-            Error::Toml {
+            Self::Cli(message)
+            | Self::Config(message)
+            | Self::Cargo(message)
+            | Self::Toolchain(message)
+            | Self::Fix(message)
+            | Self::Baseline(message) => f.write_str(message),
+            Self::Io { context, source } => write!(f, "{context}: {source}"),
+            Self::Toml {
                 source_name,
                 source,
             } => {
                 // `toml` ends its messages with a line break.
                 write!(f, "{source_name}: {}", source.to_string().trim_end())
             }
-            Error::Json { context, source } => write!(f, "{context}: {source}"),
+            Self::Json { context, source } => write!(f, "{context}: {source}"),
         }
     }
 }
@@ -186,15 +186,15 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Io { source, .. } => Some(source),
-            Error::Toml { source, .. } => Some(source),
-            Error::Json { source, .. } => Some(source),
-            Error::Cli(_)
-            | Error::Config(_)
-            | Error::Cargo(_)
-            | Error::Toolchain(_)
-            | Error::Fix(_)
-            | Error::Baseline(_) => None,
+            Self::Io { source, .. } => Some(source),
+            Self::Toml { source, .. } => Some(source),
+            Self::Json { source, .. } => Some(source),
+            Self::Cli(_)
+            | Self::Config(_)
+            | Self::Cargo(_)
+            | Self::Toolchain(_)
+            | Self::Fix(_)
+            | Self::Baseline(_) => None,
         }
     }
 }

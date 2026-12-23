@@ -248,7 +248,7 @@ struct Methods<'a> {
 }
 
 impl<'a> Methods<'a> {
-    fn new(program: &'a Program) -> Methods<'a> {
+    fn new(program: &'a Program) -> Self {
         Methods {
             forwarders: program
                 .forwarders

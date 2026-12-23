@@ -216,8 +216,8 @@ mod tests {
         assert_eq!(take_flags(&mut plain).unwrap(), None);
         assert_eq!(plain.len(), 2);
 
-        assert!(take_flags(&mut args(&["korsai-driver", "--korsai-typo"])).is_err());
-        assert!(take_flags(&mut args(&["korsai-driver", "--korsai-third-party=/"])).is_err());
+        take_flags(&mut args(&["korsai-driver", "--korsai-typo"])).unwrap_err();
+        take_flags(&mut args(&["korsai-driver", "--korsai-third-party=/"])).unwrap_err();
     }
 
     #[test]

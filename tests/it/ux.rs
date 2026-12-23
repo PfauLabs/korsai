@@ -1807,7 +1807,7 @@ impl Store {
 /// What `#[salsa::tracked]` and `#[salsa::db]` leave behind, without the proc macros: a function
 /// that a macro of another package writes under the given name, with the given body moved into
 /// a `const _` beside it.
-const FAKE_SALSA: &str = r"pub trait Database {}
+const FAKE_SALSA: &str = "pub trait Database {}
 
 pub trait Query<Db: ?Sized, Input> {
     type Output;

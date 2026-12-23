@@ -14,7 +14,7 @@ use rustc_middle::ty::adjustment::{Adjust, PointerCoercion};
 use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{
     self, AssocKind, Clause, GenericArgs, GenericParamDef, GenericParamDefKind, Ty, TyCtxt,
-    TypeVisitableExt, elaborate,
+    TypeVisitableExt as _, elaborate,
 };
 use rustc_span::Span;
 
@@ -49,7 +49,7 @@ struct At {
 }
 
 impl<'tcx> Instances<'tcx> {
-    pub fn new(production: bool) -> Instances<'tcx> {
+    pub fn new(production: bool) -> Self {
         Instances {
             production,
             fast_seen: HashSet::new(),

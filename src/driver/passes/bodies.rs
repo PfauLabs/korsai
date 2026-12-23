@@ -116,8 +116,8 @@ struct Frame {
 }
 
 impl Frame {
-    fn new() -> Frame {
-        Frame {
+    fn new() -> Self {
+        Self {
             exact: StableHash::new(),
             near: StableHash::new(),
             children: Vec::new(),
@@ -157,7 +157,7 @@ impl<'a, 'tcx> Fingerprint<'a, 'tcx> {
         tcx: TyCtxt<'tcx>,
         typeck: &'tcx TypeckResults<'tcx>,
         def_tokens: &'a mut HashMap<DefId, String>,
-    ) -> Fingerprint<'a, 'tcx> {
+    ) -> Self {
         Fingerprint {
             tcx,
             typeck,

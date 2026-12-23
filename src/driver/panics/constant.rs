@@ -61,7 +61,7 @@ pub fn input<'tcx>(
     let inputs = if receiver_only {
         &inputs[..inputs.len().min(1)]
     } else {
-        &inputs[..]
+        &*inputs
     };
     // A constant that is itself an `Option` or a `Result` is absent on purpose in some build (a
     // binary that one build leaves out): unwrapping it reports that build, which a check at

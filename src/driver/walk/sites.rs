@@ -37,7 +37,7 @@ impl<'tcx> Sites<'tcx> {
         paths: Rc<FilePathCache>,
         manifest_dir: &Path,
         module_files: BTreeSet<String>,
-    ) -> Sites<'tcx> {
+    ) -> Self {
         Sites {
             tcx,
             paths,

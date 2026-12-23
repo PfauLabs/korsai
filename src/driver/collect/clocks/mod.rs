@@ -55,7 +55,7 @@ pub struct Clocks<'a> {
 }
 
 impl<'a> Clocks<'a> {
-    pub fn new(scan: &'a CrateScan, models: &ActiveModels, test_unit: bool) -> Clocks<'a> {
+    pub fn new(scan: &'a CrateScan, models: &ActiveModels, test_unit: bool) -> Self {
         let fakeable_crates = models
             .time_in_test
             .fake

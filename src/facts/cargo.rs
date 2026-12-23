@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+use std::io::{BufRead as _, BufReader, IsTerminal as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -236,7 +236,7 @@ struct RustcDiagnostic {
     #[serde(default)]
     code: Option<DiagnosticCode>,
     #[serde(default)]
-    children: Vec<RustcDiagnostic>,
+    children: Vec<Self>,
     #[serde(default)]
     rendered: Option<String>,
 }

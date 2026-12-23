@@ -298,7 +298,7 @@ impl Merger {
                     self.program
                         .generic_params
                         .entry(param)
-                        .or_insert(ParamDecl {
+                        .or_insert_with(|| ParamDecl {
                             name: raw.name.clone(),
                             file,
                             line: raw.line,

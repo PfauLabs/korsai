@@ -7,7 +7,7 @@ use std::path::Path;
 
 use korsai::{Configuration, Report, check, parse};
 
-const CRYPTO_COMMON_SRC: &str = r"#[derive(Debug)]
+const CRYPTO_COMMON_SRC: &str = "#[derive(Debug)]
 pub struct InvalidLength;
 
 pub trait KeyInit: Sized {
@@ -15,7 +15,7 @@ pub trait KeyInit: Sized {
 }
 ";
 
-const DIGEST_SRC: &str = r"pub use crypto_common::{InvalidLength, KeyInit};
+const DIGEST_SRC: &str = "pub use crypto_common::{InvalidLength, KeyInit};
 
 pub mod core_api {
     use crypto_common::{InvalidLength, KeyInit};
@@ -30,7 +30,7 @@ pub mod core_api {
 }
 ";
 
-const HMAC_SRC: &str = r"use core::marker::PhantomData;
+const HMAC_SRC: &str = "use core::marker::PhantomData;
 pub use digest::KeyInit;
 
 pub struct HmacCore<D>(PhantomData<D>);
@@ -52,7 +52,7 @@ impl<D> KeyInit for SimpleHmac<D> {
 }
 ";
 
-const AES_GCM_SRC: &str = r"pub use crypto_common::{InvalidLength, KeyInit};
+const AES_GCM_SRC: &str = "pub use crypto_common::{InvalidLength, KeyInit};
 
 pub struct Aes256Gcm;
 
@@ -67,7 +67,7 @@ impl KeyInit for Aes256Gcm {
 }
 ";
 
-const HMAC_APP_SRC: &str = r"use crypto_common::KeyInit;
+const HMAC_APP_SRC: &str = "use crypto_common::KeyInit;
 
 pub fn good_hmac_alias(key: &[u8]) -> hmac::Hmac<()> {
     hmac::Hmac::<()>::new_from_slice(key).unwrap()
@@ -86,7 +86,7 @@ pub fn bad_generic<T: KeyInit>(key: &[u8]) -> T {
 }
 ";
 
-const SDK_SRC: &str = r"#[derive(Debug)]
+const SDK_SRC: &str = "#[derive(Debug)]
 pub struct CloseErr(pub u32);
 
 #[derive(Debug)]
@@ -146,7 +146,7 @@ pub fn sleep_ms(_ms: u64) {}
 pub fn sync_rpc() {}
 ";
 
-const SDK_APP_SRC: &str = r"pub fn use_sdk_infallible(x: u32) -> u32 {
+const SDK_APP_SRC: &str = "pub fn use_sdk_infallible(x: u32) -> u32 {
     my_sdk::always_ok(x).unwrap()
 }
 
@@ -225,7 +225,7 @@ now = ["my_sdk::Clock::now"]
 calls = ["my_sdk::sync_rpc"]
 "#;
 
-const EXTERNAL_DEMO_SRC: &str = r"fn trusted_init(x: u32) -> Result<u32, ()> {
+const EXTERNAL_DEMO_SRC: &str = "fn trusted_init(x: u32) -> Result<u32, ()> {
     Ok(x)
 }
 
@@ -450,7 +450,7 @@ fn external_model_file_invalidates_cache_and_reports_errors() {
     );
 }
 
-const GPUI_SRC: &str = r"pub mod app {
+const GPUI_SRC: &str = "pub mod app {
     pub mod entity_map {
         #[derive(Debug)]
         pub struct Released;

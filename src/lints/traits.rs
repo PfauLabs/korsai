@@ -209,7 +209,7 @@ struct Filled {
 }
 
 impl<'p> Uses<'p> {
-    fn new(program: &'p Program) -> Uses<'p> {
+    fn new(program: &'p Program) -> Self {
         let mut sites: HashMap<ItemId, Vec<&BoundSite>> = HashMap::new();
         for site in &program.bound_sites {
             sites.entry(site.trait_item).or_default().push(site);

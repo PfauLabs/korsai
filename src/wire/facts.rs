@@ -162,9 +162,8 @@ impl References {
 
 /// The entry of `table` that a reference names by `index`.
 pub(crate) fn entry<T>(table: &[T], index: u32) -> Option<&T> {
-    usize::try_from(index)
-        .ok()
-        .and_then(|index| table.get(index))
+    let index = usize::try_from(index).ok()?;
+    table.get(index)
 }
 
 /// A place in production code that panics on some input: `unwrap`, `expect`, indexing, a
@@ -627,7 +626,10 @@ pub struct RawBlockingCall {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own, not a state"
+)]
 pub struct RawTraitInfo {
     pub key: CanonicalKey,
     pub file: Option<String>,
@@ -643,7 +645,10 @@ pub struct RawTraitInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own, not a state"
+)]
 pub struct RawTraitImpl {
     pub impl_key: CanonicalKey,
     pub trait_key: CanonicalKey,

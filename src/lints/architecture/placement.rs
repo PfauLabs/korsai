@@ -73,9 +73,8 @@ fn check_impl(
     let tangled = tangled_with_type(program, graph, move_index, self_type, &holders);
     let block_refs = (!tangled).then(|| move_index.block_refs(program, &holders));
     let closes = |destination| {
-        block_refs
-            .as_ref()
-            .and_then(|block| move_index.move_closes_circle(&program.tree, destination, block))
+        let block = block_refs.as_ref()?;
+        move_index.move_closes_circle(&program.tree, destination, block)
     };
     let type_circle = closes(type_home);
     let placement = match trait_item {
@@ -378,7 +377,7 @@ pub fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
             edits,
             declarations: Vec::new(),
             lint: Lint::AccessorBesidePubField,
-            key: accessor_path.clone(),
+            key: accessor_path,
             message: format!(
                 "`{}` hands out the field `{bare}`, which its callers can already reach without it",
                 accessor.name

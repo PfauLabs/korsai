@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -148,9 +148,9 @@ struct Palette {
 }
 
 impl Palette {
-    fn new(color: bool) -> Palette {
+    fn new(color: bool) -> Self {
         let on = |code: &'static str| if color { code } else { "" };
-        Palette {
+        Self {
             bold: on("\x1b[1m"),
             bold_red: on("\x1b[1;31m"),
             bold_yellow: on("\x1b[1;33m"),
@@ -568,7 +568,7 @@ impl CachedFile {
             lines.push((offset, offset + content.len()));
             offset += segment.len();
         }
-        CachedFile { text, lines }
+        Self { text, lines }
     }
 
     fn line(&self, line_number: u32) -> Option<&str> {

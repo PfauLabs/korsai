@@ -29,7 +29,7 @@ use rustc_hir::{
     QPath, StmtKind, UnOp,
 };
 use rustc_middle::hir::nested_filter;
-use rustc_middle::ty::{self, Ty, TyCtxt, TypeVisitableExt, TypeckResults};
+use rustc_middle::ty::{self, Ty, TyCtxt, TypeVisitableExt as _, TypeckResults};
 use rustc_span::{BytePos, Span, sym};
 
 use korsai::models::schema::ActiveModels;
@@ -60,25 +60,25 @@ struct Term {
 }
 
 impl Term {
-    fn constant(value: i128) -> Term {
-        Term {
+    fn constant(value: i128) -> Self {
+        Self {
             base: Base::Zero,
             offset: value,
         }
     }
 
-    fn plus(mut self, value: i128) -> Option<Term> {
+    fn plus(mut self, value: i128) -> Option<Self> {
         self.offset = self.offset.checked_add(value)?;
         Some(self)
     }
 
-    fn minus(mut self, value: i128) -> Option<Term> {
+    fn minus(mut self, value: i128) -> Option<Self> {
         self.offset = self.offset.checked_sub(value)?;
         Some(self)
     }
 
     /// Whenever `self <= len`, `need <= len` too.
-    fn covers(&self, need: &Term) -> bool {
+    fn covers(&self, need: &Self) -> bool {
         self.base == need.base && need.offset <= self.offset
     }
 }
@@ -624,7 +624,7 @@ fn is_known_len_collection<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     match ty.peel_refs().kind() {
         ty::Slice(_) | ty::Array(..) => true,
         ty::Adt(adt, _) => {
-            crate::paths::is_std_crate(tcx, adt.did().krate)
+            paths::is_std_crate(tcx, adt.did().krate)
                 && matches!(
                     tcx.item_name(adt.did()).as_str(),
                     "Vec" | "VecDeque" | "HashSet" | "BTreeSet" | "HashMap" | "BTreeMap"
@@ -1167,7 +1167,7 @@ fn runs_until(tcx: TyCtxt<'_>, from: Span, site: &Expr<'_>) -> BytePos {
             _ => None,
         })
         .last()
-        .unwrap_or(site.span.lo())
+        .unwrap_or_else(|| site.span.lo())
 }
 
 /// What ratatui's `Layout::split` returns: one area for each constraint.

@@ -58,8 +58,8 @@ struct Uses {
 }
 
 impl Uses {
-    fn collect(program: &Program) -> Uses {
-        let mut uses = Uses::default();
+    fn collect(program: &Program) -> Self {
+        let mut uses = Self::default();
         for reference in &program.references {
             let Some(owner) = program.item(reference.item).map(|item| item.owner) else {
                 continue;

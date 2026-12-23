@@ -15,8 +15,8 @@ impl Severity {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
+            Self::Error => "error",
+            Self::Warning => "warning",
         }
     }
 }
@@ -36,13 +36,13 @@ pub enum Profile {
 }
 
 impl Profile {
-    pub const ALL: [Profile; 2] = [Profile::Slop, Profile::Architecture];
+    pub const ALL: [Self; 2] = [Self::Slop, Self::Architecture];
 
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            Profile::Slop => "slop",
-            Profile::Architecture => "architecture",
+            Self::Slop => "slop",
+            Self::Architecture => "architecture",
         }
     }
 
@@ -50,18 +50,18 @@ impl Profile {
     #[must_use]
     pub fn severity(self) -> Severity {
         match self {
-            Profile::Slop => Severity::Error,
-            Profile::Architecture => Severity::Warning,
+            Self::Slop => Severity::Error,
+            Self::Architecture => Severity::Warning,
         }
     }
 
     /// Reads a profile name; `all` stands for every profile.
     #[must_use]
-    pub fn parse(name: &str) -> Option<&'static [Profile]> {
+    pub fn parse(name: &str) -> Option<&'static [Self]> {
         match name {
-            "all" => Some(&Profile::ALL),
-            "slop" => Some(&[Profile::Slop]),
-            "architecture" => Some(&[Profile::Architecture]),
+            "all" => Some(&Self::ALL),
+            "slop" => Some(&[Self::Slop]),
+            "architecture" => Some(&[Self::Architecture]),
             _ => None,
         }
     }
@@ -248,7 +248,7 @@ impl Lint {
     }
 
     #[must_use]
-    pub fn parse(name: &str) -> Option<Lint> {
+    pub fn parse(name: &str) -> Option<Self> {
         RULES
             .iter()
             .find(|rule| rule.name == name)
@@ -264,20 +264,20 @@ impl Lint {
     pub fn holds_on_partial_facts(self) -> bool {
         matches!(
             self,
-            Lint::ModuleCycle
-                | Lint::WideDirectory
-                | Lint::SilentError
-                | Lint::BlockingInAsync
-                | Lint::StringlyError
-                | Lint::StringlyMatchedError
-                | Lint::LogAndSwallow
-                | Lint::ErrorSourceErasure
-                | Lint::DetachedFallibleTask
-                | Lint::HeldAcrossAwait
-                | Lint::BoolLiteralArgument
-                | Lint::DuplicateBody
-                | Lint::UntypedJson
-                | Lint::UnwrapOnLookup
+            Self::ModuleCycle
+                | Self::WideDirectory
+                | Self::SilentError
+                | Self::BlockingInAsync
+                | Self::StringlyError
+                | Self::StringlyMatchedError
+                | Self::LogAndSwallow
+                | Self::ErrorSourceErasure
+                | Self::DetachedFallibleTask
+                | Self::HeldAcrossAwait
+                | Self::BoolLiteralArgument
+                | Self::DuplicateBody
+                | Self::UntypedJson
+                | Self::UnwrapOnLookup
         )
     }
 }

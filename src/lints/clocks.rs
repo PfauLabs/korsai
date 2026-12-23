@@ -54,7 +54,7 @@ struct ClockGraph<'a> {
 }
 
 impl<'a> ClockGraph<'a> {
-    fn build(program: &'a Program) -> ClockGraph<'a> {
+    fn build(program: &'a Program) -> Self {
         let incoming = build_incoming_calls(program);
         let mut paused: HashSet<ItemId> = HashSet::new();
         let mut skipped: HashSet<ItemId> = HashSet::new();

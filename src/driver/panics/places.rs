@@ -350,29 +350,29 @@ pub struct Place {
 }
 
 impl Place {
-    pub fn of(expr: &Expr<'_>) -> Option<Place> {
+    pub fn of(expr: &Expr<'_>) -> Option<Self> {
         match expr.kind {
             ExprKind::Path(QPath::Resolved(None, path)) => match path.res {
-                Res::Local(local) => Some(Place {
+                Res::Local(local) => Some(Self {
                     local,
                     fields: Vec::new(),
                 }),
                 _ => None,
             },
             ExprKind::Field(base, field) => {
-                let mut place = Place::of(base)?;
+                let mut place = Self::of(base)?;
                 place.fields.push(field.name);
                 Some(place)
             }
             ExprKind::AddrOf(_, _, inner)
             | ExprKind::Unary(UnOp::Deref, inner)
-            | ExprKind::DropTemps(inner) => Place::of(inner),
+            | ExprKind::DropTemps(inner) => Self::of(inner),
             _ => None,
         }
     }
 
     /// One place contains the other, so a change through one can change the other.
-    pub fn overlaps(&self, other: &Place) -> bool {
+    pub fn overlaps(&self, other: &Self) -> bool {
         self.local == other.local && self.fields.iter().zip(&other.fields).all(|(a, b)| a == b)
     }
 }
@@ -462,7 +462,7 @@ fn wrapped_field<'tcx>(
             if !wrapper.is_struct() {
                 return None;
             }
-            let [field] = &wrapper.non_enum_variant().fields.raw[..] else {
+            let [field] = &*wrapper.non_enum_variant().fields.raw else {
                 return None;
             };
             let held = field.ty(tcx, args).skip_normalization();

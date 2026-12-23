@@ -9,7 +9,7 @@ use rustc_hir::{
 };
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{
-    self, GenericArgKind, GenericArgs, Instance, Ty, TyCtxt, TypeVisitableExt, TypeckResults,
+    self, GenericArgKind, GenericArgs, Instance, Ty, TyCtxt, TypeVisitableExt as _, TypeckResults,
 };
 use rustc_span::{BytePos, ExpnData, ExpnKind, Ident, MacroKind, Span};
 
@@ -399,14 +399,14 @@ pub fn has_local_use_in_tail<'tcx>(
 /// The trait that `did` belongs to, whether `did` is the trait item itself or an impl item.
 pub fn assoc_trait(tcx: TyCtxt<'_>, did: DefId) -> Option<DefId> {
     tcx.trait_of_assoc(did).or_else(|| {
-        tcx.trait_item_of(did)
-            .and_then(|item| tcx.trait_of_assoc(item))
+        let item = tcx.trait_item_of(did)?;
+        tcx.trait_of_assoc(item)
     })
 }
 
 /// Whether `ret_ty` is `Self` or `&mut Self` (rejecting `&Self`), matching `self_base` by ADT or
 /// generic type parameter index.
-pub fn returns_self_or_mut_self<'tcx>(self_base: ty::Ty<'tcx>, ret_ty: ty::Ty<'tcx>) -> bool {
+pub fn returns_self_or_mut_self<'tcx>(self_base: Ty<'tcx>, ret_ty: Ty<'tcx>) -> bool {
     let out_base = match ret_ty.kind() {
         ty::Ref(_, inner, hir::Mutability::Mut) => inner,
         ty::Ref(..) => return false,

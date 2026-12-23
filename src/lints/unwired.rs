@@ -336,8 +336,8 @@ struct Groups {
 }
 
 impl Groups {
-    fn new(program: &Program) -> Groups {
-        Groups {
+    fn new(program: &Program) -> Self {
+        Self {
             parent: program.iter_items().map(|(id, _)| id).collect(),
         }
     }

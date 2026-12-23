@@ -376,7 +376,7 @@ fn tangle_ignores_same_module_private_free_helpers() {
     // module (9 Graph members total, but only 4 non-helper members <= HELD_IN_MIND).
     fs::write(
         src.join("cap.rs"),
-        r"pub struct CapHandle { id: usize }
+        "pub struct CapHandle { id: usize }
 pub struct Promised { id: usize }
 pub struct PromiseAnchor { id: usize }
 pub struct DynCancelGuard { id: usize }
@@ -457,7 +457,7 @@ fn tangle_prefers_cross_module_edge_over_private_helper() {
     .unwrap();
     fs::write(
         src.join("alpha.rs"),
-        r"use crate::beta::Beta;
+        "use crate::beta::Beta;
 pub struct Alpha { pub n: usize }
 impl Alpha {
     pub fn talk(&mut self, beta: &mut Beta) -> usize {
@@ -472,7 +472,7 @@ fn alpha_helper(a: &mut Alpha) -> usize { a.a1() }
     .unwrap();
     fs::write(
         src.join("beta.rs"),
-        r"use crate::alpha::Alpha;
+        "use crate::alpha::Alpha;
 pub struct Beta { pub n: usize }
 impl Beta {
     pub fn ping(&mut self, alpha: &mut Alpha) -> usize { self.n += 1; alpha.a1() + alpha.a2() }
@@ -1009,7 +1009,7 @@ fn stringly_error_catches_pub_string_errors_including_async_and_aliases() {
     let src = root.join("src");
     fs::write(
         src.join("lib.rs"),
-        r"pub type StrResult<T> = Result<T, &'static str>;
+        "pub type StrResult<T> = Result<T, &'static str>;
 
 pub struct DomainErr;
 
@@ -1236,7 +1236,7 @@ fn legacy_cycles_tangles_and_field_leak_refinements() {
     let src = root.join("src");
     fs::write(
         src.join("lib.rs"),
-        r"pub mod error;
+        "pub mod error;
 pub mod fmt;
 pub mod peer;
 pub mod parser;
@@ -1258,7 +1258,7 @@ pub fn entry() -> usize {
     .unwrap();
     fs::write(
         src.join("error.rs"),
-        r"pub struct ErrBox {
+        "pub struct ErrBox {
     code: u32,
 }
 
@@ -1281,7 +1281,7 @@ impl ErrBox {
     .unwrap();
     fs::write(
         src.join("peer.rs"),
-        r"pub struct Finder { needle: Vec<u8>, pos: usize }
+        "pub struct Finder { needle: Vec<u8>, pos: usize }
 impl Finder {
     pub fn new(needle: Vec<u8>) -> Self { Self { needle, pos: 0 } }
     pub fn step(&mut self) -> usize { self.pos += 1; self.pos }
@@ -1295,7 +1295,7 @@ pub fn inspect_peer() -> usize {
     .unwrap();
     fs::write(
         src.join("parser.rs"),
-        r"pub fn f0(n: u32) -> u32 { if n == 0 { 0 } else { f1(n - 1) } }
+        "pub fn f0(n: u32) -> u32 { if n == 0 { 0 } else { f1(n - 1) } }
 pub fn f1(n: u32) -> u32 { if n == 0 { 1 } else { f2(n - 1) } }
 pub fn f2(n: u32) -> u32 { if n == 0 { 2 } else { f3(n - 1) } }
 pub fn f3(n: u32) -> u32 { if n == 0 { 3 } else { f4(n - 1) } }
@@ -1313,7 +1313,7 @@ pub fn f7(n: u32) -> u32 { if n == 0 { 7 } else { f0(n - 1) } }
     .unwrap();
     fs::write(
         src.join("registry.rs"),
-        r"use crate::source::Source;
+        "use crate::source::Source;
 pub struct Registry { count: usize }
 impl Registry {
     pub fn new() -> Self { Self { count: 0 } }
@@ -1336,7 +1336,7 @@ fn generated_header_block_doc_and_unix_epoch_nonce_refinements() {
     let src = root.join("src");
     fs::write(
         src.join("lib.rs"),
-        r"pub mod generated;
+        "pub mod generated;
 pub mod doc_heavy;
 
 pub fn entry() -> usize {
@@ -2088,7 +2088,7 @@ fn exclude_and_setup_target_options() {
         configuration.target.as_deref(),
         Some("wasm32-unknown-unknown")
     );
-    assert!(korsai::parse(args("setup somewhere")).is_err());
+    korsai::parse(args("setup somewhere")).unwrap_err();
 }
 
 mod models;
@@ -3625,7 +3625,7 @@ const SILENT_ERROR_VENDOR_STUBS: &[(&str, &str, &str)] = &[
     (
         "vendor/chrono",
         "chrono",
-        r"pub struct OutOfRangeError;
+        "pub struct OutOfRangeError;
 pub struct TimeDelta;
 impl TimeDelta {
     pub fn to_std(&self) -> Result<std::time::Duration, OutOfRangeError> {
@@ -3637,7 +3637,7 @@ impl TimeDelta {
     (
         "vendor/rustls",
         "rustls",
-        r"pub mod crypto {
+        "pub mod crypto {
     pub struct CryptoProvider;
     impl CryptoProvider {
         pub fn install_default(self) -> Result<(), std::sync::Arc<Self>> {
@@ -3650,7 +3650,7 @@ impl TimeDelta {
     (
         "vendor/tracing_subscriber",
         "tracing_subscriber",
-        r"pub mod filter {
+        "pub mod filter {
     pub struct FromEnvError;
     pub struct EnvFilter;
     impl EnvFilter {
@@ -3667,7 +3667,7 @@ impl TimeDelta {
     (
         "vendor/log",
         "log",
-        r"#[macro_export]
+        "#[macro_export]
 macro_rules! info {
     ($($arg:tt)*) => {{ let _ = format_args!($($arg)*); }};
 }
@@ -4240,7 +4240,7 @@ pub async fn prod_real_issues(h: &mut state::Holder, v: &[u8]) -> u8 {
 }
 "#;
 
-const DEV_ONLY_APP_SRC: &str = r"pub async fn run(v: &[u8]) -> (usize, u8) {
+const DEV_ONLY_APP_SRC: &str = "pub async fn run(v: &[u8]) -> (usize, u8) {
     let mut h = core_lib::state::Holder::new();
     let _ = h.bump();
     (
@@ -4471,7 +4471,7 @@ async fn ungated_test_keeps_mixed_helper_reported() {
     );
 }
 
-const SIG_CORE_INV_SRC: &str = r"pub trait Market {
+const SIG_CORE_INV_SRC: &str = "pub trait Market {
     fn px(&self) -> u64;
 }
 
@@ -4547,7 +4547,7 @@ mod tests {
 }
 ";
 
-const SIG_LENDING_APP_SRC: &str = r"struct Live {
+const SIG_LENDING_APP_SRC: &str = "struct Live {
     v: u64,
 }
 
@@ -4814,7 +4814,7 @@ fn panic_reachable_local_proofs_batch() {
     );
 }
 
-const TARGETED_PLAN_SRC: &str = r"pub(crate) struct Plan {
+const TARGETED_PLAN_SRC: &str = "pub(crate) struct Plan {
     pub(super) hidden: u32,
     pub(super) same: u32,
 }
@@ -4838,7 +4838,7 @@ impl Plan {
 }
 ";
 
-const TARGETED_CHILD_SRC: &str = r"use std::sync::Mutex;
+const TARGETED_CHILD_SRC: &str = "use std::sync::Mutex;
 
 #[derive(Clone, Copy)]
 pub struct Pulse(u32);
@@ -5093,7 +5093,7 @@ fn higher_ranked_fn_ptr_and_dyn_fn_do_not_ice() {
     .unwrap();
     fs::write(
         root.join("src/owner.rs"),
-        r"use std::cell::Cell;
+        "use std::cell::Cell;
 
 pub struct JoinRequest<'a> {
     pub name: &'a str,
@@ -5133,7 +5133,7 @@ impl Handlers {
     .unwrap();
     fs::write(
         root.join("src/lib.rs"),
-        r"pub mod owner;
+        "pub mod owner;
 
 pub fn run(handlers: &owner::Handlers) {
     let _ = handlers.secret();
@@ -5161,7 +5161,7 @@ pub fn run(handlers: &owner::Handlers) {
     );
 }
 
-const SHIM_BASE_SRC: &str = r"#[derive(Default, Clone, Copy)]
+const SHIM_BASE_SRC: &str = "#[derive(Default, Clone, Copy)]
 pub struct FieldTarget;
 #[derive(Default, Clone, Copy)]
 pub struct ConstTarget;
@@ -5244,7 +5244,7 @@ pub type CommentedCfg = base::CommentedTarget;
 // pub type CommentedCfg = base::Native;
 "#;
 
-const SHIM_APP_SRC: &str = r"use base::TwoPathsTarget as DirectTwo;
+const SHIM_APP_SRC: &str = "use base::TwoPathsTarget as DirectTwo;
 use facade::{
     CommentedCfg, DEFAULT_CFG, DualPlugin, FieldAlias, LoneCfg, Plugin, ServerSelector, Service,
     TraitAlias, TwoPathsTarget, UseSelector, WithPrivate,
@@ -5322,7 +5322,7 @@ fn shim_reexport_counts_pub_fields_consts_and_traits_and_skips_cfg_siblings() {
     );
 }
 
-const TRACING_STUB_SRC: &str = r"use core::marker::PhantomData;
+const TRACING_STUB_SRC: &str = "use core::marker::PhantomData;
 
 pub mod span {
     use core::marker::PhantomData;
@@ -5353,7 +5353,7 @@ pub mod span {
 pub use span::Span;
 ";
 
-const LOCK_API_STUB_SRC: &str = r"use core::marker::PhantomData;
+const LOCK_API_STUB_SRC: &str = "use core::marker::PhantomData;
 
 pub struct MutexGuard<'a, T>(PhantomData<&'a T>);
 impl<T> Drop for MutexGuard<'_, T> {
@@ -5367,7 +5367,7 @@ impl<T> Mutex<T> {
 }
 ";
 
-const HELD_AWAIT_APP_SRC: &str = r"use std::cell::RefCell;
+const HELD_AWAIT_APP_SRC: &str = "use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Mutex, RwLock};
@@ -5559,7 +5559,7 @@ fn held_across_await_catches_guards_and_respects_drops_and_models() {
     );
 }
 
-const MADSIM_STUB_SRC: &str = r"
+const MADSIM_STUB_SRC: &str = "
 pub use madsim_macros::test;
 
 pub mod runtime {
@@ -5577,7 +5577,7 @@ pub mod runtime {
 }
 ";
 
-const MADSIM_APP_SRC: &str = r"
+const MADSIM_APP_SRC: &str = "
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -5930,7 +5930,7 @@ fn tab_indented_lines_align_diagnostic_columns_and_underlines() {
     );
 }
 
-const SERDE_JSON_STUB_SRC: &str = r"
+const SERDE_JSON_STUB_SRC: &str = "
 pub enum Value {
     Null,
     Bool(bool),
@@ -6431,7 +6431,7 @@ fn panic_reach_keys_in(edition: &str, name: &str, src: &str) -> BTreeSet<String>
     panic_reports(root).into_iter().map(|d| d.key).collect()
 }
 
-const TRAIT_CONSTANTS_SRC: &str = r"
+const TRAIT_CONSTANTS_SRC: &str = "
 pub trait Sized4 {
     const N: usize = 4;
 }
@@ -6489,7 +6489,7 @@ fn panic_reachable_trait_constants_follow_the_implementation() {
     );
 }
 
-const RANGE_CALLS_SRC: &str = r"
+const RANGE_CALLS_SRC: &str = "
 use std::ops::RangeInclusive;
 
 fn backwards(high: usize, low: usize) -> RangeInclusive<usize> {
@@ -6519,7 +6519,7 @@ fn panic_reachable_reads_only_range_literals() {
     );
 }
 
-const STALE_LOCALS_SRC: &str = r"
+const STALE_LOCALS_SRC: &str = "
 pub fn bad_length_read_before_truncate(v: &mut Vec<u8>) -> usize {
     let n = v.len();
     v.truncate(1);
@@ -6572,7 +6572,7 @@ fn panic_reachable_locals_hold_the_value_of_their_let() {
     );
 }
 
-const SATURATING_SRC: &str = r"
+const SATURATING_SRC: &str = "
 pub fn bad_saturated_index(v: &[u8], i: usize) -> u8 {
     if i <= v.len() { v[i.saturating_sub(1)] } else { 0 }
 }
@@ -6939,7 +6939,7 @@ fn panic_reachable_reports_lookups_when_it_runs_alone() {
     );
 }
 
-const ARITHMETIC_BOUNDS_SRC: &str = r"
+const ARITHMETIC_BOUNDS_SRC: &str = "
 pub struct Buffer {
     bytes: Vec<u8>,
 }
@@ -7602,7 +7602,7 @@ fn write_ws_file(root: &Path, rel: &str, content: &str) {
     fs::write(path, content).unwrap();
 }
 
-const RAYON_CORE_STUB_SRC: &str = r"
+const RAYON_CORE_STUB_SRC: &str = "
 pub mod spawn {
     pub fn spawn<F: FnOnce() + Send + 'static>(f: F) { f(); }
     pub fn spawn_fifo<F: FnOnce() + Send + 'static>(f: F) { f(); }
@@ -7782,7 +7782,7 @@ fn blocking_in_async_ignores_async_like_sync_preamble() {
     write_ws_file(
         &root,
         "src/lib.rs",
-        r"use std::future::Future;
+        "use std::future::Future;
 use std::pin::Pin;
 
 fn sync_read_helper(path: &str) -> usize {
@@ -7842,7 +7842,7 @@ pub async fn bad_async_caller_of_preamble(path: &str) -> usize {
     );
 }
 
-const WALKDIR_STUB_SRC: &str = r"pub struct DirEntry;
+const WALKDIR_STUB_SRC: &str = "pub struct DirEntry;
 pub struct WalkDir;
 pub struct IntoIter;
 
@@ -7864,7 +7864,7 @@ impl Iterator for IntoIter {
 }
 ";
 
-const GLOBWALK_STUB_SRC: &str = r"pub struct GlobWalker;
+const GLOBWALK_STUB_SRC: &str = "pub struct GlobWalker;
 pub struct GlobWalkerBuilder;
 
 impl GlobWalkerBuilder {
@@ -8045,7 +8045,7 @@ fn blocking_in_async_catches_std_io_handles_net_and_walk_models() {
     );
 }
 
-const GPUI_SCHEDULER_STUB_SRC: &str = r"pub struct Task<R>(pub Option<R>);
+const GPUI_SCHEDULER_STUB_SRC: &str = "pub struct Task<R>(pub Option<R>);
 
 impl<R> Task<R> {
     pub fn detach(self) {}
@@ -8287,7 +8287,7 @@ fn held_across_await_catches_tokio_watch_ref() {
     write_ws_file(
         &root,
         "stubs/tokio/src/lib.rs",
-        r"pub mod sync {
+        "pub mod sync {
     pub mod watch {
         use std::ops::Deref;
 
@@ -8318,7 +8318,7 @@ fn held_across_await_catches_tokio_watch_ref() {
     write_ws_file(
         &root,
         "app/src/lib.rs",
-        r"use tokio::sync::watch::Receiver;
+        "use tokio::sync::watch::Receiver;
 
 async fn yield_now() {}
 
@@ -8730,7 +8730,8 @@ pub fn bad_pub_reaches_doc_hidden() {
 }
 "#;
 
-const AUDIT_BATCH_5_LOOKUP_PROOFS_SRC: &str = r"use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+const AUDIT_BATCH_5_LOOKUP_PROOFS_SRC: &str =
+    "use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 // ---- positive cases (must NOT be flagged) ----
 
@@ -9273,7 +9274,7 @@ fn write_non_cargo_workspace(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     fs::write(root.join("korsai.toml"), "profile = \"slop\"\n").unwrap();
     fs::write(
         root.join("crates/core_lib/src/lib.rs"),
-        r"
+        "
 pub fn used_by_app() -> usize {
     42
 }
@@ -9692,7 +9693,7 @@ fn discovering_driver_finds_own_crates_and_test_targets() {
     )
     .unwrap();
     let result = korsai::check(&Configuration {
-        root: root.clone(),
+        root,
         facts_manifest: Some(manifest),
         ..Configuration::default()
     })
@@ -10063,7 +10064,7 @@ fn macro_expanded_guards_tasks_and_derives_do_not_leak_while_user_code_stays_che
         BTreeSet::from(["app::WasmState::bad_user_spawn_under_attr".to_owned()])
     );
 
-    let blocking: BTreeSet<String> = reports(root.clone(), "blocking-in-async")
+    let blocking: BTreeSet<String> = reports(root, "blocking-in-async")
         .into_iter()
         .map(|d| d.key)
         .collect();

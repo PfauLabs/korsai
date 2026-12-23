@@ -9,9 +9,9 @@ check: fmt clippy test dogfood
 fmt:
     cargo fmt --check
 
-# Clippy pedantic with warnings denied
+# Clippy with the lints of Cargo.toml, warnings denied
 clippy:
-    cargo clippy --all-targets --locked -- -D warnings -W clippy::pedantic
+    cargo clippy --all-targets --locked -- -D warnings
 
 # Unit and fixture tests
 test:

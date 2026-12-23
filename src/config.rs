@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::io::IsTerminal;
+use std::io::IsTerminal as _;
 use std::path::PathBuf;
 
 use lexopt::prelude::*;
@@ -95,9 +95,9 @@ impl Color {
     #[must_use]
     pub fn enabled(self) -> bool {
         match self {
-            Color::Always => true,
-            Color::Never => false,
-            Color::Auto => {
+            Self::Always => true,
+            Self::Never => false,
+            Self::Auto => {
                 std::io::stdout().is_terminal()
                     && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
             }

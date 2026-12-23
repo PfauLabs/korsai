@@ -15,7 +15,9 @@ use rustc_hir::{
     QPath, Stmt, StmtKind, UnOp,
 };
 use rustc_middle::ty::adjustment::{Adjust, DerefAdjustKind};
-use rustc_middle::ty::{self, GenericParamDefKind, Ty, TyCtxt, TypeVisitableExt, TypeckResults};
+use rustc_middle::ty::{
+    self, GenericParamDefKind, Ty, TyCtxt, TypeVisitableExt as _, TypeckResults,
+};
 use rustc_span::edition::Edition;
 use rustc_span::{Span, sym};
 

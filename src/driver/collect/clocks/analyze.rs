@@ -352,10 +352,11 @@ fn is_bounded_poll_loop<'tcx>(
 
 fn loop_body_expr<'tcx>(block: &'tcx Block<'tcx>) -> Option<&'tcx Expr<'tcx>> {
     block.expr.or_else(|| {
-        block.stmts.last().and_then(|stmt| match stmt.kind {
+        let stmt = block.stmts.last()?;
+        match stmt.kind {
             StmtKind::Semi(expr) | StmtKind::Expr(expr) => Some(expr),
             _ => None,
-        })
+        }
     })
 }
 

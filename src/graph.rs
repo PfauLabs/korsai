@@ -30,7 +30,7 @@ pub struct Use {
 }
 
 impl Graph {
-    pub fn new(program: &Program) -> Graph {
+    pub fn new(program: &Program) -> Self {
         let (things, thing_of) = things(program);
         let uses = uses(program, &thing_of);
         let mut knows: Vec<Vec<usize>> = vec![Vec::new(); things.len()];
@@ -64,7 +64,7 @@ impl Graph {
                 }
             }
         }
-        Graph {
+        Self {
             things,
             thing_of,
             uses,
@@ -281,8 +281,8 @@ fn lower(visits: &mut [Option<Visit>], node: usize, reached: usize) {
 }
 
 impl ThingId {
-    fn new(index: usize) -> ThingId {
-        ThingId(u32::try_from(index).unwrap_or(u32::MAX))
+    fn new(index: usize) -> Self {
+        Self(u32::try_from(index).unwrap_or(u32::MAX))
     }
 
     fn index(self) -> usize {
@@ -291,8 +291,8 @@ impl ThingId {
 }
 
 impl TangleId {
-    fn new(index: usize) -> TangleId {
-        TangleId(u32::try_from(index).unwrap_or(u32::MAX))
+    fn new(index: usize) -> Self {
+        Self(u32::try_from(index).unwrap_or(u32::MAX))
     }
 
     pub fn index(self) -> usize {

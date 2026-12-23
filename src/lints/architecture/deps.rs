@@ -51,8 +51,8 @@ struct Uses {
 }
 
 impl Uses {
-    fn collect(program: &Program) -> Uses {
-        let mut uses = Uses::default();
+    fn collect(program: &Program) -> Self {
+        let mut uses = Self::default();
         let tree = &program.tree;
         let at = |file: FileId, line: u32, column: u32| {
             Some(Location::at(program.file(file)?.path.clone(), line, column))
@@ -165,7 +165,7 @@ struct Reach {
 }
 
 impl Reach {
-    fn collect(program: &Program) -> Reach {
+    fn collect(program: &Program) -> Self {
         let mut edges: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
         let mut prod_refs_out: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
         let mut prod_refs_in: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
@@ -209,7 +209,7 @@ impl Reach {
                 }
             }
         }
-        Reach {
+        Self {
             edges,
             prod_refs_out,
             prod_refs_in,

@@ -4,7 +4,7 @@ use rustc_hir::def::{DefKind, Res};
 use rustc_hir::{
     BinOpKind, BindingMode, ByRef, Expr, ExprKind, HirId, Mutability, Node, PatKind, UnOp,
 };
-use rustc_middle::ty::{self, ScalarInt, Ty, TyCtxt, TypeVisitableExt, TypeckResults};
+use rustc_middle::ty::{self, ScalarInt, Ty, TyCtxt, TypeVisitableExt as _, TypeckResults};
 use rustc_span::DUMMY_SP;
 
 use korsai::models::schema::ActiveModels;
@@ -1180,7 +1180,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
         };
         let bits = int
             .bit_width()
-            .unwrap_or(self.tcx.data_layout.pointer_size().bits());
+            .unwrap_or_else(|| self.tcx.data_layout.pointer_size().bits());
         Some(u128::MAX >> (129 - bits))
     }
 
@@ -1280,7 +1280,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
         };
         Some(
             uint.bit_width()
-                .unwrap_or(self.tcx.data_layout.pointer_size().bits()),
+                .unwrap_or_else(|| self.tcx.data_layout.pointer_size().bits()),
         )
     }
 
@@ -1395,7 +1395,7 @@ fn forwarded_len<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<u128> {
         if !adt.is_struct() {
             return None;
         }
-        let [field] = &adt.non_enum_variant().fields.raw[..] else {
+        let [field] = &*adt.non_enum_variant().fields.raw else {
             return None;
         };
         let mut impls = tcx

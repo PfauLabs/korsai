@@ -6,9 +6,9 @@ use rustc_hir::{
     self as hir, BindingMode, ByRef, Expr, ExprKind, HirId, MatchSource, Mutability, Node, Pat,
     PatKind, QPath, UnOp,
 };
-use rustc_infer::infer::TyCtxtInferExt;
-use rustc_middle::ty::{self, Ty, TyCtxt, TypeVisitableExt, TypeckResults};
-use rustc_trait_selection::infer::InferCtxtExt;
+use rustc_infer::infer::TyCtxtInferExt as _;
+use rustc_middle::ty::{self, Ty, TyCtxt, TypeVisitableExt as _, TypeckResults};
+use rustc_trait_selection::infer::InferCtxtExt as _;
 
 use korsai::wire::WireAccess;
 

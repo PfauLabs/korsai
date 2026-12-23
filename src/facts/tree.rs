@@ -29,12 +29,12 @@ pub struct Tree {
 
 impl Default for Tree {
     fn default() -> Self {
-        Tree::new()
+        Self::new()
     }
 }
 
 impl Tree {
-    pub fn new() -> Tree {
+    pub fn new() -> Self {
         let root = Node {
             name: String::new(),
             kind: NodeKind::Workspace,
@@ -44,7 +44,7 @@ impl Tree {
             package: None,
             in_test: false,
         };
-        Tree {
+        Self {
             nodes: vec![root],
             children: vec![FxHashMap::default()],
         }
@@ -193,7 +193,8 @@ impl Tree {
     }
 
     pub fn package_of(&self, id: NodeId) -> Option<NodeId> {
-        self.node(id).and_then(|node| node.package)
+        let node = self.node(id)?;
+        node.package
     }
 
     pub fn is_test(&self, id: NodeId) -> bool {
