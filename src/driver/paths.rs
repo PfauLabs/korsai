@@ -80,8 +80,8 @@ fn item_modules(tcx: TyCtxt<'_>, def_id: DefId) -> Vec<Symbol> {
 }
 
 impl DefPath {
-    fn of(tcx: TyCtxt<'_>, def_id: DefId, krate: Symbol, name: Symbol) -> DefPath {
-        DefPath {
+    fn of(tcx: TyCtxt<'_>, def_id: DefId, krate: Symbol, name: Symbol) -> Self {
+        Self {
             krate,
             name,
             owner: owner_name(tcx, def_id),
@@ -92,8 +92,8 @@ impl DefPath {
     /// Synthetic path for a method `method_name` invoked on a concrete `Self` ADT `adt_did`
     /// (e.g. `<hmac::Hmac<Sha256> as crypto_common::KeyInit>::new_from_slice` viewed as
     /// `hmac::Hmac::new_from_slice`).
-    fn on_self_adt(tcx: TyCtxt<'_>, adt_did: DefId, method_name: Symbol) -> DefPath {
-        DefPath {
+    fn on_self_adt(tcx: TyCtxt<'_>, adt_did: DefId, method_name: Symbol) -> Self {
+        Self {
             krate: tcx.crate_name(adt_did.krate),
             name: method_name,
             owner: Some(tcx.item_name(adt_did)),

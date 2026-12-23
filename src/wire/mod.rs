@@ -289,13 +289,13 @@ impl TargetKind {
     #[must_use]
     pub fn segment(self) -> Option<&'static str> {
         match self {
-            TargetKind::Lib => None,
-            TargetKind::Bin => Some("bin"),
-            TargetKind::BuildScript => Some("build-script"),
-            TargetKind::Example => Some("example"),
-            TargetKind::Test => Some("test"),
-            TargetKind::Bench => Some("bench"),
-            TargetKind::Other => Some("target"),
+            Self::Lib => None,
+            Self::Bin => Some("bin"),
+            Self::BuildScript => Some("build-script"),
+            Self::Example => Some("example"),
+            Self::Test => Some("test"),
+            Self::Bench => Some("bench"),
+            Self::Other => Some("target"),
         }
     }
 }

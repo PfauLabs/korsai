@@ -14,12 +14,12 @@ use korsai::wire::EditedSources;
 pub struct EditedFiles(Arc<HashMap<PathBuf, String>>);
 
 impl EditedFiles {
-    pub fn new(root: &Path, edits: &EditedSources) -> EditedFiles {
+    pub fn new(root: &Path, edits: &EditedSources) -> Self {
         let files = edits
             .iter()
             .map(|(file, text)| (root.join(file), text.to_owned()))
             .collect();
-        EditedFiles(Arc::new(files))
+        Self(Arc::new(files))
     }
 
     pub fn is_empty(&self) -> bool {

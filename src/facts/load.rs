@@ -706,14 +706,14 @@ fn query_resolved_crates(
     })?;
     let mut crates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for pkg in resolved.packages {
-        let pkg_key = crate::models::normalize_crate_name(&pkg.name);
+        let pkg_key = normalize_crate_name(&pkg.name);
         crates
             .entry(pkg_key)
             .or_default()
             .insert(pkg.version.clone());
         for target in pkg.targets {
             if is_lib(&target.kind) {
-                let lib_key = crate::models::normalize_crate_name(&target.name);
+                let lib_key = normalize_crate_name(&target.name);
                 crates
                     .entry(lib_key)
                     .or_default()

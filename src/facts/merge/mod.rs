@@ -104,7 +104,8 @@ impl Merger {
     }
 
     pub(super) fn file_id(&self, path: Option<&str>) -> Option<FileId> {
-        path.and_then(|p| self.file_ids.get(p).copied())
+        let p = path?;
+        self.file_ids.get(p).copied()
     }
 
     pub(super) fn item_id(&self, key: &CanonicalKey) -> Option<ItemId> {

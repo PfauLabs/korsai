@@ -23,8 +23,8 @@ impl<'tcx> Collector<'tcx> for BlockingCalls {
             cx.models,
         )
         .or_else(|| {
-            call.receiver
-                .and_then(|ty| blocking::blocking_file_io(cx.tcx, call.def_id, ty))
+            let ty = call.receiver?;
+            blocking::blocking_file_io(cx.tcx, call.def_id, ty)
         }) else {
             return;
         };

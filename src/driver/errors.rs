@@ -8,7 +8,9 @@ use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{Expr, ExprKind, MatchSource, QPath};
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::print::with_no_trimmed_paths;
-use rustc_middle::ty::{self, CallerBoundsIterator, Ty, TyCtxt, TypeVisitableExt, TypeckResults};
+use rustc_middle::ty::{
+    self, CallerBoundsIterator as _, Ty, TyCtxt, TypeVisitableExt as _, TypeckResults,
+};
 use rustc_span::{Span, Symbol, sym};
 use rustc_structures::CrateType;
 

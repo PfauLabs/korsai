@@ -529,7 +529,7 @@ fn is_constructor(tcx: TyCtxt<'_>, owner: LocalDefId, adt: DefId) -> bool {
         if def.did() == adt {
             return true;
         }
-        let wrapper = [rustc_span::sym::Result, rustc_span::sym::Option]
+        let wrapper = [sym::Result, sym::Option]
             .into_iter()
             .any(|name| tcx.is_diagnostic_item(name, def.did()));
         match args.types().next() {

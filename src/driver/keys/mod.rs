@@ -251,7 +251,7 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
         self.key_for_def(adt_def.did())
     }
 
-    fn impl_self_ty(&self, impl_did: DefId) -> ty::Ty<'tcx> {
+    fn impl_self_ty(&self, impl_did: DefId) -> Ty<'tcx> {
         self.tcx
             .type_of(impl_did)
             .instantiate_identity()
@@ -259,7 +259,7 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
             .peel_refs()
     }
 
-    fn trait_impl_text(&self, impl_did: DefId, self_ty: ty::Ty<'tcx>) -> Option<String> {
+    fn trait_impl_text(&self, impl_did: DefId, self_ty: Ty<'tcx>) -> Option<String> {
         let tr = self.tcx.impl_opt_trait_ref(impl_did)?;
         let trait_ref = tr.instantiate_identity().skip_normalization();
         let trait_name = self.tcx.item_name(trait_ref.def_id);
@@ -300,7 +300,7 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
     }
 
     /// Stable text for a type in an impl key: item names instead of paths, no lifetimes, no hashes.
-    fn ty_text(&self, ty: ty::Ty<'tcx>) -> String {
+    fn ty_text(&self, ty: Ty<'tcx>) -> String {
         match ty.kind() {
             ty::Adt(adt_def, args) => format!(
                 "{}{}",
@@ -346,9 +346,9 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
     fn args_text(&self, args: impl Iterator<Item = ty::GenericArg<'tcx>>) -> String {
         let rendered: Vec<String> = args
             .filter_map(|arg| match arg.kind() {
-                ty::GenericArgKind::Type(ty) => Some(self.ty_text(ty)),
-                ty::GenericArgKind::Const(ct) => Some(self.const_text(ct)),
-                ty::GenericArgKind::Lifetime(_) => None,
+                GenericArgKind::Type(ty) => Some(self.ty_text(ty)),
+                GenericArgKind::Const(ct) => Some(self.const_text(ct)),
+                GenericArgKind::Lifetime(_) => None,
             })
             .collect();
         if rendered.is_empty() {

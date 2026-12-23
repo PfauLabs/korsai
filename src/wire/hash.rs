@@ -51,22 +51,22 @@ pub fn facts_file_name(crate_name: &str, extra_filename: &str) -> String {
 pub struct StableHash(u64);
 
 impl StableHash {
-    pub const fn new() -> StableHash {
-        StableHash(0xcbf2_9ce4_8422_2325)
+    pub const fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
     }
 
     /// Adds `bytes` as they are.
-    pub fn bytes(self, bytes: &[u8]) -> StableHash {
+    pub fn bytes(self, bytes: &[u8]) -> Self {
         let mut hash = self.0;
         for &byte in bytes {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
-        StableHash(hash)
+        Self(hash)
     }
 
     /// Adds `bytes` after their length, so that consecutive fields cannot run into each other.
-    pub fn field(self, bytes: &[u8]) -> StableHash {
+    pub fn field(self, bytes: &[u8]) -> Self {
         let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         self.bytes(&length.to_le_bytes()).bytes(bytes)
     }
@@ -78,8 +78,8 @@ impl StableHash {
 }
 
 impl Default for StableHash {
-    fn default() -> StableHash {
-        StableHash::new()
+    fn default() -> Self {
+        Self::new()
     }
 }
 

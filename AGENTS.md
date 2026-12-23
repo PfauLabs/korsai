@@ -24,14 +24,14 @@ Guidance for coding agents working in `korsai` (`PfauLabs/korsai`).
 
 ## Coding Rules
 
-- `unsafe_code = "forbid"`, `clippy::pedantic`, and no `unwrap`/`expect`/`panic` in non-test code.
+- `unsafe_code = "forbid"`, the Clippy groups and lints of `Cargo.toml` (pedantic, nursery, cargo, parts of restriction), and no `unwrap`/`expect`/`panic` in non-test code. Silence a lint with `#[expect(.., reason = "..")]`, not `#[allow]`.
 - **Byte-identical determinism**: sort outputs and use `BTreeMap`/`BTreeSet` (or explicit sorting) for anything serialized to `wire.rs` or emitted as diagnostics.
 - **Signal over noise**: every new lint or heuristic change needs targeted positive and negative cases in `tests/it/main.rs` (fixtures under `tests/fixtures/`). When changing `wire.rs` or driver extraction in a way that makes old facts wrong, bump `WIRE_VERSION` in `src/wire.rs`; a rebuilt driver already re-runs workspace crates through Cargo's dep-info (`track_state` in `src/driver/main.rs`).
 - Do not leave temporary `dist/` archives or fixture `target/` directories tracked in git.
 
 ## Verification
 
-Run the checks (rustfmt, clippy pedantic, the tests, and korsai built from this checkout checking itself) before finishing any code change:
+Run the checks (rustfmt, clippy, the tests, and korsai built from this checkout checking itself) before finishing any code change:
 
 ```bash
 just check

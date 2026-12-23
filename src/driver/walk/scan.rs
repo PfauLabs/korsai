@@ -142,11 +142,11 @@ impl CrateScan {
         paths: &FilePathCache,
         target: &TargetInfo,
         src_path: &Path,
-    ) -> CrateScan {
+    ) -> Self {
         let test_only = target.role != Role::Normal;
         let root_file = paths.relative(src_path);
         let (root_lines, root_generated) = paths.stats(src_path);
-        let mut scan = CrateScan {
+        let mut scan = Self {
             synthetic: HashSet::new(),
             test_fns: HashSet::new(),
             ignored_test_fns: HashSet::new(),
@@ -400,10 +400,7 @@ fn has_attr_macro(
         for expn in hir_util::expn_chain(start, 8) {
             if let ExpnKind::Macro(MacroKind::Attr, name) = expn.kind {
                 let krate = expn.macro_def_id.map(|did| tcx.crate_name(did.krate));
-                if matches_macro(
-                    krate.as_ref().map(rustc_span::Symbol::as_str),
-                    name.as_str(),
-                ) {
+                if matches_macro(krate.as_ref().map(Symbol::as_str), name.as_str()) {
                     return true;
                 }
             }

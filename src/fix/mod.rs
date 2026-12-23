@@ -990,7 +990,7 @@ mod tests {
         // The read-only file never lost its text, so there is nothing to put back.
         assert!(!failed.contains("could not be put back"), "{failed}");
         assert_eq!(after_failed, old);
-        assert!(written.is_ok());
+        written.unwrap();
         assert_eq!(after_written, "fn b() {}\n");
     }
 }

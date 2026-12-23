@@ -29,10 +29,10 @@ pub enum PreIdent {
 impl Ord for PreIdent {
     fn cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
-            (PreIdent::Numeric(a), PreIdent::Numeric(b)) => a.cmp(b),
-            (PreIdent::Numeric(_), PreIdent::AlphaNumeric(_)) => Ordering::Less,
-            (PreIdent::AlphaNumeric(_), PreIdent::Numeric(_)) => Ordering::Greater,
-            (PreIdent::AlphaNumeric(a), PreIdent::AlphaNumeric(b)) => a.cmp(b),
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNumeric(_)) => Ordering::Less,
+            (Self::AlphaNumeric(_), Self::Numeric(_)) => Ordering::Greater,
+            (Self::AlphaNumeric(a), Self::AlphaNumeric(b)) => a.cmp(b),
         }
     }
 }
@@ -111,7 +111,7 @@ pub struct VersionReq {
 impl<'de> Deserialize<'de> for VersionReq {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
-        VersionReq::parse(&raw).map_err(de::Error::custom)
+        Self::parse(&raw).map_err(de::Error::custom)
     }
 }
 
@@ -507,14 +507,14 @@ mod tests {
 
     #[test]
     fn rejects_malformed_inputs() {
-        assert!(Version::parse("1.2").is_err());
-        assert!(Version::parse("01.2.3").is_err());
-        assert!(Version::parse("1.2.3-").is_err());
-        assert!(VersionReq::parse("").is_err());
-        assert!(VersionReq::parse(">=1.2, ").is_err());
-        assert!(VersionReq::parse(">=1.*").is_err());
-        assert!(VersionReq::parse(">=1.2-alpha").is_err());
-        assert!(VersionReq::parse(">=1.2.3+").is_err());
-        assert!(VersionReq::parse(">=1.2.3+$$$").is_err());
+        Version::parse("1.2").unwrap_err();
+        Version::parse("01.2.3").unwrap_err();
+        Version::parse("1.2.3-").unwrap_err();
+        VersionReq::parse("").unwrap_err();
+        VersionReq::parse(">=1.2, ").unwrap_err();
+        VersionReq::parse(">=1.*").unwrap_err();
+        VersionReq::parse(">=1.2-alpha").unwrap_err();
+        VersionReq::parse(">=1.2.3+").unwrap_err();
+        VersionReq::parse(">=1.2.3+$$$").unwrap_err();
     }
 }

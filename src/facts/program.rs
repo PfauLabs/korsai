@@ -303,7 +303,10 @@ pub struct PanicSite {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own, not a state"
+)]
 pub struct TraitInfo {
     pub item: ItemId,
     pub file: Option<FileId>,
@@ -317,7 +320,10 @@ pub struct TraitInfo {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own, not a state"
+)]
 pub struct TraitImpl {
     pub trait_item: ItemId,
     /// The `impl` item itself, when its block was recorded.
@@ -708,8 +714,8 @@ impl Program {
 }
 
 impl ItemId {
-    pub(super) fn new(index: usize) -> ItemId {
-        ItemId(u32::try_from(index).unwrap_or(u32::MAX))
+    pub(super) fn new(index: usize) -> Self {
+        Self(u32::try_from(index).unwrap_or(u32::MAX))
     }
 
     pub fn index(self) -> usize {
@@ -718,13 +724,13 @@ impl ItemId {
 }
 
 impl FileId {
-    pub(super) fn new(index: usize) -> FileId {
-        FileId(u32::try_from(index).unwrap_or(u32::MAX))
+    pub(super) fn new(index: usize) -> Self {
+        Self(u32::try_from(index).unwrap_or(u32::MAX))
     }
 
     #[cfg(test)]
-    pub(crate) const fn for_test(index: u32) -> FileId {
-        FileId(index)
+    pub(crate) const fn for_test(index: u32) -> Self {
+        Self(index)
     }
 
     pub fn index(self) -> usize {

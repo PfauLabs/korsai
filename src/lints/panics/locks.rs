@@ -43,7 +43,7 @@ impl Row {
     /// The advice.
     pub fn fix(&self) -> String {
         match self {
-            Row::Panics(found) => {
+            Self::Panics(found) => {
                 let through = found.through.as_ref().map_or_else(String::new, |callee| {
                     format!(" in `{callee}`, which it calls")
                 });
@@ -52,14 +52,14 @@ impl Row {
                     found.holder, found.at, found.reason
                 )
             }
-            Row::Atomic { fields } => format!(
+            Self::Atomic { fields } => format!(
                 "this lock is not necessary: every holder only reads and writes {}; pack them into one atomic word and change it with `fetch_update`, so that one atomic operation replaces each critical section",
                 fields.join(", ")
             ),
-            Row::Owner { data } => format!(
+            Self::Owner { data } => format!(
                 "move `{data}` into one task or thread that owns it; other code sends requests to the owner through a channel, so no lock and no shared mutable state remain"
             ),
-            Row::Undecided { reason, at } => {
+            Self::Undecided { reason, at } => {
                 format!("korsai cannot see all code under this lock: {reason} at `{at}`")
             }
         }
@@ -67,20 +67,20 @@ impl Row {
 
     /// Whether the row has no design change to name.
     pub fn is_undecided(&self) -> bool {
-        matches!(self, Row::Undecided { .. })
+        matches!(self, Self::Undecided { .. })
     }
 
     fn outcome(&self) -> String {
         match self {
-            Row::Panics(found) => format!("a panic can run under the guard at `{}`", found.at),
-            Row::Atomic { .. } => {
+            Self::Panics(found) => format!("a panic can run under the guard at `{}`", found.at),
+            Self::Atomic { .. } => {
                 "no section can panic, and the guarded data is scalars of at most 64 bits"
                     .to_owned()
             }
-            Row::Owner { data } => {
+            Self::Owner { data } => {
                 format!("no section can panic, and `{data}` is not scalars of at most 64 bits")
             }
-            Row::Undecided { reason, at } => format!("undecided, {reason} at `{at}`"),
+            Self::Undecided { reason, at } => format!("undecided, {reason} at `{at}`"),
         }
     }
 }
@@ -109,7 +109,7 @@ pub struct Locks {
 }
 
 impl Locks {
-    pub fn build(program: &Program, callees: &HashMap<ItemId, Vec<ItemId>>) -> Locks {
+    pub fn build(program: &Program, callees: &HashMap<ItemId, Vec<ItemId>>) -> Self {
         let poisoned: HashSet<SiteKey> = program
             .panic_sites
             .iter()
@@ -117,7 +117,7 @@ impl Locks {
             .map(key_of)
             .collect();
         if poisoned.is_empty() || program.lock_sections.is_empty() {
-            return Locks::default();
+            return Self::default();
         }
         let mut shared: BTreeMap<&CanonicalKey, Vec<&LockSection>> = BTreeMap::new();
         for section in &program.lock_sections {
@@ -168,7 +168,7 @@ impl Locks {
                 }
             }
         }
-        Locks { by_site }
+        Self { by_site }
     }
 
     pub fn selected(&self, site: &PanicSite) -> Option<&Selected> {
@@ -191,7 +191,7 @@ struct Finder<'p> {
 }
 
 impl<'p> Finder<'p> {
-    fn new(program: &'p Program, callees: &'p HashMap<ItemId, Vec<ItemId>>) -> Finder<'p> {
+    fn new(program: &'p Program, callees: &'p HashMap<ItemId, Vec<ItemId>>) -> Self {
         let mut by_holder: HashMap<ItemId, Vec<&PanicSite>> = HashMap::new();
         let mut by_file: HashMap<FileId, Vec<&PanicSite>> = HashMap::new();
         for site in program

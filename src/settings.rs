@@ -54,8 +54,8 @@ enum Names {
 impl Names {
     fn list(&self) -> &[String] {
         match self {
-            Names::One(name) => std::slice::from_ref(name),
-            Names::Many(names) => names,
+            Self::One(name) => std::slice::from_ref(name),
+            Self::Many(names) => names,
         }
     }
 }
@@ -116,7 +116,7 @@ pub struct SingleImplTraitOptions {
 
 impl Default for SingleImplTraitOptions {
     fn default() -> Self {
-        SingleImplTraitOptions {
+        Self {
             count_test_impls: true,
             self_scope: SelfScope::default(),
         }
@@ -228,7 +228,7 @@ impl Settings {
         configuration: &Configuration,
         workspace: &Path,
         members: &[WorkspaceMember],
-    ) -> Result<Settings, Error> {
+    ) -> Result<Self, Error> {
         let workspace = workspace.to_path_buf();
         let (file, source) = read(&workspace)?;
         let ParsedRules {
@@ -274,7 +274,7 @@ impl Settings {
             &mut rule_scopes,
             &mut generated,
         )?;
-        Ok(Settings {
+        Ok(Self {
             workspace,
             selected,
             options,

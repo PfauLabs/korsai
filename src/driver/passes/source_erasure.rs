@@ -7,12 +7,12 @@ use rustc_hir::def::DefKind;
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{Arm, BodyId, Expr, ExprKind, HirId, MatchSource, Node, PatKind};
-use rustc_infer::infer::TyCtxtInferExt;
+use rustc_infer::infer::TyCtxtInferExt as _;
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::print::with_no_trimmed_paths;
-use rustc_middle::ty::{self, CallerBoundsIterator, Ty, TyCtxt, TypeckResults};
+use rustc_middle::ty::{self, CallerBoundsIterator as _, Ty, TyCtxt, TypeckResults};
 use rustc_span::{Span, sym};
-use rustc_trait_selection::infer::InferCtxtExt;
+use rustc_trait_selection::infer::InferCtxtExt as _;
 
 use korsai::models::schema::ActiveModels;
 use korsai::wire::RawSourceErasure;
@@ -278,7 +278,10 @@ impl<'tcx> Finder<'_, 'tcx> {
         }
         let Some(holds) = self
             .holds_source(owner, target, conversion, at, sink, &via)
-            .or_else(|| sink.and_then(|sink| self.sibling_taking_error(sink)))
+            .or_else(|| {
+                let sink = sink?;
+                self.sibling_taking_error(sink)
+            })
         else {
             return;
         };

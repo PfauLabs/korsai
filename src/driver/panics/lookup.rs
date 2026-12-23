@@ -258,8 +258,8 @@ impl Source {
         typeck: &TypeckResults<'tcx>,
         expr: &'tcx Expr<'tcx>,
         depth: usize,
-    ) -> Source {
-        let mut source = Source::default();
+    ) -> Self {
+        let mut source = Self::default();
         source.walk(tcx, typeck, expr, depth);
         source
     }
@@ -322,7 +322,7 @@ impl Source {
         depth: usize,
     ) {
         if !matches!(arg.kind, ExprKind::Closure(_) | ExprKind::Path(_)) {
-            let inner = Source::of(tcx, typeck, arg, depth + 1);
+            let inner = Self::of(tcx, typeck, arg, depth + 1);
             self.endless |= inner.endless;
         }
     }

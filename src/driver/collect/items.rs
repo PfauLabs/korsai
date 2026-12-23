@@ -50,7 +50,7 @@ pub struct Definitions<'a> {
 }
 
 impl<'a> Definitions<'a> {
-    pub fn new(scan: &'a CrateScan, test_target: bool, production: bool) -> Definitions<'a> {
+    pub fn new(scan: &'a CrateScan, test_target: bool, production: bool) -> Self {
         Definitions {
             scan,
             test_target,
@@ -146,7 +146,7 @@ impl<'tcx> Collector<'tcx> for Definitions<'_> {
 
 /// Whether a visibility written on a field lets code outside its module reach it; `pub(self)` says
 /// the same as none.
-fn opens_field(tcx: TyCtxt<'_>, written: rustc_span::Span) -> bool {
+fn opens_field(tcx: TyCtxt<'_>, written: Span) -> bool {
     !written.is_empty()
         && tcx
             .sess
@@ -908,7 +908,7 @@ fn extent(tcx: TyCtxt<'_>, local_did: LocalDefId) -> Option<(WirePoint, WirePoin
         .then(|| (point(tcx, span.lo()), point(tcx, span.hi())))
 }
 
-fn point(tcx: TyCtxt<'_>, at: rustc_span::BytePos) -> WirePoint {
+fn point(tcx: TyCtxt<'_>, at: BytePos) -> WirePoint {
     let loc = tcx.sess.source_map().lookup_char_pos(at);
     WirePoint {
         line: one_based(loc.line),

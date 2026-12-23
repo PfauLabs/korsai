@@ -259,7 +259,10 @@ define_compact_crate_facts!(
     json_accesses: RawJsonAccess,
 );
 
-#[allow(clippy::trivially_copy_pass_by_ref)]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference to `skip_serializing_if`"
+)]
 fn is_zero_u16(value: &u16) -> bool {
     *value == 0
 }
@@ -665,7 +668,6 @@ fn unpack_ref(
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use super::entry;
 
     fn key(pkg: &str, module: &[&str], kind: WireItemKind, name: &str) -> CanonicalKey {
         CanonicalKey {
@@ -960,9 +962,9 @@ mod tests {
         assert_eq!(decoded.references, References::default());
 
         let bad_index = r#"{"wire_version":51,"references":[[99,1,1,0,null,0,0]]}"#;
-        assert!(serde_json::from_str::<CrateFacts>(bad_index).is_err());
+        serde_json::from_str::<CrateFacts>(bad_index).unwrap_err();
 
         let bad_flags = r#"{"wire_version":51,"str_tbl":["a"],"mod_tbl":[[]],"key_tbl":[[0,0,0,"T"]],"items":[{"k":0,"l":1,"c":1,"fl":65535}]}"#;
-        assert!(serde_json::from_str::<CrateFacts>(bad_flags).is_err());
+        serde_json::from_str::<CrateFacts>(bad_flags).unwrap_err();
     }
 }

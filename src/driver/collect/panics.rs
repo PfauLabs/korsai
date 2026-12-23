@@ -107,10 +107,11 @@ impl Panics {
             .or_else(|| {
                 (arg_idx == 0)
                     .then(|| {
-                        call.receiver.and_then(|ty| match ty.peel_refs().kind() {
+                        let ty = call.receiver?;
+                        match ty.peel_refs().kind() {
                             ty::Slice(elem) => Some(elem),
                             _ => None,
-                        })
+                        }
                     })
                     .flatten()
             });

@@ -258,7 +258,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         test_target: bool,
         collect_derive_used: bool,
         sites: Sites<'tcx>,
-    ) -> Walker<'a, 'tcx> {
+    ) -> Self {
         let mut flags = ScopeFlags::EMPTY;
         flags.set(ScopeFlags::TEST, test_target);
         let crate_scope = Scope {

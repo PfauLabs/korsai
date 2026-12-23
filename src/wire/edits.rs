@@ -15,8 +15,8 @@ pub struct EditedSources {
 
 impl EditedSources {
     #[must_use]
-    pub fn new(texts: BTreeMap<String, String>) -> EditedSources {
-        EditedSources { texts }
+    pub fn new(texts: BTreeMap<String, String>) -> Self {
+        Self { texts }
     }
 
     #[must_use]

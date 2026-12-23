@@ -262,13 +262,12 @@ impl Shim<'_> {
     }
 
     fn location(&self, program: &Program) -> Option<Location> {
-        self.reexport.file.and_then(|file| {
-            Some(Location::at(
-                program.file(file)?.path.clone(),
-                self.reexport.line,
-                self.reexport.column,
-            ))
-        })
+        let file = self.reexport.file?;
+        Some(Location::at(
+            program.file(file)?.path.clone(),
+            self.reexport.line,
+            self.reexport.column,
+        ))
     }
 }
 

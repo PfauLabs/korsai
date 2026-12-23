@@ -354,13 +354,13 @@ fn report(
             "`{holder}` has a panic the compiler does not rule out ({}), and the public `{root}` reaches it",
             summary.labels
         );
-        (holder.clone(), holder.clone(), message)
+        (holder.clone(), holder, message)
     } else {
         let message = format!(
             "the public `{root}` has a panic the compiler does not rule out: {}",
             summary.labels
         );
-        (holder.clone(), holder.clone(), message)
+        (holder.clone(), holder, message)
     };
     if compiled_into > 1 {
         summary.notes.push(format!(
