@@ -25,8 +25,9 @@ pub struct Fixed {
     /// Findings whose code is not in a shape their edits can change, or whose lines another
     /// finding's edits change.
     pub unmatched: Vec<Diagnostic>,
-    /// Findings left alone because code that `#[cfg]` leaves out of this build mentions a
-    /// name their edits remove or narrow: the build here cannot tell whether it still compiles.
+    /// Findings left alone because code outside this build, left out by `#[cfg]` or in a Cargo
+    /// project next to the workspace, mentions a name their edits remove or narrow: the build
+    /// here cannot tell whether it still compiles.
     pub gated: Vec<Diagnostic>,
     /// Whether `cargo fmt` formatted the changed code.
     pub formatted: bool,
@@ -70,7 +71,7 @@ pub fn fix(configuration: &Configuration, fixing: Fixing) -> Result<Fixed, Error
         originals,
         unmatched,
         gated,
-    } = collect_groups(&root, configuration, &report.diagnostics)?;
+    } = collect_groups(&report, configuration)?;
 
     if groups.is_empty() {
         return Ok(Fixed {
@@ -140,25 +141,23 @@ struct Collected {
     gated: Vec<Diagnostic>,
 }
 
-fn collect_groups(
-    root: &Path,
-    configuration: &Configuration,
-    diagnostics: &[Diagnostic],
-) -> Result<Collected, Error> {
+fn collect_groups(report: &Report, configuration: &Configuration) -> Result<Collected, Error> {
+    let root = &report.root;
     let mut packages = hidden::Packages::default();
     let active = hidden::Active::of(
         root,
         configuration.target.as_deref(),
         configuration.all_features,
     );
-    let elsewhere = hidden::scan(root, &active, &mut packages)?;
+    let mut elsewhere = hidden::scan(root, &active, &mut packages)?;
+    elsewhere.extend(hidden::neighbours(&report.neighbours, &mut packages)?);
 
     let mut groups: Vec<Group> = Vec::new();
     let mut read_cache: BTreeMap<String, String> = BTreeMap::new();
     let mut originals: BTreeMap<String, String> = BTreeMap::new();
     let mut unmatched = Vec::new();
     let mut gated = Vec::new();
-    for diagnostic in diagnostics {
+    for diagnostic in &report.diagnostics {
         if diagnostic.edits.is_empty() {
             continue;
         }
@@ -593,7 +592,7 @@ fn brackets(line: &str) -> i32 {
     depth
 }
 
-/// Whether code that `#[cfg]` leaves out of this build, outside `spans`, mentions a name that
+/// Whether code outside this build, and outside `spans`, mentions a name that
 /// `spans` remove or narrow.
 fn mentioned_elsewhere(
     root: &Path,
@@ -763,7 +762,7 @@ pub fn render(fixed: &Fixed) -> String {
         ),
         (
             &fixed.gated,
-            "code that `#[cfg]` leaves out of this build mentions their names, so only a build with that platform or feature can tell",
+            "code outside this build mentions their names, under a `#[cfg]` that is off here or in a Cargo project next to the workspace, so korsai cannot tell whether it would still compile",
         ),
     ] {
         if left.is_empty() {

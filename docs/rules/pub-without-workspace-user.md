@@ -49,6 +49,7 @@ warning[pub-without-workspace-user]: `core_lib::Engine::advance` is `pub`, but o
 ## Exemptions & limitations
 
 - **Publishable packages:** Registry-publishable library packages (with `description` and `license` / `license-file` or an explicit `publish` registry list, or any library without `publish = false` in a library-only workspace) are skipped because external consumers are invisible.
+- **Projects next to the workspace:** So are libraries that another Cargo project of the same repository builds by path, such as a tool with its own workspace or a fuzz target. korsai doesn't compile that project and can't see what it uses.
 - **Private modules:** Un-re-exported `pub` items inside private modules are skipped (`rustc`'s `dead_code` already covers them).
 - **Unused or test-only items:** Items used only by tests or not used at all are left to `unwired-code`.
 - **Macro-written items:** Items a macro writes are not reported, including those a proc macro gives the span of a token of its input (`quote_spanned!`), recognized by a name that is not written where its span points or by a `pub` that is not written where its span points; their uses of other items count.

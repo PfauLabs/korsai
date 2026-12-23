@@ -40,6 +40,8 @@ pub struct Report {
     pub notes: Vec<Note>,
     /// The workspace root that locations are relative to.
     pub root: PathBuf,
+    /// Directories of Cargo projects outside the workspace that build its packages by path.
+    pub neighbours: Vec<PathBuf>,
     /// Set when some packages did not compile: the findings are of the others.
     pub partial: Option<Partial>,
 }
@@ -126,6 +128,7 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
 fn check_edited(configuration: &Configuration, edits: &EditedSources) -> Result<Report, Error> {
     let located = facts::locate(configuration)?;
     let members = located.workspace_members();
+    let neighbours = located.neighbours();
     let settings = settings::Settings::load(configuration, located.workspace_root(), &members)?;
     let known = match &configuration.baseline {
         Some(path) => baseline::read(path)?,
@@ -216,6 +219,7 @@ fn check_edited(configuration: &Configuration, edits: &EditedSources) -> Result<
         suppressed: outcome.suppressed,
         notes: outcome.notes,
         root: settings.workspace,
+        neighbours,
         partial,
     })
 }

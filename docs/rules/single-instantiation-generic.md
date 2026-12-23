@@ -40,6 +40,7 @@ warning[single-instantiation-generic]: type parameter `N` of `fx::ListShape` tak
 
 ## Exemptions & limitations
 
+- **Publishable libraries:** A library that another Cargo project of the same repository, outside the workspace, builds by path counts as publishable.
 - **Exempt parameters:** Parameters filled at least once by unnameable types (closures, `impl Trait`), exported publishable-library items (and parameters they forward), traits/trait methods/trait impls, argument-position `impl Trait`, `impl`-block parameters (reported on the type instead), lifetimes, and const parameters.
 - **Skipped patterns:** Parameters naming only an `Fn*` bound's return type, parameters bounded by a workspace trait with 2+ production impls, and parameters with no bound beyond `Sized`/`Copy` used only as a type argument to an external type and never named in the body.
 - **Analysis limits:** Wrapped generic arguments (`&T`, `Vec<T>`) are not followed and go unreported (only bare `relay::<T>` is followed); instantiations inside dependencies, items inside function bodies, and inactive `cfg`/feature/target builds are not seen. Split `impl` blocks of one type share parameters.

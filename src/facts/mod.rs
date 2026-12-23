@@ -5,11 +5,12 @@ mod load;
 mod manifest;
 mod merge;
 pub mod models;
+mod neighbours;
 mod program;
 mod toolchain;
 mod tree;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::Configuration;
 use crate::diagnostic::Error;
@@ -47,6 +48,15 @@ impl Located {
         match &self.kind {
             LocatedKind::Cargo(cargo) => cargo.workspace_root(),
             LocatedKind::Manifest(manifest) => &manifest.workspace_root,
+        }
+    }
+
+    /// Directories of Cargo projects outside the workspace that build its packages by path.
+    #[must_use]
+    pub fn neighbours(&self) -> Vec<PathBuf> {
+        match &self.kind {
+            LocatedKind::Cargo(cargo) => cargo.neighbours(),
+            LocatedKind::Manifest(_) => Vec::new(),
         }
     }
 
