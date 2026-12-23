@@ -360,7 +360,7 @@ pub fn local_uses_in_expr<'tcx>(
 }
 
 /// Whether the function is declared to return `!`.
-pub fn never_returns(tcx: TyCtxt<'_>, function: LocalDefId) -> bool {
+pub fn never_returns(tcx: TyCtxt<'_>, function: DefId) -> bool {
     tcx.fn_sig(function)
         .instantiate_identity()
         .skip_normalization()

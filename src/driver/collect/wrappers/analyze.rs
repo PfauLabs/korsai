@@ -584,7 +584,7 @@ impl<'tcx> Function<'_, 'tcx> {
             arg_map,
             instance: self.instance(args_of),
             stripped,
-            never_returns: crate::hir_util::never_returns(self.tcx, self.def_id),
+            never_returns: crate::hir_util::never_returns(self.tcx, self.def_id.to_def_id()),
         })
     }
 

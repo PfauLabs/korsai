@@ -234,7 +234,7 @@ fn ends_diverging_fn(cx: &Cx<'_, '_>, at: HirId) -> bool {
     // A function inside another one is reported as that one, which does not say `!` for it.
     cx.scope.holder_def() == Some(owner)
         && matches!(cx.tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn)
-        && hir_util::never_returns(cx.tcx, owner)
+        && hir_util::never_returns(cx.tcx, owner.to_def_id())
 }
 
 /// Whether the code is in a `static`: a closure there initializes it (`LazyLock::new(|| ..)`),

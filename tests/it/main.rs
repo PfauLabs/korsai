@@ -6388,12 +6388,17 @@ fn panic_reachable_constant_input() {
 
 /// The functions `panic-reachable-from-pub` reports in a one-file crate `name` with `src`.
 fn panic_reach_keys_of(name: &str, src: &str) -> BTreeSet<String> {
+    panic_reach_keys_in("2024", name, src)
+}
+
+/// [`panic_reach_keys_of`] for a crate of the given edition.
+fn panic_reach_keys_in(edition: &str, name: &str, src: &str) -> BTreeSet<String> {
     let root = workspace("prec_clock", None);
     fs::remove_dir_all(root.join("tests")).unwrap();
     fs::write(
         root.join("Cargo.toml"),
         format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n"
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n\n[workspace]\n"
         ),
     )
     .unwrap();
@@ -7104,6 +7109,119 @@ fn panic_reachable_skips_uninhabited_arms_and_errors() {
             "uninhabited::bad_or_with_live_arm".to_owned(),
         ])
     );
+}
+
+const PANIC_HOOK_SRC: &str = r#"
+use std::panic;
+
+pub fn good_set_hook() {
+    std::panic::set_hook(Box::new(|info| eprintln!("{}", info)));
+}
+
+pub fn good_in_closure(quiet: bool) {
+    let install = move || {
+        if quiet {
+            panic::set_hook(Box::new(|_| {}));
+        }
+    };
+    install();
+}
+
+pub async fn good_in_async() {
+    let previous = panic::take_hook();
+    panic::set_hook(Box::new(move |info| previous(info)));
+}
+
+pub fn good_catch(run: fn()) -> bool {
+    !std::thread::panicking() && panic::catch_unwind(run).is_ok()
+}
+
+pub fn bad_after_hook(code: u32) {
+    panic::set_hook(Box::new(|_| {}));
+    if code > 3 {
+        panic!("code {}", code);
+    }
+}
+
+pub fn bad_empty(code: u32) {
+    if code > 3 {
+        panic!();
+    }
+}
+
+pub fn bad_literal(code: u32) {
+    if code > 3 {
+        panic!("too large");
+    }
+}
+
+pub fn bad_panic_any(code: u32) {
+    if code > 3 {
+        panic::panic_any(code);
+    }
+}
+
+pub fn bad_assert(code: u32) {
+    assert!(code > 3);
+}
+
+pub fn bad_assert_message(code: u32) {
+    assert!(code > 3, "code {}", code);
+}
+
+pub fn bad_assert_eq(code: u32) {
+    assert_eq!(code, 3);
+}
+
+pub fn bad_assert_ne(code: u32) {
+    assert_ne!(code, 3, "code");
+}
+
+pub fn bad_unreachable(code: u32) {
+    if code > 3 {
+        unreachable!();
+    }
+}
+
+pub fn bad_unreachable_message(code: u32) {
+    if code > 3 {
+        unreachable!("code {}", code);
+    }
+}
+
+pub fn bad_todo(code: u32) {
+    if code > 3 {
+        todo!();
+    }
+}
+
+pub fn bad_unimplemented(code: u32) {
+    if code > 3 {
+        unimplemented!("code {}", code);
+    }
+}
+"#;
+
+/// `std` defines `set_hook` and `take_hook` in the module of the functions that `panic!`
+/// expands to, and they return: only what never returns is a panic, in every edition.
+#[test]
+fn panic_reachable_tells_panic_hooks_from_panics() {
+    // Before 2021, `panic!` takes any value and calls another function of `std`.
+    let payload =
+        "\npub fn bad_payload(code: u32) {\n    if code > 3 {\n        panic!(code);\n    }\n}\n";
+    for (edition, extra) in [("2018", payload), ("2021", ""), ("2024", "")] {
+        let src = format!("{PANIC_HOOK_SRC}{extra}");
+        let bad: BTreeSet<String> = src
+            .lines()
+            .filter_map(|line| line.strip_prefix("pub fn bad_")?.split_once('('))
+            .map(|(name, _)| format!("hooks::bad_{name}"))
+            .collect();
+        assert_eq!(
+            panic_reach_keys_in(edition, "hooks", &src),
+            bad,
+            "edition {edition}"
+        );
+    }
 }
 
 /// Code that a workspace proc macro writes is reported once, at the macro; code a macro is

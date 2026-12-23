@@ -13,6 +13,7 @@ All notable changes to `korsai` are documented here. The format follows
 ### Fixed
 
 - korsai now reads the body of a function that an attribute macro of another package turns into a wrapper, such as `#[salsa::tracked] fn`. Before, it skipped the body and the function, so it missed errors, panics and unused queries there, and `single-instantiation-generic` did not count the types used there.
+- `panic-reachable-from-pub` no longer takes `std::panic::set_hook`, `take_hook` and `update_hook` for a `panic!`. They panic only on a thread that is already panicking.
 - `single-impl-trait` no longer reports salsa database traits, which tracked functions take as `&dyn Db` only.
 - Release archives now contain `LICENSE` and `THIRD_PARTY_LICENSES`.
 
