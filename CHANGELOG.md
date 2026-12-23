@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-23
+
 ### Fixed
 
 - The macOS bundles are back. A wrong check in the release workflow kept them out of 0.18.0.
@@ -623,7 +625,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.18.0...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.18.1...HEAD
+[0.18.1]: https://github.com/PfauLabs/korsai/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/PfauLabs/korsai/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/PfauLabs/korsai/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/PfauLabs/korsai/compare/v0.15.0...v0.16.0
