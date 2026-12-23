@@ -168,6 +168,8 @@ Without the plugin, add one line to `AGENTS.md` / `CLAUDE.md`:
   #   fail-on-findings: false            # report without failing the step
 ```
 
+Set up the rules in `Cargo.toml` or `korsai.toml`, so that local runs and CI agree, and leave `with:` for what only CI needs, such as `sarif`.
+
 The tag is the korsai release to run. Findings become annotations on the pull request and fail the step. Settings from `Cargo.toml` or `korsai.toml` apply, and `with:` overrides them. Cache `target/korsai` to make later runs faster.
 
 </details>
