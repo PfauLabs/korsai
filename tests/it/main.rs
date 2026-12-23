@@ -9475,6 +9475,7 @@ fn write_buck2_workspace(root: &Path) {
 }
 
 /// The packages of the items that `facts` refer to.
+#[cfg(unix)]
 fn referenced_packages(facts: &korsai::wire::CrateFacts) -> BTreeSet<&str> {
     let references = &facts.references;
     references
