@@ -224,7 +224,7 @@ fn check_edited(configuration: &Configuration, edits: &EditedSources) -> Result<
     })
 }
 
-/// Ensures the pinned nightly `rustc-dev` toolchain is installed via `rustup`
+/// Ensures the pinned nightly toolchain is installed via `rustup`
 /// when running outside a standalone bundle, plus the standard library for
 /// `configuration.target` when one is given.
 ///

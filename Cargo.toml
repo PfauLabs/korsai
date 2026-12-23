@@ -31,6 +31,17 @@ exclude = ["tests/fixtures"]
 [package.metadata.rust-analyzer]
 rustc_private = true
 
+# The `-binstall` archives hold only the executables: cargo-binstall installs nothing else.
+# The compiler's libraries come from the toolchain that `korsai setup` installs.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }-binstall{ archive-suffix }"
+pkg-fmt = "tgz"
+bin-dir = "{ name }-{ version }-{ target }-binstall/{ bin }{ binary-ext }"
+disabled-strategies = ["quick-install", "compile"]
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
 [lints.rust]
 unsafe_code = "forbid"
 

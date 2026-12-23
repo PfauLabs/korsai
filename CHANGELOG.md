@@ -6,11 +6,20 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `cargo binstall --git https://github.com/PfauLabs/korsai korsai` followed by `korsai setup` installs korsai without the 140-200 MB bundle: releases now also have a small archive with the executables only, and korsai finds the compiler's libraries in the toolchain that `rustup` installed.
+
+### Changed
+
+- `korsai setup` installs the minimal profile of the pinned nightly, without `rustc-dev` and `llvm-tools`, which only building korsai from source needs. It no longer makes that nightly the default toolchain when `rustup` had none.
+
 ### Fixed
 
 - A library of the workspace that another Cargo project of the same repository uses by path, such as a tool under `[workspace] exclude`, now counts as a library with users outside the workspace. Before, `unwired-code` and `pub-without-workspace-user` reported what only that project used, and `korsai fix` deleted it or made it `pub(crate)`, so that the project no longer compiled.
 - `korsai fix` also leaves a finding alone when such a project mentions a name that the fix would remove or narrow, and says so.
 - `korsai fix` no longer hangs when a directory holds symlinks that lead back to it.
+- korsai no longer takes another compiler next to it (a `rustc` in the same `bin`, such as `/usr/local/bin`) for its own bundle.
 
 ## [0.17.0] - 2026-12-23
 

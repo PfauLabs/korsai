@@ -65,6 +65,14 @@ runs:
         BUNDLE: dist/korsai-${{ inputs.version }}-${{ inputs.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
       run: .github/scripts/smoke-bundle.sh "${BUNDLE}"
 
+    # The executables alone, as cargo-binstall leaves them, with the toolchain that
+    # `korsai setup` installs through rustup into an empty RUSTUP_HOME.
+    - name: Run the binstall archive with the toolchain from korsai setup
+      shell: bash
+      env:
+        ARCHIVE: dist/korsai-${{ inputs.version }}-${{ inputs.target }}-binstall.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+      run: .github/scripts/smoke-binstall.sh "${ARCHIVE}"
+
     # install.sh is for macOS and Linux; install.ps1 is for Windows.
     - name: Install the bundle with install.sh from a local release mirror
       if: runner.os != 'Windows'

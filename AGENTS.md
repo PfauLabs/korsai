@@ -17,8 +17,9 @@ Guidance for coding agents working in `korsai` (`PfauLabs/korsai`).
 
 - **Pinned nightly**: `rust-toolchain.toml` pins the exact nightly channel with `rustc-dev` and `llvm-tools-preview`. When bumping it, update `Cargo.lock` if needed and verify `scripts/package-bundle.sh` still passes an isolated smoke test.
 - **Relocatable sysroot**: `build.rs` emits relative rpaths (`@executable_path/../lib` on macOS, `$ORIGIN/../lib` on Linux). With `KORSAI_PORTABLE_RPATH=1`, host build paths are omitted from both rpaths and `KORSAI_BUILD_SYSROOT`.
-- **Runtime resolution order** (`src/facts/load.rs`): `KORSAI_SYSROOT` → bundled sysroot next to canonicalized binary (`../lib`, works through symlinks) → `KORSAI_BUILD_SYSROOT` → `rustup run <pinned-toolchain>`.
+- **Runtime resolution order** (`src/facts/load.rs`): `KORSAI_SYSROOT` → bundled sysroot next to canonicalized binary (`../lib`, works through symlinks) → `KORSAI_BUILD_SYSROOT` → `rustup run <pinned-toolchain>-<host>`. All but the first must hold the exact `librustc_driver-<hash>` the driver was linked with. Only the last one needs `LD_LIBRARY_PATH` / `DYLD_FALLBACK_LIBRARY_PATH` (`library_path` in `src/facts/toolchain.rs`); Windows always gets a `PATH` entry.
 - **Bundle contents** (`scripts/package-bundle.sh`): nightly `std` uses split metadata, so bundles **must** include each `std` `.rlib` alongside its paired `.rmeta` file while omitting compiler-internal `rustc-dev` `.rmeta` files.
+- **`-binstall` archives**: `scripts/package-bundle.sh` also packs the three executables alone for `cargo binstall` (`[package.metadata.binstall]` in `Cargo.toml`). Keep the version before the suffix and a `.sha256` beside it, or `sync-release-meta.sh` drops it from `SHA256SUMS.txt`. `.github/scripts/smoke-binstall.sh` tests it.
 - **Lockfile**: `Cargo.lock` is tracked; CI and release builds pass `--locked`.
 
 ## Coding Rules

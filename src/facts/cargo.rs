@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 
+use super::toolchain::library_path;
 use crate::BUG_REPORT_URL;
 use crate::config::Configuration;
 use crate::diagnostic::Error;
@@ -142,15 +143,8 @@ impl CargoCheck<'_> {
                 cmd.env(edit_variable(file), format!("{hash:016x}"));
             }
         }
-        if cfg!(windows) {
-            // Windows has no rpath: korsai-driver.exe finds `rustc_driver-*.dll` next to
-            // itself (in a release bundle) or on PATH, so put the sysroot's `bin` first.
-            let inherited = std::env::var_os("PATH").unwrap_or_default();
-            let dirs =
-                std::iter::once(self.sysroot.join("bin")).chain(std::env::split_paths(&inherited));
-            if let Ok(path) = std::env::join_paths(dirs) {
-                cmd.env("PATH", path);
-            }
+        if let Some((variable, value)) = library_path(&self.sysroot) {
+            cmd.env(variable, value);
         }
         if std::env::var_os("RUSTC_ICE").is_none() {
             // rustc writes crash reports to the current directory by default,
