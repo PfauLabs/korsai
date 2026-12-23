@@ -11,7 +11,10 @@ use crate::BUG_REPORT_URL;
 use crate::config::Configuration;
 use crate::diagnostic::Error;
 use crate::models::normalize_crate_name;
-use crate::wire::{CrateFacts, Role, TargetInfo, WIRE_VERSION, WorkspacePlan, facts_file_name};
+use crate::wire::{
+    CrateFacts, EditedSources, Role, StableHash, TargetInfo, WIRE_VERSION, WorkspacePlan,
+    edit_variable, facts_file_name,
+};
 
 /// rustc errors printed for a failed `cargo check`; a workspace missing a
 /// dependency can produce thousands.
@@ -34,6 +37,9 @@ pub(super) struct CargoCheck<'a> {
     pub(super) models_hash: String,
     pub(super) driver_stamp: String,
     pub(super) lockfile: PathBuf,
+    /// Text the driver reads in place of workspace files, and the file that holds it.
+    pub(super) edits: &'a EditedSources,
+    pub(super) edits_path: PathBuf,
     pub(super) configuration: &'a Configuration,
 }
 
@@ -129,6 +135,13 @@ impl CargoCheck<'_> {
             .env("KORSAI_DRIVER_STAMP", &self.driver_stamp)
             .env("KORSAI_RUNTIME_SYSROOT", &self.sysroot)
             .env("CARGO_TERM_COLOR", "never");
+        if !self.edits.is_empty() {
+            cmd.env("KORSAI_EDITS", &self.edits_path);
+            for (file, text) in self.edits.iter() {
+                let hash = StableHash::new().bytes(text.as_bytes()).finish();
+                cmd.env(edit_variable(file), format!("{hash:016x}"));
+            }
+        }
         if cfg!(windows) {
             // Windows has no rpath: korsai-driver.exe finds `rustc_driver-*.dll` next to
             // itself (in a release bundle) or on PATH, so put the sysroot's `bin` first.
@@ -785,6 +798,7 @@ pub(super) fn toml_string(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::wire::EditedSources;
     use std::collections::HashMap;
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
@@ -967,6 +981,8 @@ mod tests {
             models_path: PathBuf::from("/ws/target/korsai/models.json"),
             models_hash: String::new(),
             driver_stamp: String::new(),
+            edits: &EditedSources::default(),
+            edits_path: PathBuf::new(),
             lockfile: PathBuf::from("/ws/Cargo.lock"),
             configuration: &configuration,
         };

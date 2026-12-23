@@ -71,6 +71,10 @@ worktrees when it knows these facts:
   not change the result.
 - `KORSAI_DRIVER_STAMP` identifies the driver binary. The driver adds the sysroot of
   `KORSAI_RUNTIME_SYSROOT` to the arguments of rustc.
+- While `korsai fix` tries its changes, `KORSAI_EDITS` names a file with text that the driver
+  gives to rustc in place of files of the workspace. `KORSAI_EDIT_<hash of the path>`
+  identifies the text for one file. The dep-info of a unit lists the variable of each
+  workspace file that the unit reads. The variables are not set in a `korsai check`.
 - The facts file is an output of the unit, next to its metadata.
 
 ## Not changed

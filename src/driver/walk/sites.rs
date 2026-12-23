@@ -7,7 +7,7 @@ use rustc_span::Span;
 
 use korsai::wire::{RawFile, WireSpan};
 
-use crate::files::{FilePathCache, file_stats, one_based};
+use crate::files::{FilePathCache, one_based};
 use crate::hir_util::is_include_expansion;
 
 /// A place in the workspace: a path relative to the workspace root, a 1-based line and a
@@ -71,7 +71,7 @@ impl<'tcx> Sites<'tcx> {
         let rel = self.paths.rel_path(&loc.file)?;
         if !self.known.contains(&rel) {
             let abs = self.paths.abs_path(&loc.file)?;
-            let (lines, generated) = file_stats(&abs);
+            let (lines, generated) = self.paths.stats(&abs);
             self.known.insert(rel.clone());
             self.included.push(RawFile {
                 path: rel.clone(),

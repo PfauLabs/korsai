@@ -655,6 +655,8 @@ fn fix_makes_the_mechanical_changes_and_counts_the_rest() {
     let root = workspace("fix_mixed", None);
     let engine = root.join("fixme/src/engine.rs");
     let before = fs::read_to_string(&engine).unwrap();
+    let modified = || fs::metadata(&engine).unwrap().modified().unwrap();
+    let written_at = modified();
 
     // Outside a git work tree the fixes could not be undone.
     let refused = fix_cli(&root, &[]).unwrap_err().to_string();
@@ -670,8 +672,17 @@ fn fix_makes_the_mechanical_changes_and_counts_the_rest() {
     let dry = fix_cli(&root, &["--allow-dirty", "--dry-run"]).unwrap();
     assert_eq!(fix_keys(&dry.applied), fixable);
     assert_eq!(fs::read_to_string(&engine).unwrap(), before);
+    // Not written and put back either: a run that is killed halfway must leave no trace.
+    assert_eq!(modified(), written_at);
 
     let fixed = fix_cli(&root, &["--allow-dirty"]).unwrap();
+    // The facts of the tried edits do not stand in for the files afterwards.
+    let again = korsai::run(&Configuration {
+        root: root.clone(),
+        ..Configuration::default()
+    })
+    .unwrap();
+    assert_eq!(fix_keys(&again), fix_keys(&fixed.left.diagnostics));
     assert_eq!(fix_keys(&fixed.applied), fixable);
     assert_eq!(fix_keys(&fixed.undone), breaks);
     assert_eq!(fix_keys(&fixed.unmatched), BTreeSet::new());

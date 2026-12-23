@@ -5,7 +5,13 @@ use std::path::{Component, Path, PathBuf};
 use rustc_lexer::{FrontmatterAllowed, TokenKind};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::source_map::SourceMap;
-use rustc_span::{BytePos, FileName, RemapPathScopeComponents, SourceFile, Span};
+use rustc_span::{BytePos, FileName, RemapPathScopeComponents, SourceFile, Span, Symbol};
+
+use korsai::wire::edit_variable;
+
+mod edits;
+
+pub use edits::EditedFiles;
 
 struct CachedFile {
     abs: Option<PathBuf>,
@@ -17,13 +23,15 @@ struct CachedFile {
 /// all passes.
 pub struct FilePathCache {
     ws_root: PathBuf,
+    edits: EditedFiles,
     files: RefCell<HashMap<BytePos, CachedFile>>,
 }
 
 impl FilePathCache {
-    pub fn new(ws_root: &Path) -> Self {
+    pub fn new(ws_root: &Path, edits: EditedFiles) -> Self {
         Self {
             ws_root: ws_root.to_path_buf(),
+            edits,
             files: RefCell::new(HashMap::new()),
         }
     }
@@ -95,6 +103,33 @@ impl FilePathCache {
     pub fn is_in_dir(&self, file: &SourceFile, dir: &Path) -> bool {
         self.with_cached(file, |entry| {
             entry.abs.as_deref().is_some_and(|p| p.starts_with(dir))
+        })
+    }
+
+    /// Makes the edited text of every workspace file the unit read part of Cargo's freshness
+    /// check for it. Call it after expansion, which reads the last file, and before rustc
+    /// writes the dep-info.
+    pub fn track_edits(&self, tcx: TyCtxt<'_>) {
+        let mut env_depinfo = tcx.sess.env_depinfo.lock();
+        for file in tcx.sess.source_map().files().iter() {
+            if file.is_imported() {
+                continue;
+            }
+            if let Some(file) = self.rel_path(file) {
+                let name = edit_variable(&file);
+                let value = std::env::var(&name).ok();
+                env_depinfo.insert((Symbol::intern(&name), value.as_deref().map(Symbol::intern)));
+            }
+        }
+    }
+
+    /// The production lines of the file at `path`, and whether its header says it is generated.
+    pub fn stats(&self, path: &Path) -> (usize, bool) {
+        if let Some(text) = self.edits.text(path) {
+            return file_stats(text);
+        }
+        std::fs::read(path).map_or((0, false), |bytes| {
+            file_stats(&String::from_utf8_lossy(&bytes))
         })
     }
 
@@ -185,12 +220,8 @@ pub fn count_prod_lines(text: &str) -> usize {
     lines
 }
 
-pub fn file_stats(path: &Path) -> (usize, bool) {
-    let Ok(bytes) = std::fs::read(path) else {
-        return (0, false);
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let lines = count_prod_lines(&text);
+fn file_stats(text: &str) -> (usize, bool) {
+    let lines = count_prod_lines(text);
     let generated = text.lines().take(10).any(|line| {
         let trimmed = line.trim();
         let is_comment = trimmed.starts_with("//") || trimmed.starts_with("/*");

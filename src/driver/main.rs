@@ -44,10 +44,10 @@ use rustc_span::Symbol;
 
 use korsai::BUG_REPORT_URL;
 use korsai::models::schema::ActiveModels;
-use korsai::wire::{TargetInfo, WIRE_VERSION, WorkspacePlan};
+use korsai::wire::{EditedSources, TargetInfo, WIRE_VERSION, WorkspacePlan};
 
 use crate::discover::Discovery;
-use crate::files::{FilePathCache, normalize_lexical};
+use crate::files::{EditedFiles, FilePathCache, normalize_lexical};
 
 const BUILD_SYSROOT: &str = env!("KORSAI_BUILD_SYSROOT");
 
@@ -82,6 +82,7 @@ struct ExtractCallbacks {
     root: PathBuf,
     plan: PlanSource,
     models: ActiveModels,
+    edits: EditedFiles,
     is_test_harness: bool,
     facts_file: PathBuf,
 }
@@ -89,6 +90,16 @@ struct ExtractCallbacks {
 impl Callbacks for ExtractCallbacks {
     fn config(&mut self, config: &mut Config) {
         config.track_state = Some(Box::new(track_driver));
+        if !self.edits.is_empty() {
+            config.file_loader = Some(Box::new(self.edits.clone()));
+        }
+    }
+
+    fn after_expansion(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
+        if matches!(self.plan, PlanSource::File { .. }) {
+            FilePathCache::new(&self.root, self.edits.clone()).track_edits(tcx);
+        }
+        Compilation::Continue
     }
 
     fn after_analysis(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
@@ -96,7 +107,7 @@ impl Callbacks for ExtractCallbacks {
         let (plan, target) = match &self.plan {
             PlanSource::File { plan, target } => (plan, target),
             PlanSource::Discover(discovery) => {
-                let paths = FilePathCache::new(&self.root);
+                let paths = FilePathCache::new(&self.root, self.edits.clone());
                 discovered = discovery
                     .plan(tcx, &paths, self.is_test_harness)
                     .unwrap_or_else(|error| tcx.dcx().fatal(format!("korsai-driver: {error}")));
@@ -108,6 +119,7 @@ impl Callbacks for ExtractCallbacks {
             &self.root,
             plan,
             &self.models,
+            self.edits.clone(),
             target,
             self.is_test_harness,
         );
@@ -315,6 +327,7 @@ fn load_context(
     };
 
     Ok(Some(ExtractCallbacks {
+        edits: load_edits(&root)?,
         facts_file: explicit_out.unwrap_or_else(|| facts_file_path(args, &target)),
         root,
         plan: PlanSource::File { plan, target },
@@ -332,6 +345,7 @@ fn discover_context(args: &[String], third_party: Vec<String>) -> Result<Extract
         facts_file: discovery.facts_file.clone(),
         plan: PlanSource::Discover(discovery),
         models: load_models()?,
+        edits: EditedFiles::default(),
         is_test_harness: is_test_build(args),
     })
 }
@@ -352,6 +366,17 @@ fn load_models() -> Result<ActiveModels, String> {
         )
     })?;
     serde_json::from_slice(&bytes).map_err(|e| format!("failed to parse crate models: {e}"))
+}
+
+fn load_edits(root: &Path) -> Result<EditedFiles, String> {
+    let Some(path) = std::env::var_os("KORSAI_EDITS") else {
+        return Ok(EditedFiles::default());
+    };
+    let bytes = fs::read(&path)
+        .map_err(|e| format!("failed to read edits `{}`: {e}", Path::new(&path).display()))?;
+    let edits: EditedSources =
+        serde_json::from_slice(&bytes).map_err(|e| format!("failed to parse edits: {e}"))?;
+    Ok(EditedFiles::new(root, &edits))
 }
 
 fn is_test_build(args: &[String]) -> bool {

@@ -10,7 +10,8 @@ use std::process::Command;
 
 use crate::diagnostic::{Change, Diagnostic, Edit, Error, Lint};
 use crate::lints::counted;
-use crate::{Configuration, Fixing, Report, check, whole};
+use crate::wire::EditedSources;
+use crate::{Configuration, Fixing, Report, check_edited, whole};
 
 mod hidden;
 
@@ -31,20 +32,22 @@ pub struct Fixed {
     pub formatted: bool,
     /// The findings after the fixes; with `--dry-run`, those the fixes would leave.
     pub left: Report,
-    /// Whether the files went back as they were.
+    /// Whether the files stayed as they were.
     pub dry_run: bool,
 }
 
-/// Runs the selected rules, applies the edits of their findings, keeps the edits with which
-/// the workspace still builds, and runs them again. With `--dry-run`, or on an error, the files
-/// go back as they were.
+/// Runs the selected rules, keeps the edits of their findings with which the workspace still
+/// builds, and runs the rules again. The compiler reads the edited text from korsai meanwhile:
+/// the files change only at the end, when the result is known to build, and with `--dry-run`
+/// not at all.
 ///
 /// # Errors
 ///
 /// Returns an error when the workspace does not build or has uncommitted changes (unless
-/// `--allow-dirty`), a file cannot be read or written, or the analysis fails.
+/// `--allow-dirty`), a file cannot be read or written, a file changed while korsai tried the
+/// edits, or the analysis fails.
 pub fn fix(configuration: &Configuration, fixing: Fixing) -> Result<Fixed, Error> {
-    let report = check_built(configuration)?;
+    let report = check_built(configuration, &EditedSources::default())?;
     if !fixing.allow_dirty {
         clean_tree(&report.root)?;
     }
@@ -85,37 +88,28 @@ pub fn fix(configuration: &Configuration, fixing: Fixing) -> Result<Fixed, Error
     let indices: Vec<usize> = (0..groups.len()).collect();
     let mut state = SettleState {
         configuration,
-        root: &root,
         groups: &groups,
         originals: &originals,
-        on_disk: originals.clone(),
         kept: Vec::new(),
         broke: Vec::new(),
-        last_ok: None,
+        left: report,
     };
-    let outcome = settle(&mut state, &indices).and_then(|()| {
-        write(&root, &groups, &originals, &mut state.on_disk, &state.kept)?;
-        let did_fmt =
-            !state.kept.is_empty() && formatted_before && !formatted(&root) && run_fmt(&root);
-        if did_fmt {
-            // `cargo fmt` rewrote files on disk, so our cached on-disk state is stale and
-            // we re-run `check` to get fresh locations.
-            state.on_disk.clear();
-            let left = check_built(configuration)?;
-            return Ok((true, left));
+    settle(&mut state, &indices)?;
+    let SettleState {
+        kept,
+        broke,
+        mut left,
+        ..
+    } = state;
+    let mut formatted_after = false;
+    if !fixing.dry_run && !kept.is_empty() {
+        write(&root, &originals, &edited(&groups, &originals, &kept))?;
+        if formatted_before && !formatted(&root) && run_fmt(&root) {
+            // `cargo fmt` moved lines of the fixed code: find the findings where they are now.
+            formatted_after = true;
+            left = check_built(configuration, &EditedSources::default())?;
         }
-        let left = match state.last_ok.take() {
-            Some(cached) => cached,
-            None if state.kept.is_empty() => report,
-            None => check_built(configuration)?,
-        };
-        Ok((false, left))
-    });
-    if outcome.is_err() || fixing.dry_run {
-        restore(&root, &originals, &mut state.on_disk)?;
     }
-    let (formatted, left) = outcome?;
-    let SettleState { kept, broke, .. } = state;
     let mut groups: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
     let mut take = |index: usize| groups.get_mut(index).and_then(Option::take);
     let applied = kept
@@ -133,7 +127,7 @@ pub fn fix(configuration: &Configuration, fixing: Fixing) -> Result<Fixed, Error
         undone,
         unmatched,
         gated,
-        formatted,
+        formatted: formatted_after,
         left,
         dry_run: fixing.dry_run,
     })
@@ -212,20 +206,19 @@ struct Span {
     text: Option<String>,
 }
 
-/// [`check`] of a workspace that compiles: fixes are kept only while it does.
-fn check_built(configuration: &Configuration) -> Result<Report, Error> {
-    whole(check(configuration)?, "fix")
+/// [`check_edited`] of a workspace that compiles: fixes are kept only while it does.
+fn check_built(configuration: &Configuration, edits: &EditedSources) -> Result<Report, Error> {
+    whole(check_edited(configuration, edits)?, "fix")
 }
 
 struct SettleState<'a> {
     configuration: &'a Configuration,
-    root: &'a Path,
     groups: &'a [Group],
     originals: &'a BTreeMap<String, String>,
-    on_disk: BTreeMap<String, String>,
     kept: Vec<usize>,
     broke: Vec<usize>,
-    last_ok: Option<Report>,
+    /// The findings with the edits of `kept`.
+    left: Report,
 }
 
 /// Keeps every group of `trying` with which the workspace builds on top of `kept`: all at
@@ -235,16 +228,10 @@ fn settle(state: &mut SettleState<'_>, trying: &[usize]) -> Result<(), Error> {
         return Ok(());
     }
     let with: Vec<usize> = state.kept.iter().chain(trying).copied().collect();
-    write(
-        state.root,
-        state.groups,
-        state.originals,
-        &mut state.on_disk,
-        &with,
-    )?;
-    if let Ok(report) = check_built(state.configuration) {
+    let edits = edited(state.groups, state.originals, &with);
+    if let Ok(report) = check_built(state.configuration, &edits) {
         state.kept.extend_from_slice(trying);
-        state.last_ok = Some(report);
+        state.left = report;
         return Ok(());
     }
     if let [only] = trying {
@@ -258,39 +245,82 @@ fn settle(state: &mut SettleState<'_>, trying: &[usize]) -> Result<(), Error> {
     settle(state, right)
 }
 
-/// Writes every file whose contents under `chosen` differ from `on_disk`.
-fn write(
-    root: &Path,
+/// The text of every file that the edits of the `chosen` groups change.
+fn edited(
     groups: &[Group],
     originals: &BTreeMap<String, String>,
-    on_disk: &mut BTreeMap<String, String>,
     chosen: &[usize],
-) -> Result<(), Error> {
+) -> EditedSources {
     let mut by_file: BTreeMap<&str, Vec<&Span>> = BTreeMap::new();
-    for file in originals.keys() {
-        by_file.entry(file.as_str()).or_default();
-    }
     for &index in chosen {
         for span in groups.get(index).into_iter().flat_map(|group| &group.spans) {
             by_file.entry(span.file.as_str()).or_default().push(span);
         }
     }
-    for (file, mut spans) in by_file {
+    let texts = by_file
+        .into_iter()
+        .filter_map(|(file, mut spans)| {
+            let original = originals.get(file)?;
+            Some((file.to_owned(), apply_spans(original, &mut spans)))
+        })
+        .collect();
+    EditedSources::new(texts)
+}
+
+/// Writes the edited files, or none of them: when one no longer holds the text the edits were
+/// made for, or cannot be written, the others stay or go back as they were.
+fn write(
+    root: &Path,
+    originals: &BTreeMap<String, String>,
+    edits: &EditedSources,
+) -> Result<(), Error> {
+    for (file, _) in edits.iter() {
+        let path = root.join(file);
+        let now = fs::read_to_string(&path)
+            .map_err(|e| Error::io(format!("cannot read {}", path.display()), e))?;
+        if originals.get(file).is_none_or(|original| *original != now) {
+            return Err(Error::fix(format!(
+                "{} changed while korsai tried the fixes, so it wrote none of them; run it again",
+                path.display()
+            )));
+        }
+    }
+    let mut written = Vec::new();
+    for (file, text) in edits.iter() {
+        let path = root.join(file);
+        // A failed write may have truncated the file, so it goes back too.
+        written.push(file);
+        if let Err(error) = fs::write(&path, text) {
+            let mut context = format!("cannot write {}", path.display());
+            for file in put_back(root, originals, &written) {
+                let _ = write!(context, "; {file} could not be put back");
+            }
+            return Err(Error::io(context, error));
+        }
+    }
+    Ok(())
+}
+
+/// Gives `files` their original text again; returns those that could not be written and no
+/// longer hold it.
+fn put_back<'a>(
+    root: &Path,
+    originals: &BTreeMap<String, String>,
+    files: &[&'a str],
+) -> Vec<&'a str> {
+    let mut lost = Vec::new();
+    for &file in files {
         let Some(original) = originals.get(file) else {
             continue;
         };
-        let text = apply_spans(original, &mut spans);
-        if on_disk.get(file).is_some_and(|current| current == &text) {
-            continue;
-        }
         let path = root.join(file);
-        // A failed write may have truncated the file: forget what it held so `restore` rewrites it.
-        on_disk.remove(file);
-        fs::write(&path, &text)
-            .map_err(|e| Error::io(format!("cannot write {}", path.display()), e))?;
-        on_disk.insert(file.to_owned(), text);
+        if fs::write(&path, original).is_err()
+            && fs::read_to_string(&path).ok().as_ref() != Some(original)
+        {
+            lost.push(file);
+        }
     }
-    Ok(())
+    lost
 }
 
 /// Applies `spans` to `original`, merging adjacent or overlapping deletions and trimming a
@@ -327,24 +357,6 @@ fn apply_spans(original: &str, spans: &mut [&Span]) -> String {
         text.replace_range(from..to, with.unwrap_or_default());
     }
     text
-}
-
-fn restore(
-    root: &Path,
-    originals: &BTreeMap<String, String>,
-    on_disk: &mut BTreeMap<String, String>,
-) -> Result<(), Error> {
-    for (file, text) in originals {
-        if on_disk.get(file).is_some_and(|current| current == text) {
-            continue;
-        }
-        let path = root.join(file);
-        on_disk.remove(file);
-        fs::write(&path, text)
-            .map_err(|e| Error::io(format!("cannot write {}", path.display()), e))?;
-        on_disk.insert(file.clone(), text.clone());
-    }
-    Ok(())
 }
 
 /// The byte ranges of `edits`, reading each file once into `files`; `None` when one of
@@ -807,8 +819,8 @@ fn by_rule(diagnostics: &[Diagnostic]) -> Vec<(Lint, usize)> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{Group, Span, apply_spans, delete_use_at, offset, whole_lines, write};
-    use crate::{Diagnostic, Lint};
+    use super::{Span, apply_spans, delete_use_at, offset, whole_lines, write};
+    use crate::wire::EditedSources;
 
     fn delete_use(text: &str, from: usize, to: usize) -> Option<(usize, usize)> {
         let head = text.get(..from)?.rfind("pub use ")?;
@@ -944,35 +956,42 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_write_forgets_what_the_file_held() {
-        // `src` is a directory, so writing it fails: as a partial write might have truncated
-        // it, `restore` must not take it for still holding the original.
+    fn a_failed_or_outdated_write_changes_no_file() {
         let root = std::env::temp_dir().join(format!("korsai-fix-write-{}", std::process::id()));
         std::fs::create_dir_all(root.join("src")).unwrap();
-        let originals = BTreeMap::from([("src".to_owned(), "fn a() {}\n".to_owned())]);
-        let mut on_disk = originals.clone();
-        let groups = [Group {
-            diagnostic: Diagnostic {
-                lint: Lint::UntypedJson,
-                key: String::new(),
-                message: String::new(),
-                location: None,
-                evidence: Vec::new(),
-                fix: String::new(),
-                legit_if: String::new(),
-                edits: Vec::new(),
-                declarations: Vec::new(),
-            },
-            spans: vec![Span {
-                file: "src".to_owned(),
-                from: 0,
-                to: 2,
-                text: None,
-            }],
-        }];
-        let written = write(&root, &groups, &originals, &mut on_disk, &[0]);
+        let old = "fn a() {}\n".to_owned();
+        let texts = |text: &str| {
+            BTreeMap::from(["a.rs", "b.rs"].map(|file| (file.to_owned(), text.to_owned())))
+        };
+        let originals = texts(&old);
+        let edits = EditedSources::new(texts("fn b() {}\n"));
+        std::fs::write(root.join("a.rs"), &old).unwrap();
+        std::fs::write(root.join("b.rs"), "fn edited_meanwhile() {}\n").unwrap();
+        let outdated = write(&root, &originals, &edits);
+        let after_outdated = std::fs::read_to_string(root.join("a.rs")).unwrap();
+
+        std::fs::write(root.join("b.rs"), &old).unwrap();
+        let read_only = |on: bool| {
+            let mut permissions = std::fs::metadata(root.join("b.rs")).unwrap().permissions();
+            permissions.set_readonly(on);
+            std::fs::set_permissions(root.join("b.rs"), permissions).unwrap();
+        };
+        read_only(true);
+        let failed = write(&root, &originals, &edits);
+        let after_failed = std::fs::read_to_string(root.join("a.rs")).unwrap();
+        read_only(false);
+        let written = write(&root, &originals, &edits);
+        let after_written = std::fs::read_to_string(root.join("b.rs")).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
-        assert!(written.is_err());
-        assert!(on_disk.is_empty(), "{on_disk:?}");
+
+        assert!(outdated.unwrap_err().to_string().contains("b.rs changed"));
+        assert_eq!(after_outdated, old);
+        let failed = failed.unwrap_err().to_string();
+        assert!(failed.contains("cannot write"), "{failed}");
+        // The read-only file never lost its text, so there is nothing to put back.
+        assert!(!failed.contains("could not be put back"), "{failed}");
+        assert_eq!(after_failed, old);
+        assert!(written.is_ok());
+        assert_eq!(after_written, "fn b() {}\n");
     }
 }

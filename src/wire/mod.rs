@@ -1,4 +1,5 @@
 mod compact;
+mod edits;
 mod facts;
 mod hash;
 
@@ -6,6 +7,7 @@ use std::ops::{BitOr, BitOrAssign};
 
 use serde::{Deserialize, Serialize};
 
+pub use edits::{EditedSources, edit_variable};
 pub use facts::*;
 pub use hash::{StableHash, canonicalize, facts_file_name};
 

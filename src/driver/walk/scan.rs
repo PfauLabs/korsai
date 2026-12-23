@@ -14,7 +14,7 @@ use rustc_span::{ExpnKind, MacroKind, Symbol, sym};
 use korsai::models::schema::ActiveModels;
 use korsai::wire::{CanonicalKey, RawModule, Role, TargetInfo, WirePoint};
 
-use crate::files::{FilePathCache, file_stats, span_line_count};
+use crate::files::{FilePathCache, span_line_count};
 use crate::hir_util;
 use crate::keys::KeyBuilder;
 use crate::{panics, paths};
@@ -145,7 +145,7 @@ impl CrateScan {
     ) -> CrateScan {
         let test_only = target.role != Role::Normal;
         let root_file = paths.relative(src_path);
-        let (root_lines, root_generated) = file_stats(src_path);
+        let (root_lines, root_generated) = paths.stats(src_path);
         let mut scan = CrateScan {
             synthetic: HashSet::new(),
             test_fns: HashSet::new(),
@@ -298,7 +298,7 @@ impl CrateScan {
         let (declared_in, line, column) = paths.span_location(tcx, item.span);
         let declared = declared_in.map(|file| (file, WirePoint { line, column }));
         let raw = if let Some(abs) = own_file {
-            let (lines, generated) = file_stats(abs);
+            let (lines, generated) = paths.stats(abs);
             self.module_files.extend(inner_rel.clone());
             RawModule {
                 path: keys.module_path(item.owner_id.to_def_id()),
