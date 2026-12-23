@@ -168,7 +168,7 @@ Without the plugin, add one line to `AGENTS.md` / `CLAUDE.md`:
   #   fail-on-findings: false            # report without failing the step
 ```
 
-The tag is the korsai release to run. Findings become annotations on the pull request and fail the step. Cache `target/korsai` to make later runs faster.
+The tag is the korsai release to run. Findings become annotations on the pull request and fail the step. Settings from `Cargo.toml` or `korsai.toml` apply, and `with:` overrides them. Cache `target/korsai` to make later runs faster.
 
 </details>
 
