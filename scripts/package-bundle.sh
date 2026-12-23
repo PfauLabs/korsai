@@ -5,6 +5,7 @@
 #   lib/{libLLVM.*,librustc_driver-*}
 #   lib/rustlib/<host>/lib/{*.rlib,libstd-*,libtest-*}
 #   lib/rustlib/<host>/bin/
+#   LICENSE, THIRD_PARTY_LICENSES
 #
 # On Windows (run from Git Bash) the binaries end in .exe, cargo-korsai.exe is a copy,
 # the compiler DLLs sit in bin/ next to korsai-driver.exe (Windows has no rpath and
@@ -75,6 +76,7 @@ cp "$SYSROOT_DIR/bin/rustc$EXE" "$STAGE_DIR/bin/rustc$EXE"
 if [ -f "$SYSROOT_DIR/bin/cargo$EXE" ]; then
   cp "$SYSROOT_DIR/bin/cargo$EXE" "$STAGE_DIR/bin/cargo$EXE"
 fi
+cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_LICENSES" "$STAGE_DIR/"
 
 # 2. Core compiler shared libraries needed at runtime by korsai-driver and rustc
 shopt -s nullglob
