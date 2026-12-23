@@ -1,6 +1,7 @@
 mod architecture;
 mod blocking;
 mod clocks;
+mod clones;
 mod config_fields;
 mod crate_allow;
 mod duplicates;
@@ -8,7 +9,6 @@ mod errors;
 mod panics;
 mod report;
 mod stubs;
-mod swallow;
 mod tasks;
 mod test_api;
 mod traits;
@@ -158,10 +158,17 @@ fn collect_tasks(selected: &BTreeSet<Lint>) -> Vec<Task> {
         tasks.push(Task::Plain(|ctx| errors::matched_texts(ctx.program)));
     }
     if has(Lint::LogAndSwallow) {
-        tasks.push(Task::Plain(|ctx| swallow::log_swallows(ctx.program)));
+        tasks.push(Task::Plain(|ctx| {
+            errors::swallow::log_swallows(ctx.program)
+        }));
     }
     if has(Lint::ErrorSourceErasure) {
-        tasks.push(Task::Plain(|ctx| swallow::source_erasures(ctx.program)));
+        tasks.push(Task::Plain(|ctx| {
+            errors::swallow::source_erasures(ctx.program)
+        }));
+    }
+    if has(Lint::NeedlessClone) {
+        tasks.push(Task::Plain(|ctx| clones::check(ctx.program)));
     }
     if has(Lint::DetachedFallibleTask) {
         tasks.push(Task::Plain(|ctx| tasks::check(ctx.program)));

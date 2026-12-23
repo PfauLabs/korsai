@@ -133,6 +133,7 @@ const ERRORS: &str = "Error discipline";
 const ASYNC: &str = "Async safety";
 const HOLLOW: &str = "Dead & hollow layers";
 const STATE: &str = "Architecture & state";
+const OWNERSHIP: &str = "Ownership";
 const LAYOUT: &str = "Layout";
 const TESTS: &str = "Tests";
 
@@ -239,6 +240,9 @@ rules! {
     UntypedJson => "untyped-json", Architecture, STATE,
         "Production code that traverses `serde_json::Value` by nested literal string keys or extracts three or more literal string keys in one function instead of deserializing into typed structs.",
         "define a `#[derive(Deserialize)]` struct for the expected JSON shape and deserialize with `serde_json::from_value` or `serde_json::from_str`";
+    NeedlessClone => "needless-clone", Slop, OWNERSHIP,
+        "Copies of heap data (`clone`, `to_owned`, `to_string`, `to_vec`) that are only read while the original stays in place, and copies of a whole struct for one of its fields.",
+        "borrow the original instead of copying it, or copy only the field you use";
 }
 
 impl Lint {
@@ -278,6 +282,7 @@ impl Lint {
                 | Self::DuplicateBody
                 | Self::UntypedJson
                 | Self::UnwrapOnLookup
+                | Self::NeedlessClone
         )
     }
 }

@@ -1,14 +1,16 @@
+pub mod swallow;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::report::{
-    HELD_IN_MIND, Site, is_production_site, item_display, item_location, legit, listed,
-    push_overflow, subject, summarize_sites,
-};
-use super::{Diagnostic, Lint, Location};
 use crate::facts::{
     ErrorTextMatch, FileId, ItemFlags, ItemId, ItemKind, Program, RefFlags, Reference,
     SwallowedError, Visibility,
 };
+use crate::lints::report::{
+    HELD_IN_MIND, Site, is_production_site, item_display, item_location, legit, listed,
+    push_overflow, subject, summarize_sites,
+};
+use crate::lints::{Diagnostic, Lint, Location};
 
 pub fn silent_errors(program: &Program) -> Vec<Diagnostic> {
     let drop_only = drop_only_fns(program);

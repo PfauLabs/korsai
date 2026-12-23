@@ -10,7 +10,7 @@ pub use crate::wire::{
     WireVis as Visibility,
 };
 use crate::wire::{
-    CanonicalKey, RawConfigField, RawConfigUse, RawConversion, RawLayerFn, RawLayerType,
+    CanonicalKey, CopyUse, RawConfigField, RawConfigUse, RawConversion, RawLayerFn, RawLayerType,
     TargetKind, WireLayer, WireLock, WireLookup, WirePoint, WireSpan,
 };
 
@@ -64,6 +64,7 @@ pub struct Program {
     pub derive_used: FxHashSet<ItemId>,
     pub log_swallows: Vec<LogSwallow>,
     pub source_erasures: Vec<SourceErasure>,
+    pub needless_clones: Vec<NeedlessClone>,
     pub detached_tasks: Vec<DetachedTask>,
     pub held_across_await: Vec<HeldAcrossAwait>,
     /// Production reads of `serde_json::Value` by literal string keys or JSON pointers.
@@ -416,6 +417,23 @@ pub struct SourceErasure {
     pub holds: String,
     /// Where the conversion is written: "`map_err`", "the `Err` arm", "the `if let Err` branch".
     pub shape: String,
+}
+
+/// A copy that a reference could replace (`needless-clone`); fields as in `RawNeedlessClone`.
+#[derive(Debug, Clone)]
+pub struct NeedlessClone {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    /// The last line and the column after the code the fact is about.
+    pub end: (u32, u32),
+    pub holder: Option<ItemId>,
+    pub copied: String,
+    pub borrow: String,
+    pub ty: String,
+    pub binding: Option<String>,
+    pub usage: CopyUse,
+    pub in_loop: bool,
 }
 
 /// A spawned task or thread with a fallible output whose handle is dropped.

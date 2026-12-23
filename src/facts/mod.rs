@@ -24,9 +24,9 @@ pub use program::{
     BlockingCall, BodyHash, BoolArg, BoolArgVia, BoundKind, BoundSite, Callee, ClockContextKind,
     ClockUse, CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, Forwarder, Gate,
     GenericParam, HeldAcrossAwait, ImportPath, InstanceArg, Item, ItemFlags, ItemId, ItemKind,
-    JsonAccess, LockSection, LogSwallow, LookupKind, PanicKind, PanicSite, ParamDecl, Program,
-    Reexport, ReexportKind, RefFlags, Reference, SourceErasure, StubFn, SwallowedError,
-    TestInstance, TupleIndex, TyArg, Visibility, Wrapper,
+    JsonAccess, LockSection, LogSwallow, LookupKind, NeedlessClone, PanicKind, PanicSite,
+    ParamDecl, Program, Reexport, ReexportKind, RefFlags, Reference, SourceErasure, StubFn,
+    SwallowedError, TestInstance, TupleIndex, TyArg, Visibility, Wrapper,
 };
 pub(crate) use toolchain::rustc_path;
 pub use tree::{NodeId, NodeKind, Tree};

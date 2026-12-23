@@ -731,6 +731,38 @@ pub struct RawLogSwallow {
     pub returns: String,
 }
 
+/// A copy of heap data that a reference could replace (`needless-clone`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawNeedlessClone {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    /// The last line of the call and the 1-based column after it.
+    pub end: (u32, u32),
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    /// The copied expression (`self.tables`).
+    pub copied: String,
+    /// The code that lends it (`&self.tables`).
+    pub borrow: String,
+    /// The type of the copy (`HashMap<String, Table>`).
+    pub ty: String,
+    /// The variable that the copy initializes.
+    pub binding: Option<String>,
+    pub usage: CopyUse,
+    /// The function makes the copy again and again in a loop.
+    pub in_loop: bool,
+}
+
+/// What a function does with a copy it need not make.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopyUse {
+    /// Only reads it, and nothing changes the original meanwhile.
+    Read,
+    /// Uses one field of it, while others own heap data too.
+    Field { used: String, wasted: Vec<String> },
+}
+
 /// An error converted in a way that drops its `source()` chain (`error-source-erasure`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawSourceErasure {

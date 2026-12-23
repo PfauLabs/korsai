@@ -3,6 +3,8 @@
 extern crate rustc_abi;
 extern crate rustc_ast;
 extern crate rustc_attr_ir;
+extern crate rustc_borrowck;
+extern crate rustc_data_structures;
 extern crate rustc_driver;
 extern crate rustc_hir;
 extern crate rustc_infer;
@@ -44,10 +46,12 @@ use rustc_span::Symbol;
 
 use korsai::BUG_REPORT_URL;
 use korsai::models::schema::ActiveModels;
-use korsai::wire::{EditedSources, TargetInfo, WIRE_VERSION, WorkspacePlan};
+use korsai::wire::{EditedSources, Role, TargetInfo, TargetKind, WIRE_VERSION, WorkspacePlan};
 
 use crate::discover::Discovery;
+use crate::extract::Unit;
 use crate::files::{EditedFiles, FilePathCache, normalize_lexical};
+use crate::passes::copies::{self, NeedlessClone};
 
 const BUILD_SYSROOT: &str = env!("KORSAI_BUILD_SYSROOT");
 
@@ -85,6 +89,8 @@ struct ExtractCallbacks {
     edits: EditedFiles,
     is_test_harness: bool,
     facts_file: PathBuf,
+    /// Found before the analysis, which uses up what they are read from.
+    needless_clones: Vec<NeedlessClone>,
 }
 
 impl Callbacks for ExtractCallbacks {
@@ -98,6 +104,15 @@ impl Callbacks for ExtractCallbacks {
     fn after_expansion(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
         if matches!(self.plan, PlanSource::File { .. }) {
             FilePathCache::new(&self.root, self.edits.clone()).track_edits(tcx);
+        }
+        let production = match &self.plan {
+            PlanSource::File { target, .. } => {
+                target.role == Role::Normal && target.target_kind != TargetKind::Example
+            }
+            PlanSource::Discover(_) => true,
+        };
+        if production && !self.is_test_harness {
+            self.needless_clones = copies::find(tcx);
         }
         Compilation::Continue
     }
@@ -120,8 +135,11 @@ impl Callbacks for ExtractCallbacks {
             plan,
             &self.models,
             self.edits.clone(),
-            target,
-            self.is_test_harness,
+            Unit {
+                target,
+                is_test_harness: self.is_test_harness,
+                needless_clones: std::mem::take(&mut self.needless_clones),
+            },
         );
         facts.wire_version = WIRE_VERSION;
         if let Err(error) = write_facts(&self.facts_file, &facts) {
@@ -333,6 +351,7 @@ fn load_context(
         plan: PlanSource::File { plan, target },
         models,
         is_test_harness,
+        needless_clones: Vec::new(),
     }))
 }
 
@@ -347,6 +366,7 @@ fn discover_context(args: &[String], third_party: Vec<String>) -> Result<Extract
         models: load_models()?,
         edits: EditedFiles::default(),
         is_test_harness: is_test_build(args),
+        needless_clones: Vec::new(),
     })
 }
 

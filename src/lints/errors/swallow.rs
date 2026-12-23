@@ -1,8 +1,8 @@
 //! `log-and-swallow` and `error-source-erasure`: one finding per site.
 
-use super::report::{is_production_site, legit, subject};
-use super::{Diagnostic, Lint, Location};
 use crate::facts::{LogSwallow, Program, SourceErasure};
+use crate::lints::report::{is_production_site, legit, subject};
+use crate::lints::{Diagnostic, Lint, Location};
 
 pub fn log_swallows(program: &Program) -> Vec<Diagnostic> {
     program

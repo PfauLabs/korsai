@@ -195,7 +195,10 @@ fn field_leak_reads() {
     check(&[case(
         "field_leak_reads",
         None,
-        &["field-leak reads::volume::Volume::pool"],
+        &[
+            "field-leak reads::volume::Volume::pool",
+            "needless-clone reads::user::by_resource frame.hosts()",
+        ],
     )]);
 }
 
@@ -2277,6 +2280,95 @@ fn persisted_hashes_are_pinned() {
         korsai::wire::StableHash::new().bytes(b"a").finish(),
         0xaf63_dc4c_8601_ec8c
     );
+}
+
+/// The functions of `source` whose name starts with `prefix`.
+fn functions(source: &str, prefix: &str) -> BTreeSet<String> {
+    source
+        .lines()
+        .filter_map(|line| line.split_once("fn ")?.1.split_once('('))
+        .map(|(name, _)| name.to_owned())
+        .filter(|name| name.starts_with(prefix))
+        .collect()
+}
+
+/// The functions that the findings are in, by the subject at the start of their key.
+fn reported_functions(found: &[korsai::Diagnostic]) -> BTreeSet<String> {
+    found
+        .iter()
+        .filter_map(|d| d.key.split(' ').next()?.rsplit("::").next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn needless_clone_reports_copies_that_a_reference_could_replace() {
+    let root = workspace("needless_clone", None);
+    let source = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+    let rule = korsai::Lint::NeedlessClone;
+    let found = only_found("needless_clone", None, rule);
+    assert_eq!(reported_functions(&found), functions(&source, "found_"));
+
+    let tables = report(
+        &found,
+        "needless_clone::Database::found_other_field_changes self.tables",
+    );
+    assert_eq!(
+        tables.message,
+        "`needless_clone::Database::found_other_field_changes` copies `self.tables` only to read it"
+    );
+    assert_eq!(
+        tables.evidence,
+        [
+            "the copy is a `HashMap<String, Table>`, which owns heap memory",
+            "nothing changes, moves or drops `self.tables` while the copy is in use, so the borrow checker accepts a reference",
+        ]
+    );
+    assert_eq!(tables.fix, "borrow it: `let tables = &self.tables;`");
+
+    let schema = report(
+        &found,
+        "needless_clone::Database::found_one_field self.schema",
+    );
+    assert_eq!(
+        schema.message,
+        "`needless_clone::Database::found_one_field` copies all of `self.schema` to use only `keys`"
+    );
+    assert_eq!(schema.evidence[1], "nothing uses its copy of `rows`");
+    assert_eq!(schema.fix, "copy only `keys` out of `self.schema`");
+
+    let text = report(&found, "needless_clone::found_text name");
+    assert_eq!(text.fix, "borrow it: `let name = name;`");
+    let array = report(&found, "needless_clone::found_array numbers");
+    assert_eq!(array.fix, "borrow it: `let numbers = &numbers[..];`");
+    let base = report(&found, "needless_clone::found_struct_base effect");
+    assert_eq!(base.fix, "use `*effect` in place of the copy");
+    let behind_mut = report(&found, "needless_clone::found_behind_mut names");
+    assert_eq!(behind_mut.fix, "borrow it: `let snapshot = &*names;`");
+    let looped = report(&found, "needless_clone::found_in_a_loop prefix");
+    assert_eq!(
+        looped.evidence.last().map(String::as_str),
+        Some("a loop makes the copy again on every turn")
+    );
+}
+
+/// rustc does not look again at a function that did not change, but its findings stay.
+#[test]
+fn needless_clone_survives_an_incremental_build() {
+    let root = workspace("needless_clone", None);
+    let rule = "needless-clone";
+    let count = |root: &Path| {
+        keys(root.to_path_buf())
+            .iter()
+            .filter(|key| key.starts_with(rule))
+            .count()
+    };
+    let before = count(&root);
+    let path = root.join("src/lib.rs");
+    let source = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{source}\npub fn added() {{}}\n")).unwrap();
+    assert!(before > 0);
+    assert_eq!(count(&root), before);
 }
 
 #[test]

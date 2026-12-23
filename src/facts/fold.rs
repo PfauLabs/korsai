@@ -485,6 +485,7 @@ fn rekey_crate(
         derive_used,
         log_swallows,
         source_erasures,
+        needless_clones,
         detached_tasks,
         held_across_await,
         stub_fns,
@@ -556,6 +557,9 @@ fn rekey_crate(
         conversions,
     );
     u.misc(derive_used, json_accesses, stub_fns, body_hashes);
+    for raw in needless_clones {
+        u.site(&mut raw.module, &mut raw.holder);
+    }
 }
 
 #[cfg(test)]

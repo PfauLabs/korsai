@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `needless-clone` (slop): copies of heap data (`clone`, `to_owned`, `to_string`, `to_vec`, `to_path_buf`, `to_os_string`) that production code only reads while the original stays in place, and copies of a whole struct of which only one field is used. Whether a reference could stand in for the copy comes from the facts of rustc's own borrow checker.
+
 ## [0.18.1] - 2026-12-23
 
 ### Fixed
