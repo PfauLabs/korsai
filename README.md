@@ -266,6 +266,10 @@ Three rules also take the comment on a declaration, instead of on the code that 
 
 Adopt gradually on existing codebases with `--write-baseline korsai-baseline.json` / `--baseline korsai-baseline.json` (keyed by symbol, not line number).
 
+## Credits
+
+korsai started as a port of [deslop-please](https://github.com/deterministic-machines/deslop-please) by [Xiangpeng Hao](https://github.com/XiangpengHao) and the other contributors there. `module-cycle`, `tangle`, `field-leak`, `wide-directory`, `long-file` and `time-in-test` come from that project, korsai runs them on types and calls resolved by rustc. Thank you! The license of the ported code is in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
+
 ---
 
 Part of the [Pfau Labs `#deslop` linters](https://github.com/orgs/PfauLabs/repositories?q=topic:deslop) alongside [`tsuka`](https://github.com/PfauLabs/tsuka) (TypeScript), [`kotachi`](https://github.com/PfauLabs/kotachi) (Kotlin), and [`jakiri`](https://github.com/PfauLabs/jakiri) (Java). Architecture &amp; contributor invariants live in [`AGENTS.md`](AGENTS.md). Licensed under [MIT](LICENSE).
