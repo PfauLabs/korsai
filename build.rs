@@ -156,7 +156,8 @@ fn toolchain_mismatch_message(pinned: &str, found: &str) -> String {
          `llvm-tools-preview`), found {found}.\n\n\
          Recommended (prebuilt standalone bundle, no nightly Rust needed):\n  \
          brew install PfauLabs/tap/korsai\n  \
-         curl -LsSf https://github.com/PfauLabs/korsai/releases/latest/download/install.sh | sh\n\n\
+         curl -LsSf https://github.com/PfauLabs/korsai/releases/latest/download/install.sh | sh\n  \
+         cargo binstall --git https://github.com/PfauLabs/korsai korsai && korsai setup\n\n\
          To build from source with rustup (`cargo install --git` ignores `rust-toolchain.toml`):\n  \
          rustup toolchain install {pinned} --component rustc-dev llvm-tools-preview\n  \
          cargo +{pinned} install --git https://github.com/PfauLabs/korsai --locked korsai\n\n\

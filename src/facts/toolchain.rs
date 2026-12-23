@@ -259,26 +259,13 @@ pub(super) fn resolve_sysroot() -> Result<PathBuf, Error> {
     )))
 }
 
-/// Resolves the `rustc` binary using `KORSAI_SYSROOT`, the bundled sysroot next to the
-/// executable, `KORSAI_BUILD_SYSROOT`, `RUSTC`, or a plain `rustc` fallback.
-pub(crate) fn rustc_path() -> PathBuf {
-    if let Some(explicit) = std::env::var_os("KORSAI_SYSROOT")
-        && !explicit.is_empty()
-    {
-        let path = PathBuf::from(explicit);
-        if is_valid_sysroot(&path) {
-            return tool_path(&path, "rustc");
-        }
-    }
-    if let Some(sysroot) = local_sysroot() {
-        return tool_path(&sysroot, "rustc");
-    }
-    if let Some(rustc) = std::env::var_os("RUSTC")
-        && !rustc.is_empty()
-    {
-        return PathBuf::from(rustc);
-    }
-    PathBuf::from(if cfg!(windows) { "rustc.exe" } else { "rustc" })
+/// The `rustc` of the compiler korsai checks with.
+///
+/// # Errors
+///
+/// Returns an error when that compiler is not installed.
+pub(crate) fn rustc_path() -> Result<PathBuf, Error> {
+    Ok(tool_path(&resolve_sysroot()?, "rustc"))
 }
 
 fn local_sysroot() -> Option<PathBuf> {

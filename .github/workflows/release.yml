@@ -363,3 +363,43 @@ jobs:
           TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: .github/scripts/sync-release-meta.sh "${VERSION}"
+
+  # Last, because `cargo binstall korsai` takes the version from crates.io and then
+  # downloads the archives of its GitHub Release.
+  publish-crate:
+    name: Publish to crates.io
+    needs: [prepare, publish-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # A crate's first version cannot come from trusted publishing; somebody with an
+      # account publishes it by hand (AGENTS.md).
+      - name: Look for the crate on crates.io
+        id: crate
+        run: |
+          status="$(curl -sS -o /dev/null -w '%{http_code}' --retry 3 \
+            -A 'korsai release workflow' https://crates.io/api/v1/crates/korsai)"
+          case "${status}" in
+            200) echo "exists=true" >> "${GITHUB_OUTPUT}" ;;
+            404) echo "::warning::korsai is not on crates.io yet; publish the first version by hand." ;;
+            *) echo "::error::crates.io answered ${status}."; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@v7
+        if: steps.crate.outputs.exists == 'true'
+        with:
+          ref: v${{ needs.prepare.outputs.version }}
+
+      - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.crate.outputs.exists == 'true'
+        id: auth
+
+      - name: Publish
+        if: steps.crate.outputs.exists == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          rustup toolchain install
+          cargo publish --locked

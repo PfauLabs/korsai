@@ -5,6 +5,7 @@
 #   korsai setup       installs it into an empty RUSTUP_HOME, and no default toolchain
 #   korsai check       reports no findings in tests/fixtures/clean
 #   cargo korsai       runs the same korsai
+#   korsai fix         leaves alone what only another platform's code uses
 #
 #   .github/scripts/smoke-binstall.sh <archive>
 #
@@ -52,3 +53,28 @@ fi
 korsai check | tee "$tmp/after"
 grep -q "korsai: no findings" "$tmp/after"
 cargo-korsai korsai --version
+
+# `korsai fix` must ask the same toolchain what this platform is: code of another one uses
+# the function.
+mkdir -p "$tmp/other/src"
+cat > "$tmp/other/Cargo.toml" <<'TOML'
+[package]
+name = "other"
+version = "0.1.0"
+edition = "2024"
+TOML
+cat > "$tmp/other/src/main.rs" <<'RUST'
+fn main() {
+    here();
+}
+#[cfg(any(unix, windows))]
+fn here() {}
+#[cfg(not(any(unix, windows)))]
+fn here() {
+    only_elsewhere();
+}
+pub fn only_elsewhere() {}
+RUST
+cd "$tmp/other"
+korsai fix --dry-run --allow-dirty | tee "$tmp/fix"
+grep -q "would fix 0 findings" "$tmp/fix"

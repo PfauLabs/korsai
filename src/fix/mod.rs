@@ -148,7 +148,7 @@ fn collect_groups(report: &Report, configuration: &Configuration) -> Result<Coll
         root,
         configuration.target.as_deref(),
         configuration.all_features,
-    );
+    )?;
     let mut elsewhere = hidden::scan(root, &active, &mut packages)?;
     elsewhere.extend(hidden::neighbours(&report.neighbours, &mut packages)?);
 
