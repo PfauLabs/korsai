@@ -57,7 +57,7 @@ self_scope = "trait-crate"
 
 ## Exemptions & limitations
 
-- **Publishable libraries:** Public traits of publishable library crates are exempt.
+- **Publishable libraries:** Public traits of publishable library crates are exempt. A library that another Cargo project of the same repository, outside the workspace, builds by path counts as publishable.
 - **Macro-written traits:** A trait that a macro writes, including one a proc macro gives the span of a token of its input, is exempt.
 - **Framework `dyn` traits:** A trait that a framework takes as `dyn Trait` only is exempt, because its one implementing type cannot stand in for it. korsai knows the subtraits of `salsa::Database`; add others with `[workspace.metadata.korsai.models.single_impl] dyn_supertraits = ["my_crate::Host"]`.
 - **Extension & generic impls:** Impls for another crate's type (including `()` and `std` types, governed by `self_scope`) and generic impls (`impl<V: Bound> Trait for Wrapper<V>`) exempt the trait; a generic trait (`Handler<M>`) implemented multiple times for one type counts each impl.

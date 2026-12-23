@@ -6,6 +6,11 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A library of the workspace that another Cargo project of the same repository uses by path, such as a tool under `[workspace] exclude`, now counts as a library with users outside the workspace. Before, `unwired-code` and `pub-without-workspace-user` reported what only that project used, and `korsai fix` deleted it or made it `pub(crate)`, so that the project no longer compiled.
+- `korsai fix` also leaves a finding alone when such a project mentions a name that the fix would remove or narrow, and says so.
+
 ## [0.17.0] - 2026-12-23
 
 ### Added

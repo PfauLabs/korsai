@@ -2068,6 +2068,7 @@ fn exclude_and_setup_target_options() {
 }
 
 mod models;
+mod neighbours;
 mod ux;
 
 fn located(found: &[korsai::Diagnostic]) -> BTreeSet<(String, String, String)> {

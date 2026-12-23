@@ -30,7 +30,8 @@ pub struct Program {
     pub env_gate_calls: Vec<(ItemId, ItemId)>,
     pub publishable_packages: FxHashSet<NodeId>,
     /// Publishable libraries that a registry would accept (`publish` names a registry, or
-    /// `description` and `license` / `license-file` are set).
+    /// `description` and `license` / `license-file` are set), and libraries that a Cargo
+    /// project of the repository outside the workspace builds by path.
     pub registry_packages: FxHashSet<NodeId>,
     /// Whether any non-excluded workspace member declares a `[[bin]]` target.
     pub has_binary_target: bool,
@@ -652,6 +653,7 @@ impl Program {
     /// In workspaces that contain at least one binary target, only registry-ready libraries
     /// (`registry_packages`) count as external API so internal libraries lacking both
     /// `publish = false` and crates.io metadata are analyzed like workspace-internal code.
+    /// Libraries with a user next to the workspace are in that set too.
     /// In library-only workspaces with zero binary targets, all libraries without
     /// `publish = false` (`publishable_packages`) stay conservatively treated as external API.
     pub fn is_external_api_package(&self, pkg: NodeId) -> bool {

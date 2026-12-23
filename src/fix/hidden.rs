@@ -1,6 +1,7 @@
-//! Code that `#[cfg]` leaves out of this build. rustc never sees it, so the analysis cannot
-//! tell what it uses; a fix that removes or narrows a name it mentions could break another
-//! platform's or feature's build, which the check here cannot run.
+//! Code outside this build: what `#[cfg]` leaves out, and Cargo projects next to the workspace
+//! that use its packages. rustc never sees it, so the analysis cannot tell what it uses; a fix
+//! that removes or narrows a name it mentions could break another platform's, feature's or
+//! project's build, which the check here cannot run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -123,8 +124,8 @@ impl Packages {
     }
 }
 
-/// A stretch of a file under a `#[cfg(..)]` that the checked build leaves out, or a whole
-/// file such a `mod` loads.
+/// A stretch of a file under a `#[cfg(..)]` that the checked build leaves out, a whole file
+/// such a `mod` loads, or a file of a project next to the workspace.
 pub struct Hidden {
     pub file: PathBuf,
     pub from: usize,
@@ -132,7 +133,7 @@ pub struct Hidden {
     /// The directory of the package the file belongs to.
     pub package: Option<PathBuf>,
     text: String,
-    /// That package's parsed `Cargo.toml`.
+    /// That package's parsed `Cargo.toml`; `None` for a project next to the workspace.
     manifest: Option<Rc<PackageManifest>>,
 }
 
@@ -142,11 +143,12 @@ impl Hidden {
         mentions(&self.text, name)
     }
 
-    /// Whether its package's manifest names the package `name`, as a dependency would.
+    /// Whether its package's manifest names the package `name`, as a dependency would. A
+    /// project next to the workspace may also reach it through another project.
     pub fn may_depend_on(&self, name: &str) -> bool {
         self.manifest
             .as_ref()
-            .is_some_and(|manifest| manifest.deps.contains(name))
+            .is_none_or(|manifest| manifest.deps.contains(name))
     }
 
     /// Whether the stretch is in the library crate of its package, which a `pub(crate)` item
@@ -276,10 +278,6 @@ pub fn scan(root: &Path, active: &Active, packages: &mut Packages) -> Result<Vec
     rust_files(root, &mut files);
     files.sort();
     let mut hidden = Vec::new();
-    let read = |path: &Path| {
-        fs::read_to_string(path)
-            .map_err(|e| Error::io(format!("cannot read {}", path.display()), e))
-    };
     for file in files {
         let text = read(&file)?;
         for (from, to, module) in gated(&text, active) {
@@ -309,6 +307,40 @@ pub fn scan(root: &Path, active: &Active, packages: &mut Packages) -> Result<Vec
         }
     }
     Ok(hidden)
+}
+
+/// The Rust files of the Cargo projects in `projects`, without those of packages below them.
+///
+/// # Errors
+///
+/// Returns an error when one of them cannot be read.
+pub fn neighbours(projects: &[PathBuf], packages: &mut Packages) -> Result<Vec<Hidden>, Error> {
+    let mut found = Vec::new();
+    for project in projects {
+        let mut files = Vec::new();
+        rust_files(project, &mut files);
+        files.sort();
+        for file in files {
+            let package = packages.package(&file);
+            if package.as_ref() != Some(project) {
+                continue;
+            }
+            let text = read(&file)?;
+            found.push(Hidden {
+                file,
+                from: 0,
+                to: text.len(),
+                package,
+                text,
+                manifest: None,
+            });
+        }
+    }
+    Ok(found)
+}
+
+fn read(path: &Path) -> Result<String, Error> {
+    fs::read_to_string(path).map_err(|e| Error::io(format!("cannot read {}", path.display()), e))
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

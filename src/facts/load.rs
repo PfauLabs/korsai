@@ -3,9 +3,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::cargo::{BuildFailure, CargoCheck, toml_string};
+use super::neighbours::{self, Neighbours};
 use super::toolchain::{cargo_path, find_driver, resolve_sysroot, tool_path};
 use crate::BUG_REPORT_URL;
 use crate::config::Configuration;
@@ -90,7 +91,8 @@ pub(super) struct LoadedWorkspace {
 pub(super) struct WorkspacePackages {
     pub(super) publishable_packages: BTreeSet<String>,
     /// Publishable libraries that a registry would accept: `publish` names a registry, or the
-    /// package has the `description` and `license` (or `license-file`) crates.io requires.
+    /// package has the `description` and `license` (or `license-file`) crates.io requires. Also
+    /// libraries that a Cargo project of the repository outside the workspace builds by path.
     pub(super) registry_packages: BTreeSet<String>,
     pub(super) dev_only_packages: BTreeSet<String>,
     pub(super) build_only_packages: BTreeSet<String>,
@@ -135,6 +137,7 @@ pub(super) struct CargoLocated {
     driver_bin: PathBuf,
     metadata: Metadata,
     workspace_root: PathBuf,
+    neighbours: Neighbours,
 }
 
 impl CargoLocated {
@@ -142,6 +145,11 @@ impl CargoLocated {
     /// `cargo metadata` reports it; facts paths are relative to it.
     pub(super) fn workspace_root(&self) -> &Path {
         &self.workspace_root
+    }
+
+    /// Directories of Cargo projects outside the workspace that build its packages by path.
+    pub(super) fn neighbours(&self) -> Vec<PathBuf> {
+        self.neighbours.projects.iter().cloned().collect()
     }
 
     /// Workspace member packages with their manifest directories relative to the workspace root.
@@ -180,6 +188,13 @@ pub(super) fn locate(configuration: &Configuration) -> Result<CargoLocated, Erro
 
     let metadata = query_metadata(&cargo_bin, &rustc_bin, &root)?;
     let workspace_root = canonical(Path::new(&metadata.workspace_root))?;
+    let member_dirs: BTreeSet<PathBuf> = metadata
+        .packages
+        .iter()
+        .filter(|pkg| metadata.workspace_members.contains(&pkg.id))
+        .map(|pkg| manifest_dir(pkg, &workspace_root))
+        .collect::<Result<_, _>>()?;
+    let neighbours = neighbours::find(&workspace_root, &member_dirs);
     Ok(CargoLocated {
         sysroot,
         cargo_bin,
@@ -187,6 +202,7 @@ pub(super) fn locate(configuration: &Configuration) -> Result<CargoLocated, Erro
         driver_bin,
         metadata,
         workspace_root,
+        neighbours,
     })
 }
 
@@ -203,6 +219,7 @@ pub(super) fn load(
         driver_bin,
         metadata,
         workspace_root,
+        neighbours,
     } = located;
     let ws_members = WorkspaceMembers::from_metadata(&metadata);
     let WorkspaceTargets {
@@ -212,7 +229,12 @@ pub(super) fn load(
         registry_packages,
         has_binary_target,
         feature_gated_bins,
-    } = collect_workspace_targets(&ws_members, &workspace_root, &configuration.exclude)?;
+    } = collect_workspace_targets(
+        &ws_members,
+        &workspace_root,
+        &configuration.exclude,
+        &neighbours.used,
+    )?;
     let (dev_only_packages, build_only_packages) =
         collect_non_production_packages(&ws_members, &registry_packages);
     let dependencies = collect_dependencies(&ws_members, &dev_only_packages, &registry_packages);
@@ -224,10 +246,7 @@ pub(super) fn load(
 
     let plan = WorkspacePlan { packages, targets };
     let plan_path = target_dir.join("plan.json");
-    let plan_bytes = serde_json::to_vec(&plan)
-        .map_err(|e| Error::json("failed to serialize workspace plan", e))?;
-    fs::write(&plan_path, &plan_bytes)
-        .map_err(|e| Error::io("failed to write workspace plan", e))?;
+    let plan_bytes = write_json(&plan_path, &plan, "workspace plan")?;
 
     let lockfile = seed_lockfile(&workspace_root, &target_dir)?;
     let resolved_crates = query_resolved_crates(
@@ -239,16 +258,11 @@ pub(super) fn load(
     )?;
     let active_models = crate::models::resolve(&resolved_crates, models_config, &workspace_root)?;
     let models_path = target_dir.join("models.json");
-    let models_bytes = serde_json::to_vec(&active_models)
-        .map_err(|e| Error::json("failed to serialize crate models", e))?;
-    fs::write(&models_path, &models_bytes)
-        .map_err(|e| Error::io("failed to write crate models", e))?;
+    let models_bytes = write_json(&models_path, &active_models, "crate models")?;
 
     let edits_path = target_dir.join("edits.json");
     if !edits.is_empty() {
-        let bytes =
-            serde_json::to_vec(edits).map_err(|e| Error::json("failed to serialize edits", e))?;
-        fs::write(&edits_path, bytes).map_err(|e| Error::io("failed to write edits", e))?;
+        write_json(&edits_path, edits, "edits")?;
     }
 
     // Units of excluded members match no plan target and are skipped by `Build::units`.
@@ -305,6 +319,14 @@ pub(super) fn load(
             dependencies,
         },
     })
+}
+
+/// Writes `value` for the driver to read, and returns the bytes.
+fn write_json(path: &Path, value: &impl Serialize, what: &str) -> Result<Vec<u8>, Error> {
+    let bytes = serde_json::to_vec(value)
+        .map_err(|e| Error::json(format!("failed to serialize {what}"), e))?;
+    fs::write(path, &bytes).map_err(|e| Error::io(format!("failed to write {what}"), e))?;
+    Ok(bytes)
 }
 
 fn uncompiled_bin_packages(
@@ -500,6 +522,7 @@ fn collect_workspace_targets(
     ws_members: &WorkspaceMembers<'_>,
     workspace_root: &Path,
     exclude: &[String],
+    used_by_neighbours: &BTreeSet<PathBuf>,
 ) -> Result<WorkspaceTargets, Error> {
     let mut packages = Vec::new();
     let mut publishable_packages = BTreeSet::new();
@@ -511,12 +534,7 @@ fn collect_workspace_targets(
         if exclude.contains(&pkg.name) {
             continue;
         }
-        let manifest_path = Path::new(&pkg.manifest_path);
-        let manifest_dir = manifest_path
-            .parent()
-            .map(canonical)
-            .transpose()?
-            .unwrap_or_else(|| workspace_root.to_path_buf());
+        let manifest_dir = manifest_dir(pkg, workspace_root)?;
 
         let mut own: Vec<(TargetKind, &MetaTarget)> = pkg
             .targets
@@ -536,6 +554,10 @@ fn collect_workspace_targets(
             if pkg.publish.is_some() || crates_io_ready {
                 registry_packages.insert(package_name.clone());
             }
+        }
+        if lib_crate.is_some() && used_by_neighbours.contains(&manifest_dir) {
+            publishable_packages.insert(package_name.clone());
+            registry_packages.insert(package_name.clone());
         }
 
         packages.push(PackageInfo {
@@ -571,6 +593,13 @@ fn collect_workspace_targets(
         has_binary_target,
         feature_gated_bins,
     })
+}
+
+/// The canonical directory of a package's `Cargo.toml`.
+fn manifest_dir(pkg: &MetaPackage, workspace_root: &Path) -> Result<PathBuf, Error> {
+    Path::new(&pkg.manifest_path)
+        .parent()
+        .map_or_else(|| Ok(workspace_root.to_path_buf()), canonical)
 }
 
 fn driver_stamp(driver_bin: &Path) -> String {
