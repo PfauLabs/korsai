@@ -8,6 +8,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Added
 
+- GitHub Action: `uses: PfauLabs/korsai@v<version>` runs that version of korsai and annotates the pull request. It takes `path`, `profile`, `only`, `ignore`, `baseline`, `sarif` and `fail-on-findings`.
 - `dyn_supertraits` in `[workspace.metadata.korsai.models.single_impl]`: traits whose subtraits a framework takes as `dyn Trait` only, which `single-impl-trait` then leaves alone.
 
 ### Changed

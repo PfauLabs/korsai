@@ -152,6 +152,20 @@ Without the plugin, add one line to `AGENTS.md` / `CLAUDE.md`:
 
 > After Rust changes, run `korsai check --format json` and fix what it reports (or add `// korsai-ignore[<rule>]: <reason>` only when `legit if` holds).
 
+<details>
+<summary><b>GitHub Action</b></summary>
+
+```yaml
+- uses: actions/checkout@v7
+- uses: PfauLabs/korsai@vX.Y.Z
+  with:
+    profile: slop
+```
+
+The tag is the korsai release to run. Findings become annotations on the pull request and fail the step. Inputs: `path`, `profile`, `only`, `ignore`, `baseline`, `sarif` (a report for `github/codeql-action/upload-sarif`) and `fail-on-findings`. Cache `target/korsai` to make later runs faster.
+
+</details>
+
 ## How it works
 
 <p align="center">
