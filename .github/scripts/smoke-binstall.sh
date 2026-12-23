@@ -76,5 +76,7 @@ fn here() {
 pub fn only_elsewhere() {}
 RUST
 cd "$tmp/other"
-korsai fix --dry-run --allow-dirty | tee "$tmp/fix"
+# Exits with 1 because the finding stays.
+korsai fix --dry-run --allow-dirty > "$tmp/fix" || true
+cat "$tmp/fix"
 grep -q "would fix 0 findings" "$tmp/fix"
