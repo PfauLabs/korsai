@@ -5,13 +5,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::Merger;
 use crate::facts::instances;
 use crate::facts::program::{
-    BodyHash, BoundKind, BoundSite, ConfigField, FileId, GenericParam, ImportPath, Instantiation,
+    BodySize, BoundKind, BoundSite, ConfigField, FileId, GenericParam, ImportPath, Instantiation,
     ItemId, ParamDecl, Reexport, TraitImpl, TraitInfo, TyArg,
 };
 use crate::facts::tree::NodeId;
 use crate::wire::{
-    CanonicalKey, ConfigFieldFlags, CrateFacts, LayerFnFlags, RawLayerFn, WireBoundKind, WireLayer,
-    WireParam, WireTyArg,
+    CanonicalKey, ConfigFieldFlags, CrateFacts, ItemFlags, LayerFnFlags, RawLayerFn, WireBoundKind,
+    WireLayer, WireParam, WireTyArg,
 };
 
 impl Merger {
@@ -196,24 +196,43 @@ impl Merger {
         }
     }
 
-    /// Collects the body fingerprints of production units, one per function.
+    /// Collects the code and the body sizes of production units, one per function.
     pub(super) fn merge_bodies(&mut self, crates: &[CrateFacts]) {
         let mut seen: FxHashSet<ItemId> = FxHashSet::default();
-        for krate in crates.iter().filter(|krate| krate.is_production_unit()) {
-            for raw in &krate.body_hashes {
+        let mut seen_codes: FxHashSet<ItemId> = FxHashSet::default();
+        let units = crates.iter().enumerate();
+        for (target, krate) in units.filter(|(_, krate)| krate.is_production_unit()) {
+            let labels = self.program.code.translate(&krate.code_labels);
+            for raw in &krate.codes {
+                if let Some(item) = self.item_id(&raw.item)
+                    && seen_codes.insert(item)
+                {
+                    let target = (target, krate.target_kind);
+                    self.program.code.add(item, target, raw, &labels);
+                }
+            }
+            for raw in &krate.body_sizes {
                 let Some(item) = self.item_id(&raw.item) else {
                     continue;
                 };
                 if seen.insert(item) {
-                    self.program.body_hashes.push(BodyHash {
+                    self.program.body_sizes.push(BodySize {
                         item,
-                        exact: raw.exact,
-                        near: raw.near,
                         size: raw.size,
                     });
                 }
             }
         }
+        let (mut entries, mut others) = (FxHashSet::default(), FxHashSet::default());
+        for item in self.program.items.iter().filter(|item| item.in_lib) {
+            let package = self.program.tree.package_of(item.owner);
+            if item.flags.contains(ItemFlags::ENTRY_OR_FFI) {
+                entries.extend(package);
+            } else if item.flags.contains(ItemFlags::EXPORTED) {
+                others.extend(package);
+            }
+        }
+        self.program.macro_packages = entries.difference(&others).copied().collect();
     }
 
     /// Collects re-exports from production units, and import paths from every unit; an import

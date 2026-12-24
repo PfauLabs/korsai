@@ -220,8 +220,11 @@ rules! {
         "`bool` parameters of workspace functions that calls fill with `true`, `false` or a local or constant bound to one.",
         "replace the parameter with an enum whose variants name both cases, or split the function into two named functions";
     DuplicateBody => "duplicate-body", Slop, STATE,
-        "Functions of different packages with the same signature and body, up to local names, literal values and operand order.",
-        "keep one copy and call it: from the package that depends on the other, or from a crate both depend on";
+        "Functions with the same signature and body, up to local names.",
+        "keep one copy and call it: in the closest module that all callers can use, or in a crate that their packages depend on";
+    RepeatedLogic => "repeated-logic", Architecture, STATE,
+        "Functions that are the same code but for a few places, code that repeats the body of an existing function, and blocks of statements that several functions share.",
+        "write the code once and call it: with a parameter for each place that differs, or by calling the function that already does it";
     TupleReturnIndexed => "tuple-return-indexed", Architecture, STATE,
         "Workspace functions that return a tuple whose fields production calls read by position (`.0`, `.1`).",
         "return a struct whose fields name the parts of the tuple";
@@ -286,6 +289,7 @@ impl Lint {
                 | Self::HeldAcrossAwait
                 | Self::BoolLiteralArgument
                 | Self::DuplicateBody
+                | Self::RepeatedLogic
                 | Self::UntypedJson
                 | Self::UnwrapOnLookup
                 | Self::NeedlessClone

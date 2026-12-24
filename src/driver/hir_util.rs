@@ -81,6 +81,14 @@ pub fn peel_await_and_drop<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx>
     }
 }
 
+/// The name that a path ends in.
+pub fn last_segment_name<'a>(qpath: &'a QPath<'a>) -> Option<&'a str> {
+    match qpath {
+        QPath::Resolved(_, path) => path.segments.last().map(|s| s.ident.as_str()),
+        QPath::TypeRelative(_, seg) => Some(seg.ident.as_str()),
+    }
+}
+
 /// The variant `DefId` a variant constructor or variant resolution refers to.
 pub fn ctor_variant(tcx: TyCtxt<'_>, res: Res) -> Option<DefId> {
     match res {
@@ -357,6 +365,18 @@ pub fn local_uses_in_expr<'tcx>(
     };
     finder.visit_expr(expr);
     finder.uses
+}
+
+/// The bodies of the functions that a macro did not write, nested functions included.
+pub fn written_functions(tcx: TyCtxt<'_>) -> impl Iterator<Item = (LocalDefId, &hir::Body<'_>)> {
+    tcx.hir_body_owners()
+        .filter(move |&owner| {
+            !tcx.is_typeck_child(owner.to_def_id())
+                && matches!(tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn)
+                && tcx.has_typeck_results(owner)
+        })
+        .map(move |owner| (owner, tcx.hir_body_owned_by(owner)))
+        .filter(|(_, body)| !body.value.span.from_expansion())
 }
 
 /// Whether the function is declared to return `!`.

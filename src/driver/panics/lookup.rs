@@ -173,7 +173,7 @@ pub fn lookup<'tcx>(
     };
     Some(WireLookup {
         kind,
-        method: method_label(path),
+        method: paths::method_label(path),
     })
 }
 
@@ -230,15 +230,6 @@ fn origin<'tcx>(
 /// A closure that reads nothing of the function around it: a condition on constants alone.
 fn captures_nothing(tcx: TyCtxt<'_>, arg: &Expr<'_>) -> bool {
     matches!(arg.kind, ExprKind::Closure(closure) if tcx.closure_captures(closure.def_id).is_empty())
-}
-
-/// `Owner::name` of a path of the tables above.
-fn method_label(path: &str) -> String {
-    let mut segments = path.rsplit("::");
-    let name = segments.next().unwrap_or(path);
-    segments
-        .next()
-        .map_or_else(|| name.to_owned(), |owner| format!("{owner}::{name}"))
 }
 
 /// Where the items of an iterator or a collection come from.

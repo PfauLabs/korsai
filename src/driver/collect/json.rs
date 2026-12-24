@@ -9,7 +9,7 @@ use rustc_hir::{
     self as hir, BindingMode, Expr, ExprKind, HirId, MatchSource, Mutability, Pat, PatKind, QPath,
     StmtKind, UnOp,
 };
-use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
+use rustc_middle::ty::{TyCtxt, TypeckResults};
 use rustc_span::Span;
 
 use korsai::wire::{CrateFacts, RawJsonAccess};
@@ -18,6 +18,7 @@ use crate::access;
 use crate::files::one_line;
 use crate::hir_util;
 use crate::paths;
+use crate::types;
 use crate::walk::{Collector, Cx};
 
 /// How much of an access expression the finding quotes.
@@ -291,7 +292,7 @@ fn json_step<'tcx>(
     }
     match expr.kind {
         ExprKind::Index(base, index, _) => {
-            if !is_json_value(tcx, typeck.expr_ty_adjusted(base)) {
+            if !types::is_json(tcx, typeck.expr_ty_adjusted(base)) {
                 return None;
             }
             // Exclude mutable indexing (`v["k"] = ...` / `&mut v["k"]`) used for JSON construction.
@@ -316,7 +317,7 @@ fn json_step<'tcx>(
             if !matches!(method, "get" | "get_mut" | "pointer" | "pointer_mut") {
                 return None;
             }
-            if !is_json_value(tcx, typeck.expr_ty_adjusted(receiver)) {
+            if !types::is_json(tcx, typeck.expr_ty_adjusted(receiver)) {
                 return None;
             }
             let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
@@ -328,7 +329,7 @@ fn json_step<'tcx>(
         ExprKind::Call(callee, [receiver, arg]) => {
             let def_id = paths::fn_def(typeck, callee)?;
             if tcx.crate_name(def_id.krate).as_str() != "serde_json"
-                || !is_json_value(tcx, typeck.expr_ty_adjusted(receiver))
+                || !types::is_json(tcx, typeck.expr_ty_adjusted(receiver))
             {
                 return None;
             }
@@ -367,15 +368,6 @@ fn value_method_step<'tcx>(
         },
         _ => None,
     }
-}
-
-fn is_json_value(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
-    matches!(
-        ty.peel_refs().kind(),
-        ty::Adt(adt, _)
-            if tcx.crate_name(adt.did().krate).as_str() == "serde_json"
-                && tcx.item_name(adt.did()).as_str() == "Value"
-    )
 }
 
 fn str_literal(expr: &Expr<'_>) -> Option<String> {

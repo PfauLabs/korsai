@@ -1,18 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::report::{
+use super::Copies;
+use super::home::{can_call, package};
+use crate::diagnostic::{Change, Edit};
+use crate::facts::{Callee, ItemFlags, ItemId, NodeId, Program, RefFlags, Reference, Wrapper};
+use crate::lints::report::{
     bare_name, clickable, delete_items, handwritten, item_display, item_location, legit, listed,
 };
-use super::{Diagnostic, Lint, Location};
-use crate::diagnostic::{Change, Edit};
-use crate::facts::{
-    BodyHash, Callee, ItemFlags, ItemId, NodeId, Program, RefFlags, Reference, Wrapper,
-};
-
-/// Bodies with fewer expressions are too small to call a copy (`self.items.len()`).
-const MIN_EXACT_SIZE: u32 = 8;
-/// With literal values ignored, small bodies of one shape are common, so a near copy needs more.
-const MIN_NEAR_SIZE: u32 = 16;
+use crate::lints::{Diagnostic, Lint, Location};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Reading {
@@ -340,148 +335,98 @@ fn diagnostic(program: &Program, shared: &Shared, members: Vec<ItemId>) -> Optio
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Likeness {
-    Identical,
-    Near,
+fn is_exported(program: &Program, item: ItemId) -> bool {
+    program
+        .item(item)
+        .is_some_and(|item| item.flags.contains(ItemFlags::EXPORTED))
 }
 
-/// Functions of different packages whose signature and body are the same, up to local names,
-/// and for large bodies also up to literal values and the order of commutative operands.
-pub fn bodies(program: &Program) -> Vec<Diagnostic> {
-    let mut near: BTreeMap<u64, Vec<BodyHash>> = BTreeMap::new();
-    let mut eligible: Vec<BodyHash> = Vec::new();
-    for body in &program.body_hashes {
-        if body.size >= MIN_EXACT_SIZE
-            && program
-                .item(body.item)
-                .is_some_and(|item| handwritten(program, item))
-        {
-            near.entry(body.near).or_default().push(*body);
-            eligible.push(*body);
-        }
-    }
-    let mut diagnostics = Vec::new();
-    let mut covered: HashSet<ItemId> = HashSet::new();
-    for group in near.into_values() {
-        if group.len() < 2 {
-            continue;
-        }
-        let Some(head) = group.first().copied() else {
-            continue;
-        };
-        let identical = group.iter().all(|body| body.exact == head.exact);
-        if group.iter().all(|body| body.size >= MIN_NEAR_SIZE)
-            && packages(program, &group).len() > 1
-        {
-            let likeness = if identical {
-                Likeness::Identical
-            } else {
-                Likeness::Near
-            };
-            if let Some(diag) = body_diagnostic(program, &group, likeness) {
-                covered.extend(group.iter().map(|body| body.item));
-                diagnostics.push(diag);
-            }
-        }
-    }
-    let mut exact: BTreeMap<u64, Vec<BodyHash>> = BTreeMap::new();
-    for body in eligible {
-        if !covered.contains(&body.item) {
-            exact.entry(body.exact).or_default().push(body);
-        }
-    }
-    for copies in exact.into_values() {
-        if copies.len() >= 2 && packages(program, &copies).len() > 1 {
-            diagnostics.extend(body_diagnostic(program, &copies, Likeness::Identical));
-        }
-    }
-    diagnostics
+/// The copy to keep: the one that the most others can call, or the first of the widest.
+pub(super) fn original(program: &Program, copies: &Copies) -> Option<ItemId> {
+    original_and_callers(program, copies)
+        .map(|(original, _)| original)
+        .or_else(|| copies.widest.iter().chain(&copies.items).next().copied())
 }
 
-fn package(program: &Program, item: ItemId) -> Option<NodeId> {
-    program.tree.package_of(program.item(item)?.owner)
-}
-
-fn packages(program: &Program, bodies: &[BodyHash]) -> BTreeSet<NodeId> {
-    bodies
-        .iter()
-        .filter_map(|body| package(program, body.item))
-        .collect()
-}
-
-fn transitive_deps(program: &Program, root: NodeId) -> HashSet<NodeId> {
-    let mut seen = HashSet::new();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        for &dep in program.workspace_deps.get(&node).into_iter().flatten() {
-            if dep != root && seen.insert(dep) {
-                stack.push(dep);
-            }
-        }
+/// The copy that others can call, with the copies in the packages that depend on its own. It
+/// serves as many packages as one can, best one that they can use as it is.
+fn original_and_callers(program: &Program, copies: &Copies) -> Option<(ItemId, Vec<ItemId>)> {
+    if !copies.are_free {
+        return None;
     }
-    seen
-}
-
-/// The copy that others can call: the one in the package transitively depended on by the most
-/// other packages in `copies`, with the copies in those dependent packages.
-fn original_and_callers(program: &Program, copies: &[ItemId]) -> Option<(ItemId, Vec<ItemId>)> {
-    let mut deps_by_pkg: HashMap<NodeId, HashSet<NodeId>> = HashMap::new();
-    for &copy in copies {
-        if let Some(pkg) = package(program, copy) {
-            deps_by_pkg
-                .entry(pkg)
-                .or_insert_with(|| transitive_deps(program, pkg));
-        }
-    }
-    copies
+    let candidates = if copies.widest.is_empty() {
+        &copies.items
+    } else {
+        &copies.widest
+    };
+    candidates
         .iter()
         .enumerate()
         .filter_map(|(idx, &original)| {
             let home = package(program, original)?;
-            let mut dep_pkgs = HashSet::new();
+            let mut dep_pkgs = BTreeSet::new();
             let callers: Vec<ItemId> = copies
+                .items
                 .iter()
                 .copied()
                 .filter(|&copy| {
                     let Some(from) = package(program, copy) else {
                         return false;
                     };
-                    if deps_by_pkg
-                        .get(&from)
-                        .is_some_and(|deps| deps.contains(&home))
-                    {
+                    let is_caller = from != home && can_call(program, copy, original);
+                    if is_caller {
                         dep_pkgs.insert(from);
-                        true
-                    } else {
-                        false
                     }
+                    is_caller
                 })
                 .collect();
-            (!callers.is_empty()).then_some((dep_pkgs.len(), callers.len(), idx, original, callers))
+            let direct = dep_pkgs
+                .iter()
+                .filter(|&&from| depends_directly(program, from, home))
+                .count();
+            let rank = (
+                dep_pkgs.len(),
+                callers.len(),
+                is_exported(program, original),
+                direct,
+                std::cmp::Reverse(idx),
+            );
+            (!callers.is_empty()).then_some((rank, original, callers))
         })
-        .max_by_key(|&(pkg_count, caller_count, idx, _, _)| {
-            (pkg_count, caller_count, std::cmp::Reverse(idx))
-        })
-        .map(|(_, _, _, original, callers)| (original, callers))
+        .max_by_key(|&(rank, ..)| rank)
+        .map(|(_, original, callers)| (original, callers))
 }
 
-fn body_diagnostic(
-    program: &Program,
-    bodies: &[BodyHash],
-    likeness: Likeness,
-) -> Option<Diagnostic> {
-    let mut placed: Vec<(Option<Location>, ItemId)> = bodies
+fn depends_directly(program: &Program, from: NodeId, on: NodeId) -> bool {
+    program
+        .workspace_deps
+        .get(&from)
+        .is_some_and(|deps| deps.contains(&on))
+}
+
+/// Functions whose signature and body are the same, up to local names.
+pub(super) fn body_diagnostic(program: &Program, copies: &Copies) -> Option<Diagnostic> {
+    let mut placed: Vec<(Option<Location>, ItemId)> = copies
+        .items
         .iter()
-        .map(|body| (item_location(program, body.item), body.item))
+        .map(|&body| (item_location(program, body), body))
         .collect();
     placed.sort();
-    let copies: Vec<ItemId> = placed.iter().map(|&(_, item)| item).collect();
-    let reuse = original_and_callers(program, &copies);
+    let items: Vec<ItemId> = placed.iter().map(|&(_, item)| item).collect();
+    let sorted = Copies {
+        widest: items
+            .iter()
+            .copied()
+            .filter(|item| copies.widest.contains(item))
+            .collect(),
+        items: items.clone(),
+        are_free: copies.are_free,
+    };
+    let reuse = original_and_callers(program, &sorted);
     let first = reuse
         .as_ref()
         .and_then(|(_, callers)| callers.first().copied())
-        .or_else(|| copies.first().copied())?;
+        .or_else(|| items.first().copied())?;
     let location = item_location(program, first);
     let quoted = |items: &[ItemId]| -> Vec<String> {
         items
@@ -502,29 +447,36 @@ fn body_diagnostic(
                 ))
             }),
     );
-    let same = match likeness {
-        Likeness::Identical => "the same signature and body",
-        Likeness::Near => "the same signature and body up to literal values and operand order",
+    let bounds = if sorted.widest.is_empty() {
+        ", with bounds that all callers meet"
+    } else {
+        ""
     };
-    let fix = match (&reuse, likeness) {
-        (Some((original, callers)), Likeness::Identical) => format!(
-            "delete {} and call `{}` from the dependency instead{}",
+    let fix = if let Some((original, callers)) = &reuse {
+        format!(
+            "delete {} and call `{}` from the dependency instead{bounds}{}",
             listed(&quoted(callers)),
             item_display(program, *original)?,
-            exported_note(program, *original)
-        ),
-        (Some((original, callers)), Likeness::Near) => format!(
-            "give `{}` parameters for the values that differ, then delete {} and call it{}",
-            item_display(program, *original)?,
-            listed(&quoted(callers)),
-            exported_note(program, *original)
-        ),
-        (None, _) => format!(
-            "keep one of {} in a crate that all of their packages depend on, and call it from the others",
-            listed(&quoted(&copies))
-        ),
+            reach_note(program, *original, callers)
+        )
+    } else {
+        let home = super::home_of_copies(program, &items)
+            .unwrap_or_else(|| "in a crate that all of their packages can depend on".to_owned());
+        match sorted.widest.first() {
+            _ if !sorted.are_free => {
+                format!("write the code once, as a function {home}{bounds}, and call it from each")
+            }
+            Some(&widest) if sorted.widest.len() < items.len() => format!(
+                "keep `{}`, whose bounds ask for the least, {home}, and call it from the others",
+                item_display(program, widest)?
+            ),
+            _ => format!(
+                "keep one of {} {home}{bounds}, and call it from the others",
+                listed(&quoted(&items))
+            ),
+        }
     };
-    let mut names: Vec<String> = copies
+    let mut names: Vec<String> = items
         .iter()
         .filter_map(|&item| item_display(program, item))
         .collect();
@@ -534,7 +486,10 @@ fn body_diagnostic(
         declarations: Vec::new(),
         lint: Lint::DuplicateBody,
         key: names.join(","),
-        message: format!("{} have {same}", listed(&quoted(&copies))),
+        message: format!(
+            "{} have the same signature and body",
+            listed(&quoted(&items))
+        ),
         location,
         evidence,
         fix,
@@ -545,13 +500,26 @@ fn body_diagnostic(
     })
 }
 
-fn exported_note(program: &Program, original: ItemId) -> &'static str {
-    if program
-        .item(original)
-        .is_some_and(|item| item.flags.contains(ItemFlags::EXPORTED))
-    {
-        ""
+/// What has to change before the callers can use the original.
+pub(super) fn reach_note(program: &Program, original: ItemId, callers: &[ItemId]) -> String {
+    let Some(home) = package(program, original) else {
+        return String::new();
+    };
+    let name = program.tree.display(home);
+    let mut steps = Vec::new();
+    if !is_exported(program, original) {
+        steps.push(format!("export it from `{name}`"));
+    }
+    let is_direct = |&caller: &ItemId| {
+        package(program, caller)
+            .is_some_and(|from| from == home || depends_directly(program, from, home))
+    };
+    if !callers.iter().all(is_direct) {
+        steps.push(format!("depend on `{name}` directly"));
+    }
+    if steps.is_empty() {
+        String::new()
     } else {
-        " (make it public first)"
+        format!(" ({} first)", steps.join(" and "))
     }
 }

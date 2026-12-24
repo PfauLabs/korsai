@@ -6,6 +6,20 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `repeated-logic` (architecture): code that was copied and then changed. It reports functions that are the same but for a few places and says what differs, code that writes out what an existing function already does, and blocks of statements that several functions share, when one function could replace them.
+- `duplicate-body` also reports copies within one package, copies under `#[async_trait]`, and copies that call copies of each other's helpers.
+
+### Changed
+
+- `duplicate-body` compares exact copies only. Copies in several packages that differ in literals or in the order of operands are for `repeated-logic`, a warning that says what differs. The fix names the copy whose generic bounds ask for the least, and says when a copy has to be exported or a dependency added first.
+- `duplicate-body` holds methods of trait impls in several packages to the same bar as in one package (20 expressions), and leaves out examples and the `main` of build scripts, which cannot call each other.
+
+### Fixed
+
+- `duplicate-body` no longer reports the functions of one source file that several crates include with `#[path]`, and no longer tells you to call a copy that sits in a binary or behind a feature. It took functions that read two bytes in another order for copies.
+
 ## [0.19.0] - 2026-12-24
 
 ### Added

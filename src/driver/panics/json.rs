@@ -2,14 +2,14 @@
 //! the end or a value of another kind, and its `IndexMut` with a string key panics only on a
 //! value that is neither an object nor null.
 
-use rustc_attr_ir::LangItem;
 use rustc_hir::def::{CtorOf, DefKind, Res};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{Expr, ExprKind, HirId, Mutability, Node, QPath};
 use rustc_middle::hir::nested_filter;
-use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
+use rustc_middle::ty::{TyCtxt, TypeckResults};
 
 use super::places::{let_init, shared_use};
+use crate::types;
 
 /// `expr`, an index into a `serde_json::Value`, cannot panic: it reads, or it writes with a
 /// string key into a local that holds an object or null and that only string keys write to.
@@ -20,30 +20,13 @@ pub fn never_panics<'tcx>(
     base: &Expr<'_>,
     index: &Expr<'_>,
 ) -> bool {
-    if !is_value(tcx, typeck.expr_ty(base)) {
+    if !types::is_json(tcx, typeck.expr_ty(base)) {
         return false;
     }
     let writes = typeck
         .type_dependent_def_id(expr.hir_id)
         .is_some_and(|method| tcx.trait_of_assoc(method) == tcx.lang_items().index_mut_trait());
-    !writes || string_key(tcx, typeck.expr_ty(index)) && holds_object(tcx, typeck, base)
-}
-
-fn is_value(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
-    matches!(ty.peel_refs().kind(), ty::Adt(adt, _) if is_value_def(tcx, adt.did()))
-}
-
-fn is_value_def(tcx: TyCtxt<'_>, def_id: rustc_hir::def_id::DefId) -> bool {
-    tcx.crate_name(def_id.krate).as_str() == "serde_json"
-        && tcx.item_name(def_id).as_str() == "Value"
-}
-
-fn string_key(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
-    match ty.peel_refs().kind() {
-        ty::Str => true,
-        ty::Adt(adt, _) => tcx.is_lang_item(adt.did(), LangItem::String),
-        _ => false,
-    }
+    !writes || types::is_text(tcx, typeck.expr_ty(index)) && holds_object(tcx, typeck, base)
 }
 
 /// `base` is a local that `let` binds to `Value::Object(..)` or `Value::Null` (what
@@ -88,7 +71,7 @@ fn object_or_null(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, init: &Expr<'_>) 
     };
     let variant = tcx.parent(ctor);
     matches!(tcx.item_name(variant).as_str(), "Object" | "Null")
-        && is_value_def(tcx, tcx.parent(variant))
+        && types::is_json_value(tcx, tcx.parent(variant))
 }
 
 /// Finds a use of `local` that could make it hold something other than an object.
@@ -129,7 +112,9 @@ impl Writes<'_, '_> {
             Node::Expr(Expr {
                 kind: ExprKind::Index(base, index, _),
                 ..
-            }) if base.hir_id == expr.hir_id => string_key(self.tcx, self.typeck.expr_ty(index)),
+            }) if base.hir_id == expr.hir_id => {
+                types::is_text(self.tcx, self.typeck.expr_ty(index))
+            }
             Node::Expr(Expr {
                 kind:
                     ExprKind::Assign(..)

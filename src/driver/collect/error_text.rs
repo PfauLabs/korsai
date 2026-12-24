@@ -133,7 +133,7 @@ impl<'tcx> ErrorTextMatches<'tcx> {
         typeck: &TypeckResults<'tcx>,
         expr: &'tcx Expr<'tcx>,
     ) -> Option<Origin<'tcx>> {
-        if !is_text(cx.tcx, typeck.expr_ty_adjusted(expr)) {
+        if !types::is_text(cx.tcx, typeck.expr_ty_adjusted(expr)) {
             return None;
         }
         self.text_origin(cx, typeck, expr)
@@ -187,7 +187,7 @@ impl<'tcx> ErrorTextMatches<'tcx> {
         typeck: &TypeckResults<'tcx>,
         expr: &'tcx Expr<'tcx>,
     ) -> Option<(DefId, u32)> {
-        if !is_text(cx.tcx, typeck.expr_ty_adjusted(expr)) {
+        if !types::is_text(cx.tcx, typeck.expr_ty_adjusted(expr)) {
             return None;
         }
         self.text_param_origin(expr)
@@ -297,7 +297,7 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
             if let Some((producer, error)) = workspace_error_param(cx, param_ty) {
                 self.errors.insert(binding, Origin { producer, error });
             } else if fn_has_key
-                && is_text(cx.tcx, param_ty)
+                && types::is_text(cx.tcx, param_ty)
                 && let Ok(param_index) = u32::try_from(idx)
             {
                 self.text_params.insert(binding, (fn_did, param_index));
@@ -475,14 +475,6 @@ fn err_binding(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, pat: &Pat<'_>) -> Op
     match inner.kind {
         PatKind::Binding(_, binding, _, None) => Some(binding),
         _ => None,
-    }
-}
-
-fn is_text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
-    match ty.peel_refs().kind() {
-        ty::Str => true,
-        ty::Adt(adt, _) => tcx.is_lang_item(adt.did(), LangItem::String),
-        _ => false,
     }
 }
 

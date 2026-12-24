@@ -24,7 +24,7 @@ use crate::errors::{
 };
 use crate::files::{SplitSource, split_comments};
 use crate::panics::places::Place;
-use crate::{hir_util, paths};
+use crate::{hir_util, paths, types};
 
 /// Checks statements for `let _ = result_expr;`, `let _x = result_expr;` with `_x` never used,
 /// `drop(result_expr);` and `result_expr.ok();`. Gives the error type discarded.
@@ -1017,7 +1017,7 @@ fn is_benign_fallback_receiver<'tcx>(
                         && matches!(name.as_str(), "to_string" | "to_string_pretty" | "to_vec")
                         && args
                             .first()
-                            .is_some_and(|arg| is_serde_json_value(tcx, typeck, arg))
+                            .is_some_and(|arg| types::is_json(tcx, typeck.expr_ty_adjusted(arg)))
                     {
                         return true;
                     }
@@ -1041,29 +1041,11 @@ fn is_benign_fallback_receiver<'tcx>(
     false
 }
 
-fn is_serde_json_value<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typeck: &TypeckResults<'tcx>,
-    expr: &'tcx Expr<'tcx>,
-) -> bool {
-    let ty = typeck.expr_ty_adjusted(expr).peel_refs();
-    matches!(
-        ty.kind(),
-        ty::Adt(adt, _)
-            if tcx.crate_name(adt.did().krate).as_str() == "serde_json"
-                && tcx.item_name(adt.did()).as_str() == "Value"
-    )
-}
-
 fn is_error_sentinel_expr(expr: &Expr<'_>) -> bool {
     let ExprKind::Path(ref qpath) = expr.kind else {
         return false;
     };
-    let last = match qpath {
-        QPath::Resolved(_, path) => path.segments.last().map(|s| s.ident.as_str()),
-        QPath::TypeRelative(_, seg) => Some(seg.ident.as_str()),
-    };
-    last.is_some_and(|name| {
+    hir_util::last_segment_name(qpath).is_some_and(|name| {
         let lower = name.to_ascii_lowercase();
         lower.contains("error") || lower.contains("invalid") || lower.contains("unknown")
     })

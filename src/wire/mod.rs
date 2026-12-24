@@ -1,3 +1,4 @@
+mod code;
 mod compact;
 mod edits;
 mod facts;
@@ -7,6 +8,7 @@ use std::ops::{BitOr, BitOrAssign};
 
 use serde::{Deserialize, Serialize};
 
+pub use code::*;
 pub use edits::{EditedSources, edit_variable};
 pub use facts::*;
 pub use hash::{StableHash, canonicalize, facts_file_name};
@@ -14,7 +16,7 @@ pub use hash::{StableHash, canonicalize, facts_file_name};
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 75;
+pub const WIRE_VERSION: u32 = 76;
 
 macro_rules! define_flags {
     (
@@ -123,6 +125,26 @@ define_flags! {
         const IN_ASYNC = 1 << 4;
         /// Written inside an `impl Drop`.
         const IN_DROP = 1 << 5;
+    }
+}
+
+define_flags! {
+    /// Boolean attributes of a function's code tree ([`RawCode`]).
+    #[derive(Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub struct CodeFlags(u16) {
+        const UNSAFE = 1 << 0;
+        const CONST = 1 << 1;
+        const ASYNC = 1 << 2;
+        const DEPRECATED = 1 << 3;
+        /// Compiled for special instructions: `#[target_feature]`.
+        const TARGET_FEATURE = 1 << 4;
+        /// In an impl of a trait.
+        const TRAIT_IMPL = 1 << 5;
+        /// The trait is not one of the workspace's own.
+        const FOREIGN_TRAIT = 1 << 6;
+        /// Knows where it is called from: `#[track_caller]`.
+        const TRACK_CALLER = 1 << 7;
     }
 }
 
@@ -383,7 +405,10 @@ pub struct CrateFacts {
     pub reexports: Vec<RawReexport>,
     pub import_paths: Vec<RawImportPath>,
     pub bool_args: Vec<RawBoolArg>,
-    pub body_hashes: Vec<RawBodyHash>,
+    pub body_sizes: Vec<RawBodySize>,
+    /// The labels of `codes`, each written once.
+    pub code_labels: Vec<RawCodeLabel>,
+    pub codes: Vec<RawCode>,
     pub tuple_indexes: Vec<RawTupleIndex>,
     pub panic_sites: Vec<RawPanicSite>,
     pub lock_sections: Vec<RawLockSection>,

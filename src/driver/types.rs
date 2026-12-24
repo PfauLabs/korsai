@@ -1,4 +1,6 @@
+use rustc_attr_ir::LangItem;
 use rustc_hir::Mutability;
+use rustc_hir::def_id::DefId;
 use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt};
 use rustc_span::{Symbol, sym};
@@ -222,6 +224,26 @@ pub fn path_text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
         ty::Adt(adt, _) if !adt.is_box() => tcx.def_path_str(adt.did()),
         _ => ty.to_string(),
     })
+}
+
+/// Whether `ty` is `str` or `String` behind any references.
+pub fn is_text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    match ty.peel_refs().kind() {
+        ty::Str => true,
+        ty::Adt(adt, _) => tcx.is_lang_item(adt.did(), LangItem::String),
+        _ => false,
+    }
+}
+
+/// Whether `ty` is `serde_json::Value` behind any references.
+pub fn is_json(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
+    matches!(ty.peel_refs().kind(), ty::Adt(adt, _) if is_json_value(tcx, adt.did()))
+}
+
+/// Whether `def_id` is `serde_json::Value`.
+pub fn is_json_value(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    tcx.crate_name(def_id.krate).as_str() == "serde_json"
+        && tcx.item_name(def_id).as_str() == "Value"
 }
 
 pub fn text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {

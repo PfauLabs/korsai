@@ -215,22 +215,7 @@ fn test_types(
 /// Whether `from` equals `target` or transitively depends on `target` via normal workspace
 /// dependencies (so `from` can name types from `target` without a Cargo cycle or new edge).
 fn reachable_package(program: &Program, from: NodeId, target: NodeId) -> bool {
-    if from == target {
-        return true;
-    }
-    let mut visited: HashSet<NodeId> = HashSet::from([from]);
-    let mut stack = vec![from];
-    while let Some(node) = stack.pop() {
-        for &dep in program.workspace_deps.get(&node).into_iter().flatten() {
-            if dep == target {
-                return true;
-            }
-            if visited.insert(dep) {
-                stack.push(dep);
-            }
-        }
-    }
-    false
+    from == target || program.dependencies(from).contains(&target)
 }
 
 fn origin(program: &Program, arg: &InstanceArg) -> String {

@@ -1,0 +1,13 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["tls"]
+tls = []
+
+[dependencies]
+dep = { path = "../dep" }
+other = { path = "../other" }
+macros = { path = "../macros" }

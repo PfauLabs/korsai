@@ -43,13 +43,23 @@ pub fn hir_cfg_gate(tcx: TyCtxt<'_>, hir_id: hir::HirId) -> (bool, Vec<String>) 
 
 /// Whether `local_did` or any enclosing module carries a target or feature `#[cfg(...)]` gate.
 pub fn has_cfg_gate(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
+    is_under_cfg(tcx, local_did, names_target_or_feature)
+}
+
+/// Whether `local_did`, or an `impl` or module above it, has a `#[cfg(...)]` that `test` holds
+/// for.
+pub fn is_under_cfg(
+    tcx: TyCtxt<'_>,
+    local_did: LocalDefId,
+    test: impl Fn(&CfgEntry) -> bool,
+) -> bool {
     std::iter::successors(Some(local_did), |&local| tcx.opt_local_parent(local)).any(|local| {
         tcx.hir_attrs(tcx.local_def_id_to_hir_id(local))
             .iter()
             .any(|attr| match attr {
-                Attribute::Parsed(AttributeKind::CfgTrace(entries)) => entries
-                    .iter()
-                    .any(|(entry, _)| names_target_or_feature(entry)),
+                Attribute::Parsed(AttributeKind::CfgTrace(entries)) => {
+                    entries.iter().any(|(entry, _)| test(entry))
+                }
                 _ => false,
             })
     })

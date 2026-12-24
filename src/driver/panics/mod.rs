@@ -484,11 +484,7 @@ fn result_error_type(tcx: TyCtxt<'_>, ty: Ty<'_>) -> Option<String> {
 
 /// `Owner::name` of the called `path`, and the macro the call is written in.
 fn label(path: &str, span: Span) -> String {
-    let mut segments = path.rsplit("::");
-    let name = segments.next().unwrap_or(path);
-    let label = segments
-        .next()
-        .map_or_else(|| name.to_owned(), |owner| format!("{owner}::{name}"));
+    let label = paths::method_label(path);
     match outermost_macro(span) {
         Some(written) => format!("{label} in {written}"),
         None => label,

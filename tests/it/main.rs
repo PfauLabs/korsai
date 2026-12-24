@@ -115,6 +115,400 @@ const RUN_QUEUE: &[&str] = &[
     "field-leak runqueue::queue::ring::RunQueue::items",
 ];
 
+fn keys_of(found: &[korsai::Diagnostic]) -> BTreeSet<&str> {
+    found
+        .iter()
+        .map(|diagnostic| diagnostic.key.as_str())
+        .collect()
+}
+
+#[test]
+fn repeated_logic_finds_code_that_was_copied_and_changed() {
+    let found = reports(workspace("repeated_logic", None), "repeated-logic");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            "app::shared::above,app::shared::below",
+            "app::shared::area,app::shared::area_moved",
+            "app::shared::days,app::shared::hours,app::shared::minutes",
+            "app::shared::greeting,app::shared::initials,app::shared::tail",
+            "app::shared::Post::first_long<-app::shared::Post::shout",
+            "app::shared::weighted,util::weighted",
+            "util::slug<-app::shared::publish",
+        ])
+    );
+    for diagnostic in &found {
+        assert_finding_quality(diagnostic);
+    }
+    let family = report(
+        &found,
+        "app::shared::days,app::shared::hours,app::shared::minutes",
+    );
+    assert!(
+        family
+            .evidence
+            .iter()
+            .any(|line| line.ends_with("has `'h'` for `'m'`, `3600` for `60`")),
+        "{:?}",
+        family.evidence
+    );
+    assert!(
+        family
+            .fix
+            .contains("with a `char` for `'m'` / `'h'` and a `u64` for `60` / `3600`"),
+        "{}",
+        family.fix
+    );
+    assert_eq!(
+        report(&found, "util::slug<-app::shared::publish").fix,
+        "call `slug(&post.title)`"
+    );
+    let block = report(
+        &found,
+        "app::shared::greeting,app::shared::initials,app::shared::tail",
+    );
+    assert!(
+        block
+            .evidence
+            .iter()
+            .any(|line| line.ends_with("`app::shared::tail` has `3` for `8`")),
+        "{:?}",
+        block.evidence
+    );
+    assert!(
+        block.fix.contains("takes `env`, returns `short`"),
+        "{}",
+        block.fix
+    );
+}
+
+/// Exact copies belong to `duplicate-body`: the other rule does not say it again.
+#[test]
+fn duplicate_body_finds_copies_in_one_package() {
+    let found = reports(workspace("repeated_logic", None), "duplicate-body");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            "app::shared::copied::disguised,app::shared::copied::plain",
+            "app::shared::copied::single,app::shared::copied::unit",
+        ])
+    );
+    for diagnostic in &found {
+        assert_finding_quality(diagnostic);
+    }
+    let copies = report(
+        &found,
+        "app::shared::copied::single,app::shared::copied::unit",
+    );
+    assert!(
+        copies.fix.contains("in `app::shared::copied`"),
+        "{}",
+        copies.fix
+    );
+}
+
+/// Code that runs in another order, or whose call may run another body, is other code.
+#[test]
+fn repeated_logic_knows_when_the_order_counts() {
+    let found = reports(workspace("repeated_logic_order", None), "repeated-logic");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            "order::args::add_up<-order::args::add_up_copied",
+            "order::args::both_doubled,order::args::both_moved",
+            "order::args::cut,order::args::cut_mixed,order::args::cut_product",
+            "order::args::cut<-order::args::cut_product",
+            "order::args::cut_long,order::args::cut_mixed",
+            "order::args::mark_all<-order::args::mark_quotes",
+            "order::args::over<-order::args::over_low",
+            "order::args::show<-order::args::show_wide",
+            "order::args::steps_f,order::args::steps_g",
+            "order::args::weigh_named,order::args::weigh_written",
+            "order::calls::c02,order::calls::c03,order::calls::times",
+            "order::calls::c04,order::calls::maybe",
+            "order::calls::maybe<-order::calls::c05",
+            "order::calls::two<-order::calls::c06",
+            "order::dispatch::<Loud as Pack>::full,order::dispatch::Own::title,order::dispatch::Pack::shout,order::dispatch::title_gen,order::dispatch::title_of",
+            "order::dispatch::Pack::full<-order::dispatch::<Again as Pack>::full",
+            "order::dispatch::is_complete,order::dispatch::is_flat",
+            "order::dispatch::Pack::full<-order::dispatch::Hides::title",
+            "order::dispatch::Pack::full<-order::dispatch::Plain::title",
+            // These name what differs, or leave it out of the block.
+            "order::order::Queue::n16_x,order::order::Queue::n16_y",
+            "order::more::Node::d01_y,order::more::Node::s02_x,order::more::Node::s02_y",
+            "order::kept::Store::get<-order::kept::Store::editor",
+            "order::kept::dependencies<-order::kept::total",
+            "order::kept::fingerprint,order::kept::hex",
+            "order::more::d08_x,order::more::d08_y",
+            "order::more::d09_x,order::more::d09_y",
+            "order::more::d11_x,order::more::d11_y",
+            "order::more::d15_x,order::more::d15_y",
+            "order::reach::<First as Goal>::goes_on,order::reach::<Second as Goal>::goes_on",
+            "order::reach::<First as Goal>::ready<-order::reach::<First as Goal>::goes_on",
+            "order::reach::Area::area,order::reach::Wrap::again",
+            "order::reach::Mail::send,order::reach::Mail::send_again",
+            "order::reach::Area::area<-order::reach::<Rough as LoudArea>::area,order::reach::Raw::twice",
+            "order::reach::goes_on,order::reach::halve",
+            "order::reach::halve<-order::reach::lets_go",
+            "order::reach::report,order::reach::shown",
+            "order::reach::report,order::reach::widest",
+            "order::reach::weigh,order::reach::weigh_names",
+            "order::reach::weigh<-order::reach::weigh_chars",
+            "order::order::n10_x,order::order::n10_y",
+            "order::order::n18_x,order::order::n18_y",
+            "order::same::p01_x,order::same::p01_y",
+            "order::same::p02_x,order::same::p02_y",
+            "order::same::p03_x,order::same::p03_y",
+            "order::same::p04_x,order::same::p04_y",
+            "order::same::p06_y<-order::same::p06_x",
+            "order::same::p07_x,order::same::p07_y",
+            "order::types::name_of_blend,order::types::name_of_mix",
+        ])
+    );
+    for diagnostic in &found {
+        assert_finding_quality(diagnostic);
+    }
+    let fix = |key: &str| report(&found, key).fix.as_str();
+    assert_eq!(
+        fix("order::dispatch::Pack::full<-order::dispatch::Plain::title"),
+        "call `self.full()`"
+    );
+    // `parsed` has no value before the block, and a function cannot return a borrow of it.
+    assert_eq!(
+        fix("order::more::d15_x,order::more::d15_y"),
+        "extract the block into a function in `order::more` that takes `text`, returns `parsed` and passes the early return on as an `Option` or a `Result`, and call it from both"
+    );
+    // `Raw` has two traits with an `area`, and so has `Rough`, which needs both.
+    assert_eq!(
+        fix(
+            "order::reach::Area::area<-order::reach::<Rough as LoudArea>::area,order::reach::Raw::twice"
+        ),
+        "call `Area::area(self)`"
+    );
+    // `Hides` has a `full` of its own.
+    assert_eq!(
+        fix("order::dispatch::Pack::full<-order::dispatch::Hides::title"),
+        "call `Pack::full(self)`"
+    );
+    assert_eq!(
+        fix("order::dispatch::Pack::full<-order::dispatch::<Again as Pack>::full"),
+        "delete `order::dispatch::<Again as Pack>::full`: the default method of the trait does the same"
+    );
+}
+
+/// A fix writes a call out only with arguments that say what the code does now.
+#[test]
+fn repeated_logic_writes_out_the_calls_it_is_sure_of() {
+    let found = reports(workspace("repeated_logic_order", None), "repeated-logic");
+    let fix = |key: &str| report(&found, key).fix.as_str();
+    assert_eq!(
+        fix("order::args::show<-order::args::show_wide"),
+        r#"call `show("a  b", n)`"#
+    );
+    assert_eq!(
+        fix("order::args::cut<-order::args::cut_product"),
+        "call `order::args::cut`"
+    );
+    assert_eq!(
+        fix("order::args::mark_all<-order::args::mark_quotes"),
+        r"call `mark_all(list, b'\'')`"
+    );
+    assert_eq!(
+        fix("order::args::over<-order::args::over_low"),
+        "call `order::args::over`"
+    );
+    // The facts do not say how the type of `collect` was written.
+    assert_eq!(
+        fix("order::args::add_up<-order::args::add_up_copied"),
+        "call `order::args::add_up`"
+    );
+    assert_eq!(
+        fix("order::args::steps_f,order::args::steps_g"),
+        "write the code once, as a function in `order::args` with a function or closure for `f` / `g` and a function or closure for `f` / `g`, and call it from both"
+    );
+    assert!(
+        fix("order::args::weigh_named,order::args::weigh_written")
+            .contains("`add` / `|a, b, c| (a + b) * c`")
+    );
+    let evidence = &report(
+        &found,
+        "order::args::cut,order::args::cut_mixed,order::args::cut_product",
+    )
+    .evidence;
+    assert!(
+        evidence.iter().any(|line| line.contains("`(a + b) * a`")),
+        "{evidence:?}"
+    );
+    // One closure serves both places.
+    assert_eq!(
+        fix("order::args::both_doubled,order::args::both_moved"),
+        "write the code once, as a function in `order::args` with a function or closure for `(x * 2).pow(2)` / `x.rotate_left(3)`, and call it from both"
+    );
+}
+
+/// Each module has functions that look alike, where a shared one would not compile or do something
+/// else; what is found is what one function can serve.
+#[test]
+fn repeated_logic_offers_only_what_compiles() {
+    let root = workspace("repeated_logic_limits", None);
+    let copies = reports(root.clone(), "duplicate-body");
+    assert_eq!(
+        keys_of(&copies),
+        BTreeSet::from([
+            "limits::groups::two_cfgs::a1,limits::groups::two_cfgs::a2",
+            "limits::groups::two_cfgs::b1,limits::groups::two_cfgs::b2",
+        ])
+    );
+    let found = reports(root, "repeated-logic");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            "limits::groups::expression::f1,limits::groups::expression::f2",
+            "limits::groups::name::f1,limits::groups::name::f2",
+            "limits::groups::one_async::a_async,limits::groups::one_async::b_async",
+            "limits::groups::order_of_params::f1,limits::groups::order_of_params::f2",
+            "limits::groups::range::char_a,limits::groups::range::char_b",
+            "limits::groups::range::char_a,limits::groups::range::classify_a",
+            "limits::groups::range::classify_a,limits::groups::range::classify_b",
+            "limits::groups::range::ptr_a,limits::groups::range::ptr_b",
+            "limits::groups::receiver::Post::first_long<-limits::groups::receiver::shout",
+            "limits::groups::twice::block_a,limits::groups::twice::block_b",
+            "limits::groups::twice::fam1,limits::groups::twice::fam2,limits::groups::twice::fam3",
+            "limits::groups::versions::raw::parse,limits::groups::versions::v1::parse",
+            "limits::order::chain::f1,limits::order::chain::f2",
+            "limits::order::let_else::f1,limits::order::let_else::f2",
+            "limits::values::awaited::helper<-limits::values::awaited::host",
+            "limits::values::each_round::fill_a,limits::values::each_round::fill_b",
+            "limits::values::lent_twice::helper,limits::values::lent_twice::host",
+            "limits::values::pushed::alpha,limits::values::pushed::beta",
+            "limits::values::stale::run_a,limits::values::stale::run_b",
+            "limits::values::two_types::publish,limits::values::two_types::slug_owned",
+        ])
+    );
+    let fix = |key: &str| report(&found, key).fix.as_str();
+    assert_eq!(
+        fix("limits::groups::receiver::Post::first_long<-limits::groups::receiver::shout"),
+        "call `(*p).first_long(least)`"
+    );
+    for (key, part) in [
+        (
+            "limits::groups::twice::block_a,limits::groups::twice::block_b",
+            "takes `limit`, `bonus`",
+        ),
+        (
+            "limits::groups::range::classify_a,limits::groups::range::classify_b",
+            "`0..=9 => out += 7`",
+        ),
+        (
+            "limits::values::two_types::publish,limits::values::two_types::slug_owned",
+            "a `&str` for `title`",
+        ),
+        (
+            "limits::values::each_round::fill_a,limits::values::each_round::fill_b",
+            "a function or closure for `Token(1)`",
+        ),
+        (
+            "limits::values::awaited::helper<-limits::values::awaited::host",
+            "`helper(n).await`",
+        ),
+        (
+            "limits::values::stale::run_a,limits::values::stale::run_b",
+            "a function or closure for `p.a`",
+        ),
+    ] {
+        assert!(fix(key).contains(part), "{}", fix(key));
+    }
+}
+
+/// Who can call whom: over packages, targets, `cfg`s, and methods of other types.
+#[test]
+fn clones_name_only_functions_in_reach() {
+    let root = workspace("repeated_logic_reach", None);
+    let copies = reports(root.clone(), "duplicate-body");
+    assert_eq!(
+        keys_of(&copies),
+        BTreeSet::from([
+            "app::<Local as Work>::run,dep::<Secret as Work>::run",
+            "app::Local::count,dep::Secret::count",
+            "app::build-script:build_script_build::split_env,dep::split_items",
+            "app::compute,dep::compute",
+            "app::norm,macros::norm",
+            "app::pack,dep::pack",
+        ])
+    );
+    // None of the copies in `dep` or `macros` can stand in for the one in `app`.
+    for diagnostic in &copies {
+        assert!(
+            diagnostic
+                .fix
+                .contains("in a crate that all of their packages can depend on"),
+            "{}",
+            diagnostic.fix
+        );
+    }
+    assert_eq!(
+        keys_of(&reports(root, "repeated-logic")),
+        BTreeSet::from([
+            // Two pairs: no crate has both `dep` and `other` below it.
+            "app::calc,dep::calc",
+            "app::calc,other::calc",
+            // Only a function without the feature of `dep` would do.
+            "app::starts,dep::with_tls",
+        ])
+    );
+}
+
+/// The library and the binary of a package can have the same name, and items of one name in it.
+#[test]
+fn clones_know_the_target_and_the_cfg_of_each_function() {
+    let root = workspace("repeated_logic_targets", None);
+    let copies = reports(root.clone(), "duplicate-body");
+    assert_eq!(
+        keys_of(&copies),
+        BTreeSet::from([
+            "tool::bin:tool::same_too,tool::same",
+            "tool::first,tool::first_again",
+        ])
+    );
+    let found = reports(root, "repeated-logic");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            // Two types of one name.
+            "tool::bin:tool::counted_too,tool::counted",
+            "tool::bin:tool::held_too,tool::held",
+            "tool::bin:tool::only_here,tool::sum_odd",
+            // A binary can call its library.
+            "tool::halved<-tool::bin:tool::halved_here",
+            "util::sum_even<-far::shown",
+        ])
+    );
+    assert_eq!(
+        report(&found, "util::sum_even<-far::shown").fix,
+        "call `sum_even(items)` (depend on `util` directly first)"
+    );
+}
+
+#[test]
+fn duplicate_body_keeps_the_copy_that_takes_the_most() {
+    let found = reports(workspace("repeated_logic_order", None), "duplicate-body");
+    let fixes: BTreeSet<&str> = found
+        .iter()
+        .map(|diagnostic| diagnostic.fix.as_str())
+        .collect();
+    assert_eq!(
+        fixes,
+        BTreeSet::from([
+            "keep one of `order::kept::Vector::add_vector`, `order::kept::add` in `order::kept`, and call it from the others",
+            "keep one of `order::types::mix`, `order::types::blend` in `order::types`, and call it from the others",
+            "keep one of `order::types::flush_file`, `order::types::flush_folder` in `order::types`, and call it from the others",
+            "keep `order::types::count_values`, whose bounds ask for the least, in `order::types`, and call it from the others",
+            "keep `order::types::show_any`, whose bounds ask for the least, in `order::types`, and call it from the others",
+            "keep one of `order::types::join_shown`, `order::types::join_named` in `order::types`, with bounds that all callers meet, and call it from the others",
+        ])
+    );
+}
+
 #[test]
 fn field_leak() {
     check(&[
@@ -3398,6 +3792,36 @@ fn bool_literal_argument() {
     ]);
 }
 
+/// Functions that read alike and call other items, use other types or belong to another state.
+#[test]
+fn duplicate_body_knows_what_the_names_stand_for() {
+    let found = reports(workspace("duplicate_body_resolved", None), "duplicate-body");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            "app::head,base::head",
+            "app::same::aim,app::same::point",
+            "app::same::fetch,app::same::load",
+            "app::same::reach,app::same::span",
+            "app::same::sum,app::same::total",
+        ])
+    );
+}
+
+/// The options of a `{}` are no value that a function could take.
+#[test]
+fn repeated_logic_shows_format_options_as_written() {
+    let found = reports(workspace("duplicate_body_resolved", None), "repeated-logic");
+    let found = report(&found, "app::build::pad,app::build::round");
+    assert!(
+        found
+            .fix
+            .contains("with a `String` for `format!(x, \"{:4}\")` / `format!(x, \"{:.4}\")`"),
+        "{}",
+        found.fix
+    );
+}
+
 #[test]
 fn duplicate_body() {
     check(&[
@@ -3413,7 +3837,11 @@ fn duplicate_body() {
         case(
             "dup_body_evade",
             None,
-            &["duplicate-body app::renamed,app::retuned,app::swapped,math::smoothstep"],
+            &[
+                "duplicate-body app::renamed,math::smoothstep",
+                "repeated-logic app::retuned,math::smoothstep",
+                "repeated-logic math::smoothstep<-app::swapped",
+            ],
         ),
     ]);
 }
@@ -3477,6 +3905,7 @@ fn panic_in_macro_names_a_handwritten_caller_as_root() {
 
 /// What `panic_reach_evade` reports: each case that nearly matches a safe pattern.
 const PANIC_REACH_EVADE: &[&str] = &[
+    "duplicate-body app::at_length,app::inclusive_guard",
     "panic-reachable-from-pub app::Sorted::cleared",
     "panic-reachable-from-pub app::Sorted::err_removed",
     "panic-reachable-from-pub app::Sorted::helper_other_field",
@@ -3590,6 +4019,7 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "unwrap-on-lookup app::widest_unchecked",
     "panic-reachable-from-pub app::window_past",
     "panic-reachable-from-pub dep::must!",
+    "repeated-logic app::cleared_after_check<-app::reset",
     "untyped-json app::json_chain",
 ];
 
@@ -3609,7 +4039,11 @@ fn panic_reachable_from_pub() {
                 "panic-reachable-from-pub dep::first",
             ],
         ),
-        case("panic_reach_neg", None, &[]),
+        case(
+            "panic_reach_neg",
+            None,
+            &["duplicate-body fx::last_checked,fx::last_of"],
+        ),
         case(
             "panic_reach_never_runs",
             None,

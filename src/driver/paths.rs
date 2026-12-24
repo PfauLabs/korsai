@@ -53,6 +53,15 @@ pub fn owner_name(tcx: TyCtxt<'_>, def_id: DefId) -> Option<Symbol> {
     }
 }
 
+/// `Owner::name` of a path that ends in them.
+pub fn method_label(path: &str) -> String {
+    let mut segments = path.rsplit("::");
+    let name = segments.next().unwrap_or(path);
+    segments
+        .next()
+        .map_or_else(|| name.to_owned(), |owner| format!("{owner}::{name}"))
+}
+
 /// Canonical `krate::mod1::mod2::Name` path of a type definition, always starting with its
 /// defining crate name (never `crate::`).
 pub fn canonical_type_path(tcx: TyCtxt<'_>, def_id: DefId) -> String {

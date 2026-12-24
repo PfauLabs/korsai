@@ -1,8 +1,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::wire::{
-    CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawBlockingCall, RawBodyHash, RawBoolArg,
-    RawBoundSite, RawClock, RawClockContext, RawConfigField, RawConfigUse, RawConversion,
+    CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawBlockingCall, RawBodySize, RawBoolArg,
+    RawBoundSite, RawClock, RawClockContext, RawCode, RawConfigField, RawConfigUse, RawConversion,
     RawDetachedTask, RawDispatch, RawEnvGateCall, RawErrorTextMatch, RawFieldRead, RawFile,
     RawForcedClone, RawForwarder, RawGenericParam, RawHeldAcrossAwait, RawImportPath,
     RawInstantiation, RawItem, RawJsonAccess, RawLayerFn, RawLayerType, RawLockSection,
@@ -130,6 +130,20 @@ struct Rekeyer<'a> {
     package: &'a str,
     segment: Option<&'a str>,
     target: Option<(&'a str, Option<&'a str>)>,
+}
+
+impl<'a> Rekeyer<'a> {
+    const fn new(
+        package: &'a str,
+        segment: Option<&'a str>,
+        target: Option<(&'a str, Option<&'a str>)>,
+    ) -> Self {
+        Self {
+            package,
+            segment,
+            target,
+        }
+    }
 }
 
 impl Rekeyer<'_> {
@@ -481,7 +495,8 @@ impl Rekeyer<'_> {
         derive_used: &mut [CanonicalKey],
         json_accesses: &mut [RawJsonAccess],
         stub_fns: &mut [RawStubFn],
-        body_hashes: &mut [RawBodyHash],
+        body_sizes: &mut [RawBodySize],
+        codes: &mut [RawCode],
     ) {
         self.keys(derive_used);
         for raw in json_accesses {
@@ -491,7 +506,10 @@ impl Rekeyer<'_> {
             self.path(&mut raw.module);
             self.key(&mut raw.item);
         }
-        for raw in body_hashes {
+        for raw in body_sizes {
+            self.key(&mut raw.item);
+        }
+        for raw in codes {
             self.key(&mut raw.item);
         }
     }
@@ -547,7 +565,9 @@ fn rekey_crate(
         reexports,
         import_paths,
         bool_args,
-        body_hashes,
+        body_sizes,
+        code_labels: _,
+        codes,
         tuple_indexes,
         panic_sites,
         lock_sections,
@@ -557,11 +577,7 @@ fn rekey_crate(
         bound_sites,
         json_accesses,
     } = krate;
-    let u = Rekeyer {
-        package: package.as_str(),
-        segment,
-        target,
-    };
+    let u = Rekeyer::new(package, segment, target);
 
     u.modules(modules, files);
     u.items(items);
@@ -600,7 +616,7 @@ fn rekey_crate(
         layer_types,
         conversions,
     );
-    u.misc(derive_used, json_accesses, stub_fns, body_hashes);
+    u.misc(derive_used, json_accesses, stub_fns, body_sizes, codes);
     u.ownership(needless_clones, forced_clones, new_pointers);
     u.signatures(read_params, fn_values, faithful_clones);
 }

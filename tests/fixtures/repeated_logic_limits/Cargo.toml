@@ -1,0 +1,11 @@
+[package]
+name = "limits"
+version = "0.0.0"
+edition = "2024"
+
+[features]
+a = []
+b = []
+default = ["a", "b"]
+
+[workspace]

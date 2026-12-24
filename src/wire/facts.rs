@@ -999,16 +999,10 @@ pub enum ConversionTrait {
     FromStr,
 }
 
-/// The fingerprint of a production function's signature and body (`duplicate-body`).
+/// How much code a production function has.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RawBodyHash {
+pub struct RawBodySize {
     pub item: CanonicalKey,
-    /// Equal for two functions that differ only in the names of locals and in how paths are
-    /// written.
-    pub exact: u64,
-    /// Like `exact`, but also equal when literal values differ or the operands of a
-    /// commutative operator on primitive types are swapped.
-    pub near: u64,
     /// The expressions in the body.
     pub size: u32,
 }
