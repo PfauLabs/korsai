@@ -231,3 +231,27 @@ fn weigh_written(n: u32) -> u32 {
     println!("{cut}");
     cut % 7 + n / 3
 }
+
+// `LIMIT` alone would be another constant here.
+fn over(list: &[u32], limit: u32) -> usize {
+    let mut found = 0;
+    for item in list {
+        if *item > limit {
+            found += 1;
+            println!("over {item}");
+        }
+    }
+    found * 2 + 1
+}
+fn over_low(list: &[u32]) -> usize {
+    use high::LIMIT;
+    let mut found = 0;
+    for item in list {
+        if *item > low::LIMIT {
+            found += 1;
+            println!("over {item}");
+        }
+    }
+    let score = found * 2 + 1;
+    score + LIMIT as usize
+}

@@ -19,16 +19,19 @@ pub fn render(tree: &Tree<'_>, index: NodeIndex) -> String {
     }
 }
 
-/// The code as an argument of a call. None unless it is made of names, fields and literals alone:
+/// The code as an argument of a call. None unless it is made of locals, fields and literals alone:
 /// other text leaves things out.
 pub fn exact(tree: &Tree<'_>, index: NodeIndex) -> Option<String> {
     let is_exact = |at| match tree.kind(at) {
         CodeKind::Local | CodeKind::Field | CodeKind::Unary | CodeKind::Borrow => true,
         // Of a long one the facts have a hash.
         CodeKind::Literal => !tree.text(at).contains("\"#"),
-        // The type of an associated item is not in its path.
-        CodeKind::Constant | CodeKind::FunctionPath | CodeKind::Build => {
-            tree.kids(at).is_empty() && !tree.text(at).contains(['{', '$'])
+        // Of another path only the end is rendered, which can be the name of something else.
+        CodeKind::Build => {
+            tree.kids(at).is_empty()
+                && ["core::option::Option::", "core::result::Result::"]
+                    .iter()
+                    .any(|path| tree.text(at).starts_with(path))
         }
         _ => false,
     };

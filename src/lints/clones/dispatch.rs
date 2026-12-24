@@ -182,71 +182,72 @@ fn uses_its_bounds(helper: &Tree<'_>, shared: &Shared<'_>) -> bool {
                 .into_iter()
                 .any(|kid| helper.ty_text(kid).contains('$'))
     });
-    is_handed_on
-        || helper.bounds().into_iter().all(|bound| {
-            let bound = bound.trim_start_matches("bound ");
-            let path = bound.split('<').next().unwrap_or(bound);
-            let name = path.rsplit("::").next().unwrap_or(path);
-            let is_called = || {
-                helper.all().any(|at| {
-                    helper.kind(at) == CodeKind::Call && helper.text(at).starts_with(path)
+    helper.bounds().into_iter().all(|bound| {
+        let bound = bound.trim_start_matches("bound ");
+        let path = bound.split('<').next().unwrap_or(bound);
+        let name = path.rsplit("::").next().unwrap_or(path);
+        let is_called = || {
+            helper
+                .all()
+                .any(|at| helper.kind(at) == CodeKind::Call && helper.text(at).starts_with(path))
+        };
+        let has = |marks: &[&str]| {
+            helper
+                .all()
+                .any(|at| helper.kind(at) == CodeKind::Binary && marks.contains(&helper.text(at)))
+        };
+        let is_printed = || {
+            helper.all().any(|at| {
+                helper.kind(at) == CodeKind::Macro || helper.text(at).ends_with("::to_string")
+            })
+        };
+        let keeps = |collections: [&str; 2]| {
+            helper.all().any(|at| {
+                collections
+                    .iter()
+                    .any(|name| helper.ty_text(at).contains(name))
+            })
+        };
+        let is_copied = || {
+            let param = bound
+                .split_once('<')
+                .and_then(|(_, args)| args.strip_suffix('>'));
+            param.is_some_and(|param| stands_for_copies(helper, shared, param))
+                || helper.all().any(|at| helper.text(at).ends_with("::copied"))
+        };
+        let is_hashed = || keeps(["HashMap", "HashSet"]);
+        let is_ordered = || {
+            keeps(["BTreeMap", "BTreeSet"])
+                || helper.all().any(|at| {
+                    helper.kind(at) == CodeKind::Call
+                        && matches!(
+                            helper.text(at).rsplit("::").next(),
+                            Some("sort" | "sort_unstable" | "binary_search" | "max" | "min")
+                        )
                 })
-            };
-            let has = |marks: &[&str]| {
-                helper.all().any(|at| {
-                    helper.kind(at) == CodeKind::Binary && marks.contains(&helper.text(at))
-                })
-            };
-            let is_printed = || {
-                helper.all().any(|at| {
-                    helper.kind(at) == CodeKind::Macro || helper.text(at).ends_with("::to_string")
-                })
-            };
-            let keeps = |collections: [&str; 2]| {
-                helper.all().any(|at| {
-                    collections
+        };
+        // What an operator or a call needs shows; what only a signature asks for does not.
+        match name {
+            "Sized" | "MetaSized" | "PointeeSized" | "Fn" | "FnMut" | "FnOnce" => true,
+            "Copy" => is_copied(),
+            // That function may be what asks for the bound; for `Copy` the caller has to.
+            _ if is_handed_on => true,
+            "Display" | "Debug" => is_printed(),
+            "Hash" => is_called() || is_hashed(),
+            "Eq" => is_hashed() || is_ordered(),
+            "Ord" => is_called() || is_ordered(),
+            "PartialEq" => is_called() || has(&["==", "!="]) || is_hashed() || is_ordered(),
+            "PartialOrd" => is_called() || has(&["<", ">", "<=", ">="]) || is_ordered(),
+            "Clone" => {
+                is_called()
+                    || helper
+                        .bounds()
                         .iter()
-                        .any(|name| helper.ty_text(at).contains(name))
-                })
-            };
-            let is_copied = || {
-                let param = bound
-                    .split_once('<')
-                    .and_then(|(_, args)| args.strip_suffix('>'));
-                param.is_some_and(|param| stands_for_copies(helper, shared, param))
-                    || helper.all().any(|at| helper.text(at).ends_with("::copied"))
-            };
-            let is_hashed = || keeps(["HashMap", "HashSet"]);
-            let is_ordered = || {
-                keeps(["BTreeMap", "BTreeSet"])
-                    || helper.all().any(|at| {
-                        helper.kind(at) == CodeKind::Call
-                            && matches!(
-                                helper.text(at).rsplit("::").next(),
-                                Some("sort" | "sort_unstable" | "binary_search" | "max" | "min")
-                            )
-                    })
-            };
-            // What an operator or a call needs shows; what only a signature asks for does not.
-            match name {
-                "Sized" | "MetaSized" | "PointeeSized" | "Fn" | "FnMut" | "FnOnce" => true,
-                "Copy" => is_copied(),
-                "Display" | "Debug" => is_printed(),
-                "Hash" => is_called() || is_hashed(),
-                "Eq" => is_hashed() || is_ordered(),
-                "Ord" => is_called() || is_ordered(),
-                "PartialEq" => is_called() || has(&["==", "!="]) || is_hashed() || is_ordered(),
-                "PartialOrd" => is_called() || has(&["<", ">", "<=", ">="]) || is_ordered(),
-                "Clone" => {
-                    is_called()
-                        || helper
-                            .bounds()
-                            .iter()
-                            .any(|other| other.contains("::Copy<"))
-                }
-                _ => bound.contains(" = ") || is_called(),
+                        .any(|other| other.contains("::Copy<"))
             }
-        })
+            _ => bound.contains(" = ") || is_called(),
+        }
+    })
 }
 
 /// Whether the host has values that surely are `Copy` wherever the helper has some of its

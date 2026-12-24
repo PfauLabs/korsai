@@ -264,11 +264,8 @@ impl<'tcx> Labels<'tcx> {
     /// closure alike.
     fn write_ty(&mut self, ty: Ty<'tcx>, out: &mut String, depth: usize) {
         const MAX_DEPTH: usize = 12;
-        if depth > MAX_DEPTH {
-            out.push_str("..");
-            return;
-        }
         match ty.kind() {
+            _ if depth > MAX_DEPTH => self.write_plain(ty, out),
             ty::Adt(adt, args) => {
                 out.push_str(self.token(adt.did()));
                 self.write_args(args, out, depth);
@@ -306,22 +303,25 @@ impl<'tcx> Labels<'tcx> {
             | ty::CoroutineClosure(..)
             | ty::Coroutine(..)
             | ty::CoroutineWitness(..) => out.push_str("{closure}"),
-            _ => {
-                let text = ty::print::with_crate_prefix!(ty::print::with_no_trimmed_paths!(
-                    self.tcx
-                        .erase_and_anonymize_regions(by_index(self.tcx, ty))
-                        .to_string()
-                ));
-                let mut parts = text.split("crate::");
-                out.push_str(parts.next().unwrap_or_default());
-                for part in parts {
-                    // Another crate can be called `my_crate`.
-                    let goes_on = out.ends_with(|char: char| char == '_' || char.is_alphanumeric());
-                    out.push_str(if goes_on { "crate" } else { &self.krate });
-                    out.push_str("::");
-                    out.push_str(part);
-                }
-            }
+            _ => self.write_plain(ty, out),
+        }
+    }
+
+    /// The type as the compiler writes it.
+    fn write_plain(&self, ty: Ty<'tcx>, out: &mut String) {
+        let text = ty::print::with_crate_prefix!(ty::print::with_no_trimmed_paths!(
+            self.tcx
+                .erase_and_anonymize_regions(by_index(self.tcx, ty))
+                .to_string()
+        ));
+        let mut parts = text.split("crate::");
+        out.push_str(parts.next().unwrap_or_default());
+        for part in parts {
+            // Another crate can be called `my_crate`.
+            let goes_on = out.ends_with(|char: char| char == '_' || char.is_alphanumeric());
+            out.push_str(if goes_on { "crate" } else { &self.krate });
+            out.push_str("::");
+            out.push_str(part);
         }
     }
 

@@ -55,3 +55,14 @@ pub fn checked_for_caller(a: i32, b: i32) -> i32 {
     assert!(sum > 0);
     sum + a
 }
+
+// The types differ below many others.
+type Deep<T> = Option<Option<Option<Option<T>>>>;
+pub fn wide_u8(value: Deep<Deep<Deep<Option<u8>>>>) -> usize {
+    let size = std::mem::size_of_val(&value);
+    if size > 3 { size * 2 } else { size + 5 }
+}
+pub fn wide_u16(value: Deep<Deep<Deep<Option<u16>>>>) -> usize {
+    let size = std::mem::size_of_val(&value);
+    if size > 3 { size * 2 } else { size + 5 }
+}

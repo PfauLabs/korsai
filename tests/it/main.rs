@@ -220,6 +220,7 @@ fn repeated_logic_knows_when_the_order_counts() {
             "order::args::cut<-order::args::cut_product",
             "order::args::cut_long,order::args::cut_mixed",
             "order::args::mark_all<-order::args::mark_quotes",
+            "order::args::over<-order::args::over_low",
             "order::args::show<-order::args::show_wide",
             "order::args::steps_f,order::args::steps_g",
             "order::args::weigh_named,order::args::weigh_written",
@@ -311,6 +312,10 @@ fn repeated_logic_writes_out_the_calls_it_is_sure_of() {
     assert_eq!(
         fix("order::args::mark_all<-order::args::mark_quotes"),
         r"call `mark_all(list, b'\'')`"
+    );
+    assert_eq!(
+        fix("order::args::over<-order::args::over_low"),
+        "call `order::args::over`"
     );
     // The facts do not say how the type of `collect` was written.
     assert_eq!(

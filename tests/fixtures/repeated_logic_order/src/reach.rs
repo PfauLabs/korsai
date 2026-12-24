@@ -324,3 +324,30 @@ fn from_field(state: &mut Log) -> u32 {
     state.count += most * 3 + 1;
     state.count * 2
 }
+// `tell` gets the values, and does not ask for `Copy`.
+fn tell<T: Display>(item: T) {
+    println!("{item}");
+}
+fn tell_all<T: Copy + Display>(items: &[T], by: usize) -> usize {
+    let mut sum = 0;
+    for item in items {
+        tell(item);
+        sum += by * 2 + 1;
+        if sum > 50 {
+            println!("many {sum}");
+        }
+    }
+    sum * 3 + by
+}
+fn tell_names(items: &[String], by: usize) -> usize {
+    let mut sum = 0;
+    for item in items {
+        tell(item);
+        sum += by * 2 + 1;
+        if sum > 50 {
+            println!("many {sum}");
+        }
+    }
+    let score = sum * 3 + by;
+    score + items.len()
+}
