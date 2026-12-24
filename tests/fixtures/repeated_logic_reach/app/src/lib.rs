@@ -60,7 +60,7 @@ pub fn split_lines(input: &str) -> Vec<String> {
 }
 
 // the build script of each package sets this for itself
-#[cfg(not(has_backend))]
+#[cfg(all(not(has_backend), not(target_backend)))]
 pub fn pack(x: u32, y: u32) -> u32 {
     let a = x * 3 + y;
     if a > 9 {

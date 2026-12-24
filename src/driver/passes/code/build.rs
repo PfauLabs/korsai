@@ -1026,7 +1026,8 @@ fn template_text(bytes: &[u8]) -> Option<(String, Vec<String>)> {
                 is_after_text = false;
                 let option = format_options(head, &mut rest)?;
                 text.extend(["{", &option, "}"]);
-                options.push(option);
+                // Not all that the byte says shows in the text.
+                options.push(format!("{head:x}{option}"));
             }
             _ => return None,
         }

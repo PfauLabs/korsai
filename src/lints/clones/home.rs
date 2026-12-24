@@ -129,11 +129,25 @@ fn is_of_system(gate: &str) -> bool {
     // What a name has to be is in quotes.
     let mut outside = gate.split('"').step_by(2);
     let is_known = |name: &str| {
-        name.starts_with("target_")
-            || matches!(
-                name,
-                "" | "cfg" | "all" | "any" | "not" | "unix" | "windows"
-            )
+        matches!(
+            name,
+            "" | "cfg"
+                | "all"
+                | "any"
+                | "not"
+                | "unix"
+                | "windows"
+                | "target_abi"
+                | "target_arch"
+                | "target_endian"
+                | "target_env"
+                | "target_family"
+                | "target_feature"
+                | "target_has_atomic"
+                | "target_os"
+                | "target_pointer_width"
+                | "target_vendor"
+        )
     };
     outside.all(|part| {
         part.split(|char: char| !(char == '_' || char.is_alphanumeric()))

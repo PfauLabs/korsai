@@ -75,6 +75,20 @@ macro_rules! payload {
     (second) => {
         b"\x02ab\x01c\0"
     };
+    (third) => {
+        b"\xc0\0"
+    };
+    (fourth) => {
+        b"\xd0\0"
+    };
+}
+pub fn third_bytes(at: usize) -> u32 {
+    let bytes = payload!(third);
+    (u32::from(bytes[at % 2]) + 1) * 5 ^ 9
+}
+pub fn fourth_bytes(at: usize) -> u32 {
+    let bytes = payload!(fourth);
+    (u32::from(bytes[at % 2]) + 1) * 5 ^ 9
 }
 pub fn first_bytes(at: usize) -> u32 {
     let bytes = payload!(first);
