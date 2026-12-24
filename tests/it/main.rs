@@ -526,6 +526,8 @@ fn clones_know_the_target_and_the_cfg_of_each_function() {
     assert_eq!(
         keys_of(&found),
         BTreeSet::from([
+            // `one` has an exact copy of `score`, and `two` has both functions too.
+            "tool::bin:three::score,tool::bin:three::score_low",
             // Two types of one name.
             "tool::bin:tool::counted_too,tool::counted",
             "tool::bin:tool::held_too,tool::held",

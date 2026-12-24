@@ -106,24 +106,47 @@ pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
         );
     }
     if selected.contains(&Lint::RepeatedLogic) {
-        // One function speaks for all its exact copies, which `duplicate-body` reports: the one
-        // that the others are told to call.
-        let mut kept = BTreeMap::new();
-        for class in classes {
-            let class = Copies::new(program, class, &by_item);
-            if let Some(original) = duplicates::original(program, &class) {
-                kept.insert(original, class.items);
-            }
-        }
+        let kept = speakers(program, &classes, &by_item);
         let copies: BTreeSet<ItemId> = kept
             .iter()
             .flat_map(|(original, class)| class.iter().filter(move |&item| item != original))
             .copied()
             .collect();
         trees.retain(|tree| !copies.contains(&tree.item));
-        diagnostics.extend(repeated(program, &trees, &kept));
+        let twins = classes
+            .iter()
+            .filter_map(|class| Some((class, *class.first()?)))
+            .flat_map(|(class, first)| class.iter().map(move |&item| (item, first)))
+            .collect();
+        diagnostics.extend(repeated(program, &trees, &kept, &twins));
     }
     diagnostics
+}
+
+/// The functions that speak for their exact copies, each with the ones that can call what it can:
+/// the one that the others are told to call, where `duplicate-body` reports them.
+fn speakers(
+    program: &Program,
+    classes: &[Vec<ItemId>],
+    by_item: &BTreeMap<ItemId, &Tree<'_>>,
+) -> BTreeMap<ItemId, Vec<ItemId>> {
+    let mut kept = BTreeMap::new();
+    for class in classes {
+        let mut left = class.clone();
+        while let Some(original) =
+            duplicates::original(program, &Copies::new(program, left.clone(), by_item))
+        {
+            let speaks_for = |&item: &ItemId| {
+                item == original
+                    || (by_item.get(&original).zip(by_item.get(&item)))
+                        .is_some_and(|(original, copy)| may_share(program, original, copy))
+            };
+            let (copies, rest) = left.into_iter().partition(speaks_for);
+            kept.insert(original, copies);
+            left = rest;
+        }
+    }
+    kept
 }
 
 /// Functions that are the same but for a few places, code that repeats the body of an existing
@@ -132,8 +155,28 @@ fn repeated(
     program: &Program,
     trees: &[Tree<'_>],
     kept: &BTreeMap<ItemId, Vec<ItemId>>,
+    twins: &BTreeMap<ItemId, ItemId>,
 ) -> Vec<Diagnostic> {
-    let found = search(program, trees, kept);
+    let mut found = search(program, trees, kept);
+    // Copies that cannot call one another, as in two binaries, have the same to say.
+    let mut told: BTreeSet<BTreeSet<ItemId>> = BTreeSet::new();
+    let mut is_new = |items: &mut dyn Iterator<Item = ItemId>| {
+        told.insert(
+            items
+                .map(|item| twins.get(&item).copied().unwrap_or(item))
+                .collect(),
+        )
+    };
+    found.repeats.retain(|repeats| {
+        let hosts = repeats.hosts.iter().map(|(host, _)| host.item);
+        is_new(&mut hosts.chain([repeats.helper.item]))
+    });
+    found
+        .families
+        .retain(|family| is_new(&mut family.trees().iter().map(|tree| tree.item)));
+    found
+        .blocks
+        .retain(|block| is_new(&mut block.places.iter().map(|place| place.tree.item)));
     let repeats = found
         .repeats
         .iter()
