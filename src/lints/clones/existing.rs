@@ -1,0 +1,250 @@
+//! Code that repeats what a function of the workspace already does.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
+
+use super::order::{
+    can_run_at, can_swap, changed_at, is_used_after, only_reads, run_between, runs_with,
+};
+use super::params::type_differences;
+use super::render::render;
+use super::tree::{NodeIndex, Tree};
+use super::unify::{Difference, Shared, Unifier};
+use crate::wire::CodeKind;
+
+/// A place in one function whose code is the body of another.
+pub struct Repeat<'a> {
+    /// The first and the last node that the call would replace.
+    pub first: NodeIndex,
+    pub last: NodeIndex,
+    pub shared: Shared<'a>,
+    /// What the call would pass for each parameter that the helper uses.
+    pub arguments: Vec<Argument>,
+}
+
+pub struct Argument {
+    /// The parameter's local.
+    pub param: u32,
+    pub code: String,
+}
+
+/// A place in `host` where the whole body of `helper` is written out, with other code only
+/// where `helper` uses a parameter.
+pub fn find<'a>(host: &Tree<'a>, helper: &Tree<'a>) -> Option<Repeat<'a>> {
+    let body = helper.body();
+    // `?` in the helper turns an error into the helper's type first.
+    if helper.is_tied(body)
+        || (!helper.tried_errors(body).is_empty() && helper.error() != host.error())
+    {
+        return None;
+    }
+    let mut items = helper.body_items();
+    if let [.., _, last] = items.as_slice()
+        && is_plain_success(helper, *last)
+    {
+        items.pop();
+    }
+    let (&last, before) = items.split_last()?;
+    if before.is_empty() {
+        expression(host, helper, last)
+    } else {
+        host.blocks()
+            .find_map(|block| statements(host, helper, block, before, last))
+    }
+}
+
+/// `Ok(())` or `()`.
+fn is_plain_success(tree: &Tree<'_>, at: NodeIndex) -> bool {
+    let kids = tree.kids(at);
+    match tree.kind(at) {
+        CodeKind::Sequence => tree.text(at) == "()" && kids.is_empty(),
+        CodeKind::Build => {
+            tree.text(at) == "core::result::Result::Ok"
+                && kids.into_iter().all(|kid| is_plain_success(tree, kid))
+        }
+        _ => false,
+    }
+}
+
+fn expression<'a>(host: &Tree<'a>, helper: &Tree<'a>, code: NodeIndex) -> Option<Repeat<'a>> {
+    let mut unifier = Unifier::new(host, helper);
+    let place = most_alike(&mut unifier, host.body(), code)
+        .filter(|&place| unifier.estimate(place, code) * 2 >= helper.size(code))?;
+    unifier.unify(place, code);
+    let shared = unifier.finish();
+    let arguments = one_sided(host, helper, &shared, place..=place)?;
+    // The code would leave the host, which a call cannot do; `?` can go after the call.
+    (place == host.body() || !host.returns(place)).then_some(Repeat {
+        first: place,
+        last: place,
+        shared,
+        arguments,
+    })
+}
+
+/// The code in the subtree of the host with the head of `code` and the most in common with it.
+fn most_alike(
+    unifier: &mut Unifier<'_, '_>,
+    from: NodeIndex,
+    code: NodeIndex,
+) -> Option<NodeIndex> {
+    let mut best: Option<(u32, Reverse<NodeIndex>)> = None;
+    for at in unifier.a.within(from) {
+        if unifier.same_head(at, code) {
+            best = best.max(Some((unifier.estimate(at, code), Reverse(at))));
+        }
+    }
+    best.map(|(_, Reverse(at))| at)
+}
+
+/// The statements `before` and `last` of the helper in one block of the host.
+fn statements<'a>(
+    host: &Tree<'a>,
+    helper: &Tree<'a>,
+    block: NodeIndex,
+    before: &[NodeIndex],
+    last: NodeIndex,
+) -> Option<Repeat<'a>> {
+    let kids = host.kids(block);
+    let mut from = kids.as_slice();
+    loop {
+        let (start, rest) = from.split_at_checked(before.len())?;
+        let (&first, &end) = (start.first()?, rest.first()?);
+        from = from.get(1..)?;
+        let mut unifier = Unifier::new(host, helper);
+        if !start
+            .iter()
+            .zip(before)
+            .all(|(&x, &y)| unifier.estimate(x, y) * 2 >= helper.size(y))
+        {
+            continue;
+        }
+        // The value of the helper may be a part of a statement here.
+        let value = result_of(&mut unifier, end, last);
+        if unifier.estimate(value, last) * 2 < helper.size(last) {
+            continue;
+        }
+        for (&x, &y) in start.iter().zip(before) {
+            unifier.unify(x, y);
+        }
+        unifier.unify(value, last);
+        let acts = start.iter().any(|&at| !only_reads(host, at));
+        let ends_the_host = kids.last() == Some(&end) && block == host.body();
+        let leaves = start.iter().chain([&end]).any(|&at| host.returns(at));
+        if (leaves && !ends_the_host)
+            || used_elsewhere(host, start, value)
+            || !runs_with(host, first, value, acts)
+            // What the last statement does before the value would run before all of it.
+            || run_between(host, end, value)
+                .into_iter()
+                .any(|passed| !start.iter().all(|&at| can_swap(host, at, passed)))
+        {
+            continue;
+        }
+        let shared = unifier.finish();
+        if let Some(arguments) = one_sided(host, helper, &shared, first..=value) {
+            return Some(Repeat {
+                first,
+                last: end,
+                shared,
+                arguments,
+            });
+        }
+    }
+}
+
+/// The part of a statement of the host that stands for the last expression of the helper.
+fn result_of(unifier: &mut Unifier<'_, '_>, statement: NodeIndex, last: NodeIndex) -> NodeIndex {
+    let host = unifier.a;
+    if unifier.same_head(statement, last) {
+        return statement;
+    }
+    // What a `let` or an assignment takes, not where it puts it.
+    let from = match (host.kind(statement), host.kids(statement).last()) {
+        (CodeKind::Let | CodeKind::Assign, Some(&value)) => value,
+        _ => statement,
+    };
+    most_alike(unifier, from, last).unwrap_or(statement)
+}
+
+/// Whether the host needs a local that the statements before the value bind for anything else
+/// than the value.
+fn used_elsewhere(host: &Tree<'_>, before: &[NodeIndex], value: NodeIndex) -> bool {
+    let bound: BTreeSet<u32> = before.iter().flat_map(|&at| host.binds(at)).collect();
+    let after = before.last().map_or(0, |&last| host.end(last));
+    (after..host.all().end)
+        .filter(|at| !host.within(value).contains(at) && host.kind(*at) == CodeKind::Local)
+        .any(|at| host.local(at).is_some_and(|local| bound.contains(&local)))
+}
+
+/// The argument for a parameter: a method call borrows its receiver without a `&`, a function
+/// call does not.
+fn passed(helper: &Tree<'_>, param: u32, code: &str, ty: &str) -> String {
+    let wanted = helper.local_type(param);
+    if helper.local_name(param) == "self" || ty.starts_with('&') || !wanted.starts_with('&') {
+        code.to_owned()
+    } else if wanted.starts_with("&mut ") {
+        format!("&mut {code}")
+    } else {
+        format!("&{code}")
+    }
+}
+
+/// What the helper's parameters stand for, if they are all that differs and the call can
+/// compute them before the code in `region` runs.
+fn one_sided(
+    host: &Tree<'_>,
+    helper: &Tree<'_>,
+    shared: &Shared<'_>,
+    region: RangeInclusive<NodeIndex>,
+) -> Option<Vec<Argument>> {
+    // A generic helper serves a type of the host.
+    if type_differences(shared).iter().any(|(_, ty)| ty != "T") {
+        return None;
+    }
+    let (first, last) = region.into_inner();
+    let end = host.end(last);
+    let changed: BTreeSet<u32> = (first..end)
+        .filter_map(|at| changed_at(host, at))
+        .map(|(local, _)| local)
+        .collect();
+    // The helper would change a copy of its own.
+    let is_lost = |local: u32| {
+        changed.contains(&local)
+            && !host.local_type(local).contains("&mut")
+            && is_used_after(host, first, end, local)
+    };
+    // Nor would two parameters change together.
+    let is_split = |local: u32| {
+        changed.contains(&local) && shared.locals.iter().filter(|&&(x, _)| x == local).count() > 1
+    };
+    let mut arguments: BTreeMap<u32, String> = BTreeMap::new();
+    for &(x, y) in &shared.locals {
+        let code = passed(helper, y, host.local_name(x), host.local_type(x));
+        if !helper.is_param(y) || is_lost(x) || is_split(x) || arguments.insert(y, code).is_some() {
+            return None;
+        }
+    }
+    let mut computed: BTreeSet<u32> = BTreeSet::new();
+    for hole in &shared.holes {
+        let (Some(a), Some(b)) = (hole.a, hole.b) else {
+            return None;
+        };
+        let param = helper.local(b).filter(|&local| helper.is_param(local))?;
+        let code = passed(helper, param, &render(host, a), host.ty_text(a));
+        let is_again = !computed.insert(param);
+        if hole.what != Difference::Value
+            || hole.is_inner
+            || !can_run_at(host, first, a)
+            || (is_again && !only_reads(host, a))
+            || *arguments.entry(param).or_insert_with(|| code.clone()) != code
+        {
+            return None;
+        }
+    }
+    let arguments = arguments
+        .into_iter()
+        .map(|(param, code)| Argument { param, code });
+    Some(arguments.collect())
+}

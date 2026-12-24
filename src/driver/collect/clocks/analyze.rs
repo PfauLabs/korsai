@@ -158,7 +158,7 @@ pub fn measured_binding(tcx: TyCtxt<'_>, hir_id: HirId) -> Option<HirId> {
 
 fn references_unix_epoch(expr: &Expr<'_>) -> bool {
     match &expr.kind {
-        ExprKind::Path(qpath) => last_segment_name(qpath) == Some("UNIX_EPOCH"),
+        ExprKind::Path(qpath) => hir_util::last_segment_name(qpath) == Some("UNIX_EPOCH"),
         ExprKind::AddrOf(_, _, inner) | ExprKind::DropTemps(inner) => references_unix_epoch(inner),
         _ => false,
     }
@@ -179,19 +179,12 @@ fn written_zero(expr: &Expr<'_>) -> bool {
             _ => false,
         },
         ExprKind::Path(qpath) => {
-            last_segment_name(qpath).is_some_and(|name| matches!(name, "ZERO" | "zero"))
+            hir_util::last_segment_name(qpath).is_some_and(|name| matches!(name, "ZERO" | "zero"))
         }
         ExprKind::Field(_, ident) => matches!(ident.as_str(), "ZERO" | "zero"),
         ExprKind::Call(_, args) => matches!(args, [only] if written_zero(only)),
         ExprKind::DropTemps(inner) => written_zero(inner),
         _ => false,
-    }
-}
-
-fn last_segment_name<'a>(qpath: &'a QPath<'a>) -> Option<&'a str> {
-    match qpath {
-        QPath::Resolved(_, path) => path.segments.last().map(|s| s.ident.as_str()),
-        QPath::TypeRelative(_, seg) => Some(seg.ident.as_str()),
     }
 }
 

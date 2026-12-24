@@ -4,7 +4,7 @@
 
 use rustc_ast::LitKind;
 use rustc_ast::attr::data_structures::CfgEntry;
-use rustc_attr_ir::{Attribute, AttributeKind, LangItem};
+use rustc_attr_ir::LangItem;
 use rustc_hir::def::{CtorKind, CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
@@ -21,6 +21,8 @@ use korsai::wire::RawStubFn;
 use crate::errors;
 use crate::files::FilePathCache;
 use crate::keys::KeyBuilder;
+use crate::types;
+use crate::walk::scan::is_under_cfg;
 
 /// Comment phrases that say the body is a placeholder, as lowercase whole words.
 const MARKERS: [&[&str]; 19] = [
@@ -685,9 +687,7 @@ fn ctor_of(typeck: &TypeckResults<'_>, qpath: &QPath<'_>, hir_id: hir::HirId) ->
 /// The constructor `ctor` of the `serde_json::Value` variant `variant`.
 fn is_json_value(tcx: TyCtxt<'_>, ctor: DefId, variant: &str) -> bool {
     let variant_did = tcx.parent(ctor);
-    let enum_did = tcx.parent(variant_did);
-    tcx.crate_name(enum_did.krate).as_str() == "serde_json"
-        && tcx.item_name(enum_did).as_str() == "Value"
+    types::is_json_value(tcx, tcx.parent(variant_did))
         && tcx.item_name(variant_did).as_str() == variant
 }
 
@@ -790,15 +790,8 @@ fn is_noop_name(name: &str) -> bool {
 /// A plain feature gate (`#[cfg(feature = "tls")]`) does not count: it compiles the one
 /// implementation there is.
 fn is_platform_variant(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
-    std::iter::successors(Some(owner), |&local| tcx.opt_local_parent(local)).any(|local| {
-        tcx.hir_attrs(tcx.local_def_id_to_hir_id(local))
-            .iter()
-            .any(|attr| match attr {
-                Attribute::Parsed(AttributeKind::CfgTrace(entries)) => entries
-                    .iter()
-                    .any(|(entry, _)| names_target(entry) || is_fallback(entry)),
-                _ => false,
-            })
+    is_under_cfg(tcx, owner, |entry| {
+        names_target(entry) || is_fallback(entry)
     })
 }
 

@@ -22,7 +22,7 @@ Running `korsai check` without `--profile` runs both profiles. Pass `--profile s
 | [`stringly-error`](rules/stringly-error.md) | | Public functions returning `Result<_, String>`, `&str`, or `Cow<str>` |
 | [`stringly-matched-error`](rules/stringly-matched-error.md) | | Callers distinguishing a workspace function's errors by string matching (`contains`, `starts_with`, `==`, string-literal `match`) |
 | [`single-impl-trait`](rules/single-impl-trait.md) | | Internal traits with 0 implementations, or 1 implementation and no test double (or multi-impl traits whose bound sites only ever receive one type) |
-| [`duplicate-body`](rules/duplicate-body.md) | | Functions in different workspace crates with the same resolved signature and body, ignoring local renames and import aliases |
+| [`duplicate-body`](rules/duplicate-body.md) | | Functions with the same resolved signature and body, ignoring local renames and import aliases |
 | [`needless-clone`](rules/needless-clone.md) | | Heap copies (`clone`, `to_owned`, `to_string`, `to_vec`, `to_path_buf`, `to_os_string`) only read while the original stays in place, or copying a whole struct for one field, verified against `rustc`'s borrow checker |
 | [`needless-owned-param`](rules/needless-owned-param.md) | | Workspace function parameters taken by value (`String`, `Vec`, structs with heap data) that are only read while production callers `.clone()` to fill them |
 | [`unshared-pointer`](rules/unshared-pointer.md) | | `Rc` and `Arc` values that nothing in the workspace, tests included, ever clones or shares |
@@ -36,6 +36,7 @@ Running `korsai check` without `--profile` runs both profiles. Pass `--profile s
 | [`pub-without-workspace-user`](rules/pub-without-workspace-user.md) | Yes | `pub` items in a workspace-internal library used only inside that library (`pub(crate)` is enough) |
 | [`shim-reexport`](rules/shim-reexport.md) | Yes | Cross-crate `pub use` / `pub type` shims unused by the crate's public signatures or bypassed by callers importing from two paths |
 | [`accessor-beside-pub-field`](rules/accessor-beside-pub-field.md) | Yes | Pure `&self` getters for a field callers can already read directly |
+| [`repeated-logic`](rules/repeated-logic.md) | | Code that was copied and then changed: functions that are the same but for a few places, code that writes out an existing function, blocks that several functions share |
 | [`synonym-function`](rules/synonym-function.md) | Yes | Multiple getters on the same type returning the same field in the same way under different names |
 | [`panic-reachable-from-pub`](rules/panic-reachable-from-pub.md) | | Unproven panics (`unwrap`, `expect`, indexing, `panic!`, `assert!`, panicking std calls, poisoned locks) reachable from a library's public API |
 | [`unwrap-on-lookup`](rules/unwrap-on-lookup.md) | | `unwrap` / `expect` on collection lookups (`get`, `get_mut`, `first`, `last`, `pop`, `find`, `position`, `max`) in any production code |

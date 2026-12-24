@@ -1,4 +1,5 @@
 mod cargo;
+mod code;
 mod fold;
 mod instances;
 mod load;
@@ -19,10 +20,11 @@ use models::schema::ModelsConfig;
 
 pub use crate::wire::TargetKind;
 pub use cargo::BuildFailure;
+pub use code::{Code, CodeBase};
 pub use load::{TARGET_DIR, WorkspaceMember};
 pub use program::{
-    BlockingCall, BodyHash, BoolArg, BoolArgVia, BoundKind, BoundSite, Callee, ClockContextKind,
-    ClockUse, CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, ForcedClone, Forwarder, Gate,
+    BlockingCall, BoolArg, BoolArgVia, BoundKind, BoundSite, Callee, ClockContextKind, ClockUse,
+    CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, ForcedClone, Forwarder, Gate,
     GenericParam, HeldAcrossAwait, ImportPath, InstanceArg, Item, ItemFlags, ItemId, ItemKind,
     JsonAccess, LockSection, LogSwallow, LookupKind, NeedlessClone, PanicKind, PanicSite,
     ParamDecl, Program, Reexport, ReexportKind, RefFlags, Reference, SourceErasure, StubFn,

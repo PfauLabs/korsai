@@ -5,7 +5,7 @@ use std::hash::Hash;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::facts::{
-    RawAccessor, RawBlockingCall, RawBodyHash, RawBoolArg, RawBoundSite, RawClock, RawClockContext,
+    RawAccessor, RawBlockingCall, RawBodySize, RawBoolArg, RawBoundSite, RawClock, RawClockContext,
     RawConfigField, RawConfigUse, RawConversion, RawCrateAllow, RawDetachedTask, RawDispatch,
     RawEnvGateCall, RawErrorTextCall, RawErrorTextMatch, RawErrorTextParamMatch, RawFieldRead,
     RawFile, RawForcedClone, RawForwarder, RawGenericParam, RawHeldAcrossAwait, RawImportPath,
@@ -15,8 +15,8 @@ use super::facts::{
     RawTraitImpl, RawTraitInfo, RawTupleIndex, References, entry,
 };
 use super::{
-    CanonicalKey, CrateFacts, ItemFlags, RefFlags, Role, TargetKind, WireAccess, WireFieldFacts,
-    WireItemKind, WirePoint, WireShape, WireVis,
+    CanonicalKey, CrateFacts, ItemFlags, RawCode, RawCodeLabel, RefFlags, Role, TargetKind,
+    WireAccess, WireFieldFacts, WireItemKind, WirePoint, WireShape, WireVis,
 };
 
 #[derive(Serialize)]
@@ -256,7 +256,9 @@ define_compact_crate_facts!(
     reexports: RawReexport,
     import_paths: RawImportPath,
     bool_args: RawBoolArg,
-    body_hashes: RawBodyHash,
+    body_sizes: RawBodySize,
+    code_labels: RawCodeLabel,
+    codes: RawCode,
     tuple_indexes: RawTupleIndex,
     panic_sites: RawPanicSite,
     lock_sections: RawLockSection,

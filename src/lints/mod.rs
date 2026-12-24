@@ -1,9 +1,9 @@
 mod architecture;
 mod blocking;
 mod clocks;
+mod clones;
 mod config_fields;
 mod crate_allow;
-mod duplicates;
 mod errors;
 mod ownership;
 mod panics;
@@ -140,10 +140,13 @@ fn collect_tasks(selected: &BTreeSet<Lint>) -> Vec<Task> {
     }
     architecture::push_tasks(&mut tasks, selected);
     if has(Lint::SynonymFunction) {
-        tasks.push(Task::Plain(|ctx| duplicates::check(ctx.program)));
+        tasks.push(Task::Plain(|ctx| clones::duplicates::check(ctx.program)));
     }
     if has(Lint::DuplicateBody) {
-        tasks.push(Task::Plain(|ctx| duplicates::bodies(ctx.program)));
+        tasks.push(Task::Plain(|ctx| clones::duplicates::bodies(ctx.program)));
+    }
+    if has(Lint::RepeatedLogic) {
+        tasks.push(Task::Plain(|ctx| clones::repeated(ctx.program)));
     }
     if has(Lint::TestOnlyApi) {
         tasks.push(Task::Plain(|ctx| test_api::check(ctx.program)));

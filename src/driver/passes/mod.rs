@@ -4,6 +4,7 @@
 
 mod awaits;
 mod bodies;
+mod code;
 mod config_fields;
 pub mod copies;
 mod log_swallow;
@@ -39,7 +40,10 @@ pub fn run<'tcx>(
             facts.stub_fns = stubs::collect(tcx, keys, models, paths);
         }
         passthrough::extract(tcx, keys, models, paths, facts);
-        facts.body_hashes = bodies::collect(tcx, keys);
+        facts.body_sizes = bodies::collect(tcx, keys);
+        if target_kind != TargetKind::Example {
+            (facts.code_labels, facts.codes) = code::collect(tcx, keys);
+        }
     }
     config_fields::extract(tcx, keys, models, paths, production, facts);
     pointers::extract(

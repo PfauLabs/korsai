@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::code::CodeBase;
 use super::tree::{NodeId, Tree};
 pub use crate::wire::{
     BoolArgVia, ClockContextKind, ItemFlags, RawAwaitSite, RawCrateAllow as CrateAllow,
@@ -103,8 +104,10 @@ pub struct Program {
     pub reexports: Vec<Reexport>,
     /// `use` paths through the crate of a workspace package.
     pub import_paths: Vec<ImportPath>,
-    /// Production functions with a fingerprint of their signature and body.
-    pub body_hashes: Vec<BodyHash>,
+    /// How much code production functions have.
+    pub body_sizes: Vec<BodySize>,
+    /// The code of production functions.
+    pub code: CodeBase,
     /// Functions whose body only calls another function, one per function, by item.
     pub forwarders: Vec<Forwarder>,
     /// The type parameters of workspace functions and types.
@@ -492,12 +495,10 @@ pub struct DetachedTask {
     pub option_failure: Option<u32>,
 }
 
-/// A function's body fingerprint; fields as in `RawBodyHash`.
+/// The size of a function's body; fields as in `RawBodySize`.
 #[derive(Debug, Clone, Copy)]
-pub struct BodyHash {
+pub struct BodySize {
     pub item: ItemId,
-    pub exact: u64,
-    pub near: u64,
     pub size: u32,
 }
 

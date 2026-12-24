@@ -115,6 +115,177 @@ const RUN_QUEUE: &[&str] = &[
     "field-leak runqueue::queue::ring::RunQueue::items",
 ];
 
+fn keys_of(found: &[korsai::Diagnostic]) -> BTreeSet<&str> {
+    found
+        .iter()
+        .map(|diagnostic| diagnostic.key.as_str())
+        .collect()
+}
+
+#[test]
+fn repeated_logic_finds_code_that_was_copied_and_changed() {
+    let found = reports(workspace("repeated_logic", None), "repeated-logic");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            "app::shared::above,app::shared::below",
+            "app::shared::area,app::shared::area_moved",
+            "app::shared::days,app::shared::hours,app::shared::minutes",
+            "app::shared::greeting,app::shared::initials,app::shared::tail",
+            "app::shared::Post::first_long<-app::shared::Post::shout",
+            "app::shared::weighted,util::weighted",
+            "util::slug<-app::shared::publish",
+        ])
+    );
+    for diagnostic in &found {
+        assert_finding_quality(diagnostic);
+    }
+    let family = report(
+        &found,
+        "app::shared::days,app::shared::hours,app::shared::minutes",
+    );
+    assert!(
+        family
+            .evidence
+            .iter()
+            .any(|line| line.ends_with("has `'h'` for `'m'`, `3600` for `60`")),
+        "{:?}",
+        family.evidence
+    );
+    assert!(
+        family
+            .fix
+            .contains("with a `char` for `'m'` / `'h'` and a `u64` for `60` / `3600`"),
+        "{}",
+        family.fix
+    );
+    assert_eq!(
+        report(&found, "util::slug<-app::shared::publish").fix,
+        "call `slug(&post.title)`"
+    );
+    let block = report(
+        &found,
+        "app::shared::greeting,app::shared::initials,app::shared::tail",
+    );
+    assert!(
+        block
+            .evidence
+            .iter()
+            .any(|line| line.ends_with("`app::shared::tail` has `3` for `8`")),
+        "{:?}",
+        block.evidence
+    );
+    assert!(
+        block.fix.contains("takes `env`, returns `short`"),
+        "{}",
+        block.fix
+    );
+}
+
+/// Exact copies belong to `duplicate-body`: the other rule does not say it again.
+#[test]
+fn duplicate_body_finds_copies_in_one_package() {
+    let found = reports(workspace("repeated_logic", None), "duplicate-body");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            "app::shared::copied::disguised,app::shared::copied::plain",
+            "app::shared::copied::single,app::shared::copied::unit",
+        ])
+    );
+    for diagnostic in &found {
+        assert_finding_quality(diagnostic);
+    }
+    let copies = report(
+        &found,
+        "app::shared::copied::single,app::shared::copied::unit",
+    );
+    assert!(
+        copies.fix.contains("in `app::shared::copied`"),
+        "{}",
+        copies.fix
+    );
+}
+
+/// Code that runs in another order, or whose call may run another body, is other code.
+#[test]
+fn repeated_logic_knows_when_the_order_counts() {
+    let found = reports(workspace("repeated_logic_order", None), "repeated-logic");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            "order::calls::two<-order::calls::c06",
+            "order::dispatch::<Loud as Pack>::full,order::dispatch::Own::title,order::dispatch::Pack::shout,order::dispatch::title_gen,order::dispatch::title_of",
+            "order::dispatch::Pack::full<-order::dispatch::<Again as Pack>::full",
+            "order::dispatch::is_complete,order::dispatch::is_flat",
+            "order::dispatch::Pack::full<-order::dispatch::Hides::title",
+            "order::dispatch::Pack::full<-order::dispatch::Plain::title",
+            // These name what differs, or leave it out of the block.
+            "order::order::Queue::n16_x,order::order::Queue::n16_y",
+            "order::more::Node::d01_y,order::more::Node::s02_x,order::more::Node::s02_y",
+            "order::more::d08_x,order::more::d08_y",
+            "order::more::d09_x,order::more::d09_y",
+            "order::more::d11_x,order::more::d11_y",
+            "order::reach::<First as Goal>::goes_on,order::reach::<Second as Goal>::goes_on",
+            "order::reach::<First as Goal>::ready<-order::reach::<First as Goal>::goes_on",
+            "order::reach::Area::area,order::reach::Wrap::again",
+            "order::reach::Mail::send,order::reach::Mail::send_again",
+            "order::reach::Area::area<-order::reach::Raw::twice",
+            "order::reach::goes_on,order::reach::halve",
+            "order::reach::halve<-order::reach::lets_go",
+            "order::reach::report,order::reach::shown",
+            "order::reach::report,order::reach::widest",
+            "order::order::n10_x,order::order::n10_y",
+            "order::order::n18_x,order::order::n18_y",
+            "order::same::p01_x,order::same::p01_y",
+            "order::same::p02_x,order::same::p02_y",
+            "order::same::p03_x,order::same::p03_y",
+            "order::same::p04_x,order::same::p04_y",
+            "order::same::p06_y<-order::same::p06_x",
+        ])
+    );
+    for diagnostic in &found {
+        assert_finding_quality(diagnostic);
+    }
+    let fix = |key: &str| report(&found, key).fix.as_str();
+    assert_eq!(
+        fix("order::dispatch::Pack::full<-order::dispatch::Plain::title"),
+        "call `self.full()`"
+    );
+    // `Raw` has two traits with an `area`.
+    assert_eq!(
+        fix("order::reach::Area::area<-order::reach::Raw::twice"),
+        "call `Area::area(self)`"
+    );
+    // `Hides` has a `full` of its own.
+    assert_eq!(
+        fix("order::dispatch::Pack::full<-order::dispatch::Hides::title"),
+        "call `Pack::full(self)`"
+    );
+    assert_eq!(
+        fix("order::dispatch::Pack::full<-order::dispatch::<Again as Pack>::full"),
+        "delete `order::dispatch::<Again as Pack>::full`: the default method of the trait does the same"
+    );
+}
+
+#[test]
+fn duplicate_body_keeps_the_copy_that_takes_the_most() {
+    let found = reports(workspace("repeated_logic_order", None), "duplicate-body");
+    let fixes: BTreeSet<&str> = found
+        .iter()
+        .map(|diagnostic| diagnostic.fix.as_str())
+        .collect();
+    assert_eq!(
+        fixes,
+        BTreeSet::from([
+            "keep one of `order::types::flush_file`, `order::types::flush_folder` in `order::types`, and call it from the others",
+            "keep `order::types::count_values`, whose bounds ask for the least, in `order::types`, and call it from the others",
+            "keep `order::types::show_any`, whose bounds ask for the least, in `order::types`, and call it from the others",
+            "keep one of `order::types::join_shown`, `order::types::join_named` in `order::types`, with bounds that all callers meet, and call it from the others",
+        ])
+    );
+}
+
 #[test]
 fn field_leak() {
     check(&[
@@ -3413,7 +3584,11 @@ fn duplicate_body() {
         case(
             "dup_body_evade",
             None,
-            &["duplicate-body app::renamed,app::retuned,app::swapped,math::smoothstep"],
+            &[
+                "duplicate-body app::renamed,math::smoothstep",
+                "repeated-logic app::retuned,math::smoothstep",
+                "repeated-logic math::smoothstep<-app::swapped",
+            ],
         ),
     ]);
 }
@@ -3477,6 +3652,7 @@ fn panic_in_macro_names_a_handwritten_caller_as_root() {
 
 /// What `panic_reach_evade` reports: each case that nearly matches a safe pattern.
 const PANIC_REACH_EVADE: &[&str] = &[
+    "duplicate-body app::at_length,app::inclusive_guard",
     "panic-reachable-from-pub app::Sorted::cleared",
     "panic-reachable-from-pub app::Sorted::err_removed",
     "panic-reachable-from-pub app::Sorted::helper_other_field",
@@ -3590,6 +3766,7 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "unwrap-on-lookup app::widest_unchecked",
     "panic-reachable-from-pub app::window_past",
     "panic-reachable-from-pub dep::must!",
+    "repeated-logic app::cleared_after_check<-app::reset",
     "untyped-json app::json_chain",
 ];
 
@@ -3609,7 +3786,11 @@ fn panic_reachable_from_pub() {
                 "panic-reachable-from-pub dep::first",
             ],
         ),
-        case("panic_reach_neg", None, &[]),
+        case(
+            "panic_reach_neg",
+            None,
+            &["duplicate-body fx::last_checked,fx::last_of"],
+        ),
         case(
             "panic_reach_never_runs",
             None,

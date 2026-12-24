@@ -3,7 +3,6 @@
 //! instead of preserving its `source()` chain when the target error type can keep it.
 
 use rustc_attr_ir::LangItem;
-use rustc_hir::def::DefKind;
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{Arm, BodyId, Expr, ExprKind, HirId, MatchSource, Node, PatKind};
@@ -30,17 +29,7 @@ pub fn collect<'tcx>(
     paths: &FilePathCache,
 ) -> Vec<RawSourceErasure> {
     let mut found = Vec::new();
-    for owner in tcx.hir_body_owners() {
-        if tcx.is_typeck_child(owner.to_def_id())
-            || !matches!(tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn)
-            || !tcx.has_typeck_results(owner)
-        {
-            continue;
-        }
-        let body = tcx.hir_body_owned_by(owner);
-        if body.value.span.from_expansion() {
-            continue;
-        }
+    for (owner, body) in hir_util::written_functions(tcx) {
         let mut finder = Finder {
             tcx,
             keys,

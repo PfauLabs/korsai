@@ -9,7 +9,7 @@ use rustc_hir::def_id::DefId;
 use rustc_hir::{
     BinOpKind, BindingMode, ByRef, Expr, ExprKind, HirId, Mutability, Node, PatKind, QPath,
 };
-use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
+use rustc_middle::ty::{TyCtxt, TypeckResults};
 
 use korsai::models::schema::ActiveModels;
 
@@ -17,7 +17,7 @@ use super::places::{
     ITERS, Place, calls, enumerated_receiver, int_literal, is_ok_or, length_of, pattern_init,
     peel_try_desugar, plain_immutable_binding, repeating_scope, same_loop, seen, unchanged_between,
 };
-use crate::paths;
+use crate::{paths, types};
 
 /// Callback proving that a place has length at least 1 at an expression site.
 pub(crate) type NonEmptyCheck<'a, 'tcx> =
@@ -656,15 +656,6 @@ fn or_length<'tcx>(
     None
 }
 
-/// Whether `ty` is `str` or `String` behind any references.
-fn is_str_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
-    match ty.peel_refs().kind() {
-        ty::Str => true,
-        ty::Adt(adt, _) => tcx.is_lang_item(adt.did(), LangItem::String),
-        _ => false,
-    }
-}
-
 /// The pattern passed to `str::find` or `str::rfind`, for proving `pos + pat.len()` cuts.
 fn search_pattern<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -687,7 +678,8 @@ fn search_pattern<'tcx>(
             _ => None,
         };
     }
-    if typeck.hir_owner != expr.hir_id.owner || !is_str_ty(tcx, typeck.expr_ty_adjusted(expr)) {
+    if typeck.hir_owner != expr.hir_id.owner || !types::is_text(tcx, typeck.expr_ty_adjusted(expr))
+    {
         return None;
     }
     if let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind

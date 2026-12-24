@@ -17,7 +17,7 @@ use rustc_hir::{
     Pat, PatExprKind, PatKind, QPath, TraitItemKind, TraitRef, TyKind, VariantData,
 };
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
-use rustc_span::Span;
+use rustc_span::{Ident, Span};
 
 use korsai::models::schema::ActiveModels;
 use korsai::wire::{CanonicalKey, CrateFacts, WireAccess};
@@ -539,26 +539,37 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         self.body(inner, body);
     }
 
-    fn impl_item(&mut self, impl_item: &'tcx hir::ImplItem<'tcx>, trait_impl: bool) {
-        let def_id = impl_item.owner_id.def_id;
-        let key = self.key(def_id);
-        let (in_async, in_saturating) = match impl_item.kind {
-            ImplItemKind::Fn(sig, _) => (
-                sig.header.is_async(),
-                impl_item.ident.as_str().starts_with("saturating_"),
-            ),
-            ImplItemKind::Const(..) | ImplItemKind::Type(_) => (false, false),
-        };
+    /// The scope of an item of an `impl` or a trait; `sig` is there for functions.
+    fn associated_scope(
+        &self,
+        def_id: LocalDefId,
+        key: Option<&Rc<CanonicalKey>>,
+        name: Ident,
+        sig: Option<&hir::FnSig<'_>>,
+    ) -> Scope<'tcx> {
         let mut scope = self.scope().clone();
-        if let Some(key) = &key {
+        if let Some(key) = key {
             scope.holder = Some(Rc::clone(key));
             scope.holder_def = Some(def_id);
         }
+        let in_async = sig.is_some_and(|sig| sig.header.is_async());
+        let in_saturating = sig.is_some() && name.as_str().starts_with("saturating_");
         scope.flags.set(ScopeFlags::IN_ASYNC, in_async);
         scope.flags.set(ScopeFlags::IN_SATURATING, in_saturating);
         if panics::gated_on_debug(self.tcx, self.tcx.local_def_id_to_hir_id(def_id)) {
             scope.flags.insert(ScopeFlags::DEBUG_ONLY);
         }
+        scope
+    }
+
+    fn impl_item(&mut self, impl_item: &'tcx hir::ImplItem<'tcx>, trait_impl: bool) {
+        let def_id = impl_item.owner_id.def_id;
+        let key = self.key(def_id);
+        let sig = match impl_item.kind {
+            ImplItemKind::Fn(ref sig, _) => Some(sig),
+            ImplItemKind::Const(..) | ImplItemKind::Type(..) => None,
+        };
+        let scope = self.associated_scope(def_id, key.as_ref(), impl_item.ident, sig);
         self.within(scope, |walker| {
             intravisit::walk_generics(walker, impl_item.generics);
             match impl_item.kind {
@@ -585,23 +596,11 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
     fn trait_item(&mut self, trait_item: &'tcx hir::TraitItem<'tcx>) {
         let def_id = trait_item.owner_id.def_id;
         let key = self.key(def_id);
-        let (in_async, in_saturating) = match trait_item.kind {
-            TraitItemKind::Fn(sig, _) => (
-                sig.header.is_async(),
-                trait_item.ident.as_str().starts_with("saturating_"),
-            ),
-            TraitItemKind::Const(..) | TraitItemKind::Type(..) => (false, false),
+        let sig = match trait_item.kind {
+            TraitItemKind::Fn(ref sig, _) => Some(sig),
+            TraitItemKind::Const(..) | TraitItemKind::Type(..) => None,
         };
-        let mut scope = self.scope().clone();
-        if let Some(key) = &key {
-            scope.holder = Some(Rc::clone(key));
-            scope.holder_def = Some(def_id);
-        }
-        scope.flags.set(ScopeFlags::IN_ASYNC, in_async);
-        scope.flags.set(ScopeFlags::IN_SATURATING, in_saturating);
-        if panics::gated_on_debug(self.tcx, self.tcx.local_def_id_to_hir_id(def_id)) {
-            scope.flags.insert(ScopeFlags::DEBUG_ONLY);
-        }
+        let scope = self.associated_scope(def_id, key.as_ref(), trait_item.ident, sig);
         self.within(scope, |walker| {
             intravisit::walk_generics(walker, trait_item.generics);
             match trait_item.kind {

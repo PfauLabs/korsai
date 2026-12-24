@@ -280,7 +280,7 @@ impl<'p> Uses<'p> {
             }
         }
         let working = program
-            .body_hashes
+            .body_sizes
             .iter()
             .filter(|body| body.size > CONSTANT_BODY)
             .filter_map(|body| implemented(body.item))
