@@ -23,6 +23,9 @@ pub struct Repeat<'a> {
     pub shared: Shared<'a>,
     /// What the call would pass for each parameter that the helper uses.
     pub arguments: Vec<Argument>,
+    /// The helper asks for a parameter that it does not use, for which nothing here says what to
+    /// pass.
+    pub wants_more: bool,
 }
 
 pub struct Argument {
@@ -67,8 +70,12 @@ pub fn find<'a>(host: &Tree<'a>, helper: &Tree<'a>) -> Option<Repeat<'a>> {
     let is_whole = repeat.first == host.body_items().first().copied().unwrap_or(ROOT);
     let is_tied_otherwise = host.is_end(repeat.value)
         && host.text(ROOT) != helper.text(ROOT)
+        && !helper.takes_any_lifetimes()
         && (is_whole || helper.text(ROOT).contains(':'));
-    let is_impossible = is_tied_otherwise || (helper.is_async() && is_in_closure(repeat.first));
+    // The host cannot promise what the helper asks of the lifetimes of its `Self`.
+    let is_tied_to_self = helper.text(ROOT).contains("self:") && !host.text(ROOT).contains("self:");
+    let is_impossible =
+        is_tied_otherwise || is_tied_to_self || (helper.is_async() && is_in_closure(repeat.first));
     let is_usable = !is_impossible
         && (!gives_nothing || is_discarded(host, repeat.value))
         && (host.ty_text(repeat.value) != "!" || host.ty(ROOT) == helper.ty(ROOT));
@@ -105,6 +112,7 @@ fn expression<'a>(host: &Tree<'a>, helper: &Tree<'a>, code: NodeIndex) -> Option
     unifier.unify(place, code);
     let shared = unifier.finish();
     let arguments = one_sided(host, helper, &shared, place..=place)?;
+    let wants_more = wants_more(helper, &arguments);
     // The code would leave the host, which a call cannot do; `?` can go after the call.
     (place == host.body() || !host.returns(place)).then_some(Repeat {
         first: place,
@@ -112,6 +120,7 @@ fn expression<'a>(host: &Tree<'a>, helper: &Tree<'a>, code: NodeIndex) -> Option
         value: place,
         shared,
         arguments,
+        wants_more,
     })
 }
 
@@ -182,6 +191,7 @@ fn statements<'a>(
                 last: end,
                 value,
                 shared,
+                wants_more: wants_more(helper, &arguments),
                 arguments,
             });
         }
@@ -306,7 +316,7 @@ fn one_sided(
             || !fits(ty, helper.local_type(param))
             || !(is_given || is_lent(helper, param, ty))
             || hole.is_inner
-            || !can_run_at(host, first, a)
+            || !can_run_at(host, first, a, &given_before(helper, shared, param))
             || arguments.get(&param).is_some_and(is_another)
         {
             return None;
@@ -318,13 +328,29 @@ fn one_sided(
                 .map(|code| format!("{}{code}", borrow_for(helper, param, host.ty_text(a)))),
         });
     }
-    // Of a parameter without a name nothing says what to pass.
+    Some(arguments.into_values().collect())
+}
+
+/// What the call computes before the argument for `param`, as the code does.
+fn given_before(helper: &Tree<'_>, shared: &Shared<'_>, param: u32) -> Vec<NodeIndex> {
+    let is_before =
+        |b| (helper.local(b)).is_some_and(|other| helper.binder(other) < helper.binder(param));
+    shared
+        .holes
+        .iter()
+        .filter(|hole| hole.b.is_some_and(is_before))
+        .filter_map(|hole| hole.a)
+        .collect()
+}
+
+/// Whether the helper has a parameter besides `self` that none of the arguments is for.
+fn wants_more(helper: &Tree<'_>, arguments: &[Argument]) -> bool {
     let is_passed = |param: NodeIndex| {
         let local = helper.only_kid(param).and_then(|name| helper.local(name));
         local.is_some_and(|local| {
-            helper.local_name(local) == "self" || arguments.contains_key(&local)
+            helper.local_name(local) == "self"
+                || arguments.iter().any(|argument| argument.param == local)
         })
     };
-    let is_complete = helper.params().into_iter().all(is_passed);
-    is_complete.then(|| arguments.into_values().collect())
+    !helper.params().into_iter().all(is_passed)
 }

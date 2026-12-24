@@ -236,3 +236,27 @@ fn weighted(values: &[f64], base: f64) -> f64 {
     }
     total / base
 }
+
+pub fn walked(at: [i64; 3], to: [i64; 3], mut left: u32) -> Vec<i64> {
+    let step = [at[0] + to[0], at[1] + to[1], at[2] + to[2]];
+    let mut seen = Vec::with_capacity(21);
+    while left > 0 {
+        left -= 1;
+        let next = left.count_ones().leading_zeros().rotate_left(left);
+        if seen.len() > 22 {
+            seen.drain(..seen.len() / 2 - 1);
+        } else if next.is_power_of_two() {
+            seen.push(i64::from(next.trailing_zeros()) << 1);
+        } else {
+            seen.extend(step.iter().skip(1).step_by(2));
+        }
+        seen.swap(0, left as usize % 23);
+        seen.dedup_by(|a, b| a.abs_diff(*b) < 24);
+        seen.insert(seen.len() >> 1, i64::from(next).isqrt());
+        if seen.first() == seen.last() || seen.is_sorted() {
+            seen.reverse();
+        }
+        seen.split_off(seen.len().saturating_sub(25)).clear();
+    }
+    seen
+}

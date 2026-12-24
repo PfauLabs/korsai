@@ -17,6 +17,9 @@ pub enum Reach {
     Through(ItemId),
     /// By leaving out the method that overrides it with the same code.
     Default,
+    /// Not at all: it asks for a value that it does not use and the host may not have. Both can
+    /// call a new function with the code.
+    Apart,
 }
 
 /// How `host` can run the body of `helper`. None when the call may run another one: a type can
@@ -32,13 +35,13 @@ pub fn reach(
     // A `self` behind a `&` cannot be moved, or lent as `&mut`.
     let (ours, theirs) = (self_type(host), self_type(helper));
     let is_shared = |ty: &str| ty.starts_with('&') && !ty.starts_with("&mut");
-    if is_shared(ours)
-        && !(is_shared(theirs) || theirs.is_empty())
-        && (ignores_self(helper) || !theirs.starts_with('&'))
-    {
-        return None;
+    let is_too_little = is_shared(ours) && !(is_shared(theirs) || theirs.is_empty());
+    let lacks_self = ignores_self(helper)
+        && (is_too_little || value_for_self(program, host_item, method).is_none());
+    if repeat.wants_more || lacks_self {
+        return Some(Reach::Apart);
     }
-    if ignores_self(helper) && value_for_self(program, host_item, method).is_none() {
+    if is_too_little && !theirs.starts_with('&') {
         return None;
     }
     let Some(owner) = method

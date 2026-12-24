@@ -452,17 +452,19 @@ impl<'a> Tree<'a> {
         self.within(index).any(|at| self.kind(at) == kind)
     }
 
-    /// The value that a local is bound to, or taken from.
+    /// The value that a local is bound to, or taken from. The parameter of a closure comes from what
+    /// the method that takes the closure is called on.
     pub fn source_of(&self, local: u32) -> Option<NodeIndex> {
         let &binder = self.binders.get(&local)?;
-        self.ancestors(binder).find_map(|above| {
+        let source = self.ancestors(binder).find_map(|above| {
             let place = match self.kind(above) {
-                CodeKind::Match => 0,
+                CodeKind::Match | CodeKind::Call => 0,
                 CodeKind::Let | CodeKind::LetElse | CodeKind::LetCondition | CodeKind::For => 1,
                 _ => return None,
             };
             self.kids(above).get(place).copied()
-        })
+        });
+        source.filter(|&source| !self.within(source).contains(&binder))
     }
 
     /// The local that a place such as `list.items[0]` is part of.
@@ -649,6 +651,29 @@ impl<'a> Tree<'a> {
     /// Whether the function returns `()`.
     pub fn gives_nothing(&self) -> bool {
         self.ty_text(ROOT) == "()"
+    }
+
+    /// Whether a call of the function fits whatever the lifetimes around it are: its parameters
+    /// share none and ask for nothing, and what it gives borrows nothing.
+    pub fn takes_any_lifetimes(&self) -> bool {
+        let given = self.ty_text(ROOT);
+        if may_borrow(&given.replace("dyn ", "")) {
+            return false;
+        }
+        // The text of a function has the lifetimes of its signature in order, and an owned
+        // `dyn Trait` lives for one, `'static` as a rule.
+        let mut lifetimes: Vec<&str> = self.text(ROOT).split_whitespace().collect();
+        let taken = lifetimes
+            .len()
+            .saturating_sub(given.matches("dyn ").count());
+        let is_owned = lifetimes.split_off(taken).iter().all(|&own| own == "s");
+        let are_free = lifetimes
+            .iter()
+            .all(|one| one.bytes().all(|byte| byte.is_ascii_digit()));
+        let count = lifetimes.len();
+        lifetimes.sort_unstable();
+        lifetimes.dedup();
+        is_owned && are_free && lifetimes.len() == count
     }
 
     pub fn is_async(&self) -> bool {

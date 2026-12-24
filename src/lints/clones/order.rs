@@ -527,9 +527,9 @@ pub fn run_between(tree: &Tree<'_>, from: NodeIndex, at: NodeIndex) -> Vec<NodeI
 
 /// Whether the code at `at` gives the same when it runs right before `from`, once: `from`
 /// starts a statement or expression around it or before it. A name that a `let` between them
-/// gives has to be computed there too.
-pub fn can_run_at(tree: &Tree<'_>, from: NodeIndex, at: NodeIndex) -> bool {
-    runs_at(tree, from, at, &mut BTreeSet::new())
+/// gives has to be computed there too. The code `with` it moves along and still runs before it.
+pub fn can_run_at(tree: &Tree<'_>, from: NodeIndex, at: NodeIndex, with: &[NodeIndex]) -> bool {
+    runs_at(tree, from, at, with, &mut BTreeSet::new())
 }
 
 /// [`can_run_at`]; the `seen` names are looked at already.
@@ -537,6 +537,7 @@ fn runs_at(
     tree: &Tree<'_>,
     from: NodeIndex,
     at: NodeIndex,
+    with: &[NodeIndex],
     seen: &mut BTreeSet<NodeIndex>,
 ) -> bool {
     let names_used: BTreeSet<u32> = tree.uses(at).collect();
@@ -551,7 +552,9 @@ fn runs_at(
         .into_iter()
         .partition(|&statement| is_name(statement));
     let is_kept = if runs_with(tree, from, at, !reads) {
-        passed.into_iter().all(|passed| can_swap(tree, at, passed))
+        passed
+            .into_iter()
+            .all(|passed| passes(tree, at, passed, with))
     } else {
         // In a loop, all of it may run before the code does.
         let around = tree.parent(from);
@@ -567,8 +570,19 @@ fn runs_at(
         && names.into_iter().all(|statement| {
             !seen.insert(statement)
                 || (tree.kids(statement).last())
-                    .is_some_and(|&value| runs_at(tree, from, value, seen))
+                    .is_some_and(|&value| runs_at(tree, from, value, with, seen))
         })
+}
+
+/// Whether the code at `at` can go before `other`, a part of which may go `with` it.
+fn passes(tree: &Tree<'_>, at: NodeIndex, other: NodeIndex, with: &[NodeIndex]) -> bool {
+    let only_holds = matches!(
+        tree.kind(other),
+        CodeKind::Build | CodeKind::FieldInit | CodeKind::Sequence
+    );
+    with.contains(&other)
+        || (only_holds && (tree.kids(other).into_iter()).all(|kid| passes(tree, at, kid, with)))
+        || can_swap(tree, at, other)
 }
 
 /// Whether the value of `let name = value` can stand at the one place `used_at` that uses the

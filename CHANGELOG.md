@@ -6,6 +6,21 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `repeated-logic` finds a shared block that is only a short part of two long functions. Expect new warnings in large workspaces.
+- `repeated-logic` reports code that repeats a function which asks for more than the code needs, such as a parameter that it never reads. The fix is a new function that both call.
+
+### Changed
+
+- `repeated-logic` takes `v1_20_2::parse` and `v1_20_3::parse` for two versions that have to stay apart, as it did `v1::parse` and `v2::parse`.
+- A function that shares code with others, but does not fit in with all of them, gets a finding with one that it fits. It used to be left out.
+
+### Fixed
+
+- `repeated-logic` no longer asks for a function whose caller would have to lend a value and a part of it at once, which does not compile.
+- `repeated-logic` also finds a changed copy when the original has an exact twin in another binary. It used to miss it.
+
 ## [0.20.0] - 2026-12-24
 
 ### Added

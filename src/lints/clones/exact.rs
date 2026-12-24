@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
 
-use super::tree::{Tree, has_type_of_parts};
+use super::tree::{ROOT, Tree, has_type_of_parts};
 use crate::facts::ItemId;
 use crate::wire::{CodeFlags, CodeKind, StableHash};
 
@@ -110,9 +110,11 @@ fn fingerprint(tree: &Tree<'_>) -> u64 {
             }
         } else {
             let below = tree.within(index).len();
-            hash = hash
-                .bytes(&tree.label(index).to_le_bytes())
-                .bytes(&below.to_le_bytes());
+            // A method leaves the lifetimes of `Self` out, which a function has to write.
+            if index != ROOT || !tree.takes_any_lifetimes() {
+                hash = hash.bytes(&tree.label(index).to_le_bytes());
+            }
+            hash = hash.bytes(&below.to_le_bytes());
             // The type of a name is judged at its binding. `_` and `(x, _)` have only this one.
             let names_a_type = kind == CodeKind::Pattern
                 && (tree.kids(index).first())

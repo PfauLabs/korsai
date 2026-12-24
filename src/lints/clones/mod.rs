@@ -30,6 +30,7 @@ use dispatch::Reach;
 use existing::Repeat;
 use families::Family;
 use home::{Home, packages};
+use pairs::Candidates;
 use tree::{ROOT, Tree};
 
 /// Places that repeat the body of a function.
@@ -106,24 +107,47 @@ pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
         );
     }
     if selected.contains(&Lint::RepeatedLogic) {
-        // One function speaks for all its exact copies, which `duplicate-body` reports: the one
-        // that the others are told to call.
-        let mut kept = BTreeMap::new();
-        for class in classes {
-            let class = Copies::new(program, class, &by_item);
-            if let Some(original) = duplicates::original(program, &class) {
-                kept.insert(original, class.items);
-            }
-        }
+        let kept = speakers(program, &classes, &by_item);
         let copies: BTreeSet<ItemId> = kept
             .iter()
             .flat_map(|(original, class)| class.iter().filter(move |&item| item != original))
             .copied()
             .collect();
         trees.retain(|tree| !copies.contains(&tree.item));
-        diagnostics.extend(repeated(program, &trees, &kept));
+        let twins = classes
+            .iter()
+            .filter_map(|class| Some((class, *class.first()?)))
+            .flat_map(|(class, first)| class.iter().map(move |&item| (item, first)))
+            .collect();
+        diagnostics.extend(repeated(program, &trees, &kept, &twins));
     }
     diagnostics
+}
+
+/// The functions that speak for their exact copies, each with the ones that can call what it can:
+/// the one that the others are told to call, where `duplicate-body` reports them.
+fn speakers(
+    program: &Program,
+    classes: &[Vec<ItemId>],
+    by_item: &BTreeMap<ItemId, &Tree<'_>>,
+) -> BTreeMap<ItemId, Vec<ItemId>> {
+    let mut kept = BTreeMap::new();
+    for class in classes {
+        let mut left = class.clone();
+        while let Some(original) =
+            duplicates::original(program, &Copies::new(program, left.clone(), by_item))
+        {
+            let speaks_for = |&item: &ItemId| {
+                item == original
+                    || (by_item.get(&original).zip(by_item.get(&item)))
+                        .is_some_and(|(original, copy)| may_share(program, original, copy))
+            };
+            let (copies, rest) = left.into_iter().partition(speaks_for);
+            kept.insert(original, copies);
+            left = rest;
+        }
+    }
+    kept
 }
 
 /// Functions that are the same but for a few places, code that repeats the body of an existing
@@ -132,8 +156,28 @@ fn repeated(
     program: &Program,
     trees: &[Tree<'_>],
     kept: &BTreeMap<ItemId, Vec<ItemId>>,
+    twins: &BTreeMap<ItemId, ItemId>,
 ) -> Vec<Diagnostic> {
-    let found = search(program, trees, kept);
+    let mut found = search(program, trees, kept);
+    // Copies that cannot call one another, as in two binaries, have the same to say.
+    let mut told: BTreeSet<BTreeSet<ItemId>> = BTreeSet::new();
+    let mut is_new = |items: &mut dyn Iterator<Item = ItemId>| {
+        told.insert(
+            items
+                .map(|item| twins.get(&item).copied().unwrap_or(item))
+                .collect(),
+        )
+    };
+    found.repeats.retain(|repeats| {
+        let hosts = repeats.hosts.iter().map(|(host, _)| host.item);
+        is_new(&mut hosts.chain([repeats.helper.item]))
+    });
+    found
+        .families
+        .retain(|family| is_new(&mut family.trees().iter().map(|tree| tree.item)));
+    found
+        .blocks
+        .retain(|block| is_new(&mut block.places.iter().map(|place| place.tree.item)));
     let repeats = found
         .repeats
         .iter()
@@ -279,18 +323,28 @@ fn home_of_copies(program: &Program, copies: &[ItemId]) -> Option<String> {
     }
 }
 
+/// A line or two in two long functions of two packages, such as one that adds vectors, are no
+/// reason to share.
+const MIN_FAR_BLOCK: u32 = 24;
+
 /// Compares the functions; the ones in `kept` have copies that are to become calls of them.
 fn search<'t, 'a>(
     program: &Program,
     trees: &'t [Tree<'a>],
     kept: &BTreeMap<ItemId, Vec<ItemId>>,
 ) -> Found<'t, 'a> {
-    let mut pairs = pairs::candidates(trees);
+    let Candidates {
+        alike: mut pairs,
+        mut large,
+    } = pairs::candidates(trees);
     pairs.retain(|(a, b)| may_share(program, a, b));
     let copies_of = |tree: &Tree<'_>| kept.get(&tree.item).map_or(&[][..], Vec::as_slice);
     // Functions that would be nothing but a call of the helper.
     let mut emptied: BTreeSet<&Tree<'_>> = BTreeSet::new();
-    let mut hosts: BTreeMap<(&Tree<'_>, Reach), Vec<(&Tree<'_>, Repeat<'_>)>> = BTreeMap::new();
+    let mut hosts: Hosts<'_, '_> = BTreeMap::new();
+    // Only what the two have in common can become a function, if they are not alike as a whole.
+    let mut apart: BTreeMap<(&Tree<'_>, &Tree<'_>), (&Tree<'_>, &Tree<'_>, Repeat<'_>)> =
+        BTreeMap::new();
     pairs.retain(|&(a, b)| {
         let ways = if kept.contains_key(&a.item) && !kept.contains_key(&b.item) {
             [(b, a), (a, b)]
@@ -306,6 +360,10 @@ fn search<'t, 'a>(
                 && !lends_twice(host, &repeat)
                 && let Some(reach) = dispatch::reach(program, host, helper, &repeat)
             {
+                if reach == Reach::Apart {
+                    apart.entry((a, b)).or_insert((host, helper, repeat));
+                    continue;
+                }
                 if repeat.shared.size * 5 >= host.size(ROOT) * 4 {
                     emptied.insert(host);
                 }
@@ -339,23 +397,64 @@ fn search<'t, 'a>(
         .iter()
         .flat_map(|family| family.others.iter().map(|member| member.tree))
         .collect();
-    let runs = pairs
-        .into_iter()
-        .filter(|(a, b)| !represented.contains(a) && !represented.contains(b))
-        .flat_map(|(a, b)| blocks::find(a, b))
-        .collect();
+    let is_left = |&(a, b): &(&Tree<'_>, &Tree<'_>)| {
+        [a, b]
+            .iter()
+            .all(|tree| !emptied.contains(tree) && !represented.contains(tree))
+    };
+    pairs.retain(is_left);
+    let mut runs = Vec::new();
+    for (a, b) in pairs {
+        if let Some((host, helper, repeat)) = apart.remove(&(a, b)) {
+            let hosts = hosts.entry((helper, Reach::Apart)).or_default();
+            hosts.push((host, repeat));
+        } else {
+            runs.extend(blocks::find(a, b));
+        }
+    }
+    large.retain(|pair| is_left(pair) && may_share(program, pair.0, pair.1));
+    runs.extend(large.iter().flat_map(|&(a, b)| blocks::find(a, b)));
+    let mut blocks = blocks::cluster(runs, &together);
+    blocks.retain(|cluster| {
+        let mut functions: Vec<ItemId> =
+            (cluster.places.iter().map(|place| place.tree.item)).collect();
+        functions.dedup();
+        let is_line = functions.len() == 2 && cluster.best.shared.size < MIN_FAR_BLOCK;
+        let pair = (cluster.best.a.tree, cluster.best.b.tree);
+        !(is_line && packages(program, &functions).len() > 1 && large.binary_search(&pair).is_ok())
+    });
     Found {
-        repeats: hosts
-            .into_iter()
-            .map(|((helper, reach), hosts)| Repeats {
+        repeats: by_helper(hosts),
+        families,
+        blocks,
+    }
+}
+
+type Hosts<'t, 'a> = BTreeMap<(&'t Tree<'a>, Reach), Vec<(&'t Tree<'a>, Repeat<'a>)>>;
+
+/// One finding for each way to reach a helper, but one for all where some of the hosts need a new
+/// function: the others can call that one too.
+fn by_helper<'t, 'a>(hosts: Hosts<'t, 'a>) -> Vec<Repeats<'t, 'a>> {
+    let mut repeats: Vec<Repeats<'_, '_>> = Vec::new();
+    for ((helper, reach), hosts) in hosts {
+        match repeats.last_mut() {
+            Some(known)
+                if reach == Reach::Apart
+                    && known.helper == helper
+                    && known.reach != Reach::Default =>
+            {
+                known.reach = reach;
+                known.hosts.extend(hosts);
+                known.hosts.sort_by_key(|&(host, _)| host);
+            }
+            _ => repeats.push(Repeats {
                 helper,
                 reach,
                 hosts,
-            })
-            .collect(),
-        families,
-        blocks: blocks::cluster(runs, &together),
+            }),
+        }
     }
+    repeats
 }
 
 /// Whether one piece of code can serve both functions.
@@ -383,16 +482,24 @@ fn are_versions(program: &Program, a: ItemId, b: ItemId) -> bool {
     let (Some(a), Some(b)) = (item_display(program, a), item_display(program, b)) else {
         return false;
     };
-    let words = |path: &str| -> Vec<String> {
-        path.split([':', '_', '<', '>', ' '])
-            .filter(|word| !word.is_empty())
-            .map(str::to_ascii_lowercase)
-            .collect()
-    };
+    let is_number = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
     let is_version = |word: &str| {
-        word.rsplit_once('v').is_some_and(|(_, number)| {
-            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-        })
+        (word.rsplit_once('v')).is_some_and(|(_, number)| number.split('_').all(is_number))
+    };
+    let words = |path: &str| -> Vec<String> {
+        let mut words: Vec<String> = Vec::new();
+        for word in path.split([':', '_', '<', '>', ' ']) {
+            // `v1_20_2` is one.
+            match words.last_mut() {
+                Some(known) if is_number(word) && is_version(known) => {
+                    known.push('_');
+                    known.push_str(word);
+                }
+                _ if word.is_empty() => {}
+                _ => words.push(word.to_ascii_lowercase()),
+            }
+        }
+        words
     };
     let (a, b) = (words(&a), words(&b));
     a.len() == b.len()

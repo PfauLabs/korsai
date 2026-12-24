@@ -72,6 +72,9 @@ pub struct Shared<'a> {
     pub is_reordered: bool,
 }
 
+/// The `let` that names each local.
+type Names = FxHashMap<u32, NodeIndex>;
+
 pub struct Unifier<'t, 'a> {
     pub a: &'t Tree<'a>,
     pub b: &'t Tree<'a>,
@@ -80,8 +83,8 @@ pub struct Unifier<'t, 'a> {
     bound: FxHashMap<u32, u32>,
     bound_back: FxHashMap<u32, u32>,
     /// Locals that only one copy has and uses once, with the `let` that names each.
-    named_a: FxHashMap<u32, NodeIndex>,
-    named_b: FxHashMap<u32, NodeIndex>,
+    named_a: Names,
+    named_b: Names,
     /// Read a call as one difference when more than its callee differs.
     joins_calls: bool,
     /// The functions are compared as a whole, so each parameter stands for one other.
@@ -398,6 +401,10 @@ impl<'t, 'a> Unifier<'t, 'a> {
             return;
         }
         if self.same_head(a, b) {
+            if self.are_tests_of_two_types((a, &kids_a), &kids_b) {
+                self.unify_tests((a, &kids_a), (b, &kids_b));
+                return;
+            }
             self.count(a);
             self.types(a, b);
         } else if let Some(what) = self.head_difference(a, b) {
@@ -410,10 +417,10 @@ impl<'t, 'a> Unifier<'t, 'a> {
                 && self.a.kind(x) == CodeKind::Local
                 && self.b.kind(y) == CodeKind::Local
             {
-                // The caller passes the field, so the type that has it does not matter.
-                let types = self.shared.types.clone();
+                // The caller passes the field, so the value that has it does not matter.
+                let (types, locals) = (self.shared.types.clone(), self.shared.locals.clone());
                 self.unify(x, y);
-                self.shared.types = types;
+                (self.shared.types, self.shared.locals) = (types, locals);
                 return;
             }
         } else {
@@ -433,22 +440,56 @@ impl<'t, 'a> Unifier<'t, 'a> {
         }
     }
 
+    fn are_tests_of_two_types(
+        &self,
+        (a, kids_a): (NodeIndex, &[NodeIndex]),
+        kids_b: &[NodeIndex],
+    ) -> bool {
+        let is_test = self.a.kind(a) == CodeKind::Binary && self.a.ty_text(a) == "bool";
+        let types = |tree: &Tree<'_>, kids: &[NodeIndex]| kids.first().map(|&kid| tree.ty(kid));
+        is_test && types(self.a, kids_a) != types(self.b, kids_b)
+    }
+
+    /// Compares tests of values of two types. When both sides differ, no two parameters can stand
+    /// for them, but the whole test can be a closure.
+    fn unify_tests(
+        &mut self,
+        (a, kids_a): (NodeIndex, &[NodeIndex]),
+        (b, kids_b): (NodeIndex, &[NodeIndex]),
+    ) {
+        let before = self.state();
+        let holes = self.shared.holes.len();
+        self.count(a);
+        for (&x, &y) in kids_a.iter().zip(kids_b) {
+            self.unify(x, y);
+        }
+        if self.shared.holes.len() > holes + 1 {
+            (self.shared, self.named_a, self.named_b) = before;
+            self.whole(a, b);
+        }
+    }
+
+    /// What a comparison can go back to.
+    fn state(&self) -> (Shared<'a>, Names, Names) {
+        let (named_a, named_b) = (self.named_a.clone(), self.named_b.clone());
+        (self.shared.clone(), named_a, named_b)
+    }
+
     /// Compares calls of two functions: with an argument that differs too, the whole call may.
     fn unify_calls(
         &mut self,
         (a, kids_a): (NodeIndex, &[NodeIndex]),
         (b, kids_b): (NodeIndex, &[NodeIndex]),
     ) {
-        let before = self.shared.clone();
-        let names = (self.named_a.clone(), self.named_b.clone());
+        let before = self.state();
+        let holes = self.shared.holes.len();
         self.hole(Difference::Callee, a, b);
         for (&x, &y) in kids_a.iter().zip(kids_b) {
             self.unify(x, y);
         }
-        if self.shared.holes.len() > before.holes.len() + 1 {
+        if self.shared.holes.len() > holes + 1 {
             if self.joins_calls {
-                self.shared = before;
-                (self.named_a, self.named_b) = names;
+                (self.shared, self.named_a, self.named_b) = before;
                 self.whole(a, b);
             }
             self.shared.has_other_calls = true;
@@ -713,7 +754,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
         &mut self,
         tree: &Tree<'_>,
         at: NodeIndex,
-        names: fn(&mut Self) -> &mut FxHashMap<u32, NodeIndex>,
+        names: fn(&mut Self) -> &mut Names,
     ) -> Option<NodeIndex> {
         if tree.kind(at) != CodeKind::Local {
             return None;
