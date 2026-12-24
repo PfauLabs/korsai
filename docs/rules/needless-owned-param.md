@@ -40,7 +40,8 @@ error[needless-owned-param]: `needless_owned_param::found_text` takes `name: Str
 ## Exemptions & limitations
 
 - **Fixed signatures:** methods of traits, functions used as values (`map(parse)`), `extern` functions, and the exported API of libraries that code outside the workspace can use.
-- **`async fn` and `impl Trait` results:** skipped, because the future or iterator would hold the reference.
+- **`impl Trait` results:** skipped, because the iterator or closure would hold the reference.
+- **`async fn`:** a call counts only if it is awaited on the spot. A future that goes to `tokio::spawn`, `join!` or a variable needs its own copy.
 - **Calls that need the copy:** those that change the copy first, those that change or give away the original in the same call, and copies that serve as a snapshot, as in [`needless-clone`](needless-clone.md).
 - **Limitations:** a parameter that is only passed on to another by-value parameter is not reported until that one takes a reference.
 

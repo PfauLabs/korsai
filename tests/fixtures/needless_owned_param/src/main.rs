@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 #[derive(Clone, Default)]
 struct Settings {
@@ -63,6 +64,88 @@ fn fine_used_as_a_value(name: String) -> usize {
     name.len()
 }
 
+async fn pause() {}
+
+async fn found_async(name: String) -> usize {
+    pause().await;
+    name.len()
+}
+
+async fn found_async_list(count: usize, names: Vec<String>) -> usize {
+    names.len() + count
+}
+
+/// A pattern has no name to give the reference.
+async fn fine_async_pattern(count: usize, (name, _): (String, u32)) -> usize {
+    pause().await;
+    name.len() + count
+}
+
+/// The caller hands the future on, which must not borrow then.
+async fn fine_async_spawned(name: String) -> usize {
+    name.len()
+}
+
+fn spawn(future: impl Future<Output = usize> + 'static) {
+    drop(future);
+}
+
+/// The original changes between the call and its `.await`.
+async fn fine_async_original_changes(name: String) -> usize {
+    pause().await;
+    name.len()
+}
+
+async fn fine_async_kept(name: String, names: &mut Vec<String>) {
+    pause().await;
+    names.push(name);
+}
+
+/// The iterator would hold on to a reference.
+async fn fine_async_returns_an_iterator(names: Vec<String>) -> impl Iterator<Item = usize> {
+    let lengths: Vec<usize> = names.iter().map(String::len).collect();
+    lengths.into_iter()
+}
+
+/// A reference to an `Rc` cannot go to another thread, but neither could the `Rc`.
+async fn fine_async_not_sync(names: Vec<Rc<String>>) -> usize {
+    pause().await;
+    names.len()
+}
+
+impl Settings {
+    async fn found_async_method(&self, prefix: String) -> usize {
+        pause().await;
+        self.names.len() + prefix.len()
+    }
+
+    async fn fine_async_changes_self(&mut self, name: String) {
+        pause().await;
+        self.names.push(format!("{name}!"));
+    }
+}
+
+async fn wait_for_all(mut settings: Settings, names: Vec<String>) -> usize {
+    let mut first = names.concat();
+    let mut total = found_async(first.clone()).await;
+    total += found_async_list(1, names.clone()).await;
+    let pair = (first.clone(), 1);
+    total += fine_async_pattern(1, pair.clone()).await + pair.0.len();
+    total += settings.found_async_method(first.clone()).await;
+    settings
+        .fine_async_changes_self(settings.names[0].clone())
+        .await;
+    spawn(fine_async_spawned(first.clone()));
+    let later = fine_async_original_changes(first.clone());
+    first.push('!');
+    total += later.await;
+    let mut kept = Vec::new();
+    fine_async_kept(first.clone(), &mut kept).await;
+    total += fine_async_returns_an_iterator(names.clone()).await.count();
+    let shared = vec![Rc::new(first.clone())];
+    total + fine_async_not_sync(shared.clone()).await + shared.len() + kept.len()
+}
+
 async fn fine_async(name: String) -> usize {
     name.len()
 }
@@ -115,7 +198,11 @@ fn main() {
     total += fine_changed(names.clone());
     total += fine_nobody_copies(String::from("c"));
     total += fine_used_as_a_value(first.clone());
-    total += names.clone().into_iter().map(fine_used_as_a_value).sum::<usize>();
+    total += names
+        .clone()
+        .into_iter()
+        .map(fine_used_as_a_value)
+        .sum::<usize>();
     total += settings.fine_trait(first.clone());
     let numbers = vec![1, 2];
     let mut more = numbers.clone();
@@ -126,6 +213,7 @@ fn main() {
     total += fine_cells(cells.clone()) + cells.len();
     let future = fine_async(first.clone());
     drop(future);
+    drop(wait_for_all(settings.clone(), names.clone()));
     let mut kept = Vec::new();
     fine_kept(first.clone(), &mut kept);
     fine_call_changes_the_original(kept[0].clone(), &mut kept);

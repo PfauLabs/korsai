@@ -2,12 +2,13 @@
 
 use std::collections::HashSet;
 
-use rustc_hir::def_id::DefId;
+use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_infer::infer::TyCtxtInferExt as _;
 use rustc_middle::mir::{
     Body, Local, Location, Operand, ProjectionElem, Rvalue, StatementKind, TerminatorKind,
 };
 use rustc_middle::ty::{self, CallerBoundsIterator as _, Ty, TyCtxt};
+use rustc_span::sym;
 use rustc_trait_selection::infer::InferCtxtExt as _;
 
 use crate::hir_util::is_macro_expansion;
@@ -117,6 +118,19 @@ fn hand_cloned<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
         tcx.non_blanket_impls_for_ty(clone, ty)
             .any(|copy| !tcx.is_automatically_derived(copy))
     })
+}
+
+/// Whether another thread may hold a reference to a `ty`, as the futures of a multi-threaded
+/// runtime need.
+pub fn is_sync<'tcx>(tcx: TyCtxt<'tcx>, owner: LocalDefId, ty: Ty<'tcx>) -> bool {
+    let Some(sync) = tcx.get_diagnostic_item(sym::Sync) else {
+        return false;
+    };
+    let ty = tcx.erase_and_anonymize_regions(ty);
+    tcx.infer_ctxt()
+        .build(ty::TypingMode::non_body_analysis())
+        .type_implements_trait(sync, [ty], tcx.param_env(owner))
+        .must_apply_modulo_regions()
 }
 
 /// Whether the code that borrows the whole copy, a `String` made from a `&str`, takes the

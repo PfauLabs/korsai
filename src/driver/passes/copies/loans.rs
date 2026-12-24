@@ -9,14 +9,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rustc_borrowck::consumers::{BodyWithBorrowckFacts, BorrowData};
 use rustc_hir::def_id::LocalDefId;
-use rustc_infer::infer::TyCtxtInferExt as _;
 use rustc_middle::mir::{
     BasicBlock, Body, Local, Location, Operand, Place, PlaceRef, ProjectionElem, Rvalue,
     StatementKind, TerminatorKind,
 };
 use rustc_middle::ty::{self, Ty, TyCtxt};
-use rustc_span::sym;
-use rustc_trait_selection::infer::InferCtxtExt as _;
 
 /// Above this many places in the code of one body its facts are not worth their memory.
 const MAX_LOCATIONS: usize = 60_000;
@@ -126,8 +123,15 @@ impl<'a, 'tcx> Loans<'a, 'tcx> {
         })
     }
 
-    /// Whether the reference that `call` copies could stand in for the copy that `copy` holds.
-    pub fn allow_reference(&self, call: Location, ty: Ty<'tcx>, copy: &BTreeSet<Local>) -> bool {
+    /// Whether the reference that `call` copies could stand in for the copy that `copy` holds,
+    /// and stay valid in the future that `future` holds.
+    pub fn allow_reference(
+        &self,
+        call: Location,
+        ty: Ty<'tcx>,
+        copy: &BTreeSet<Local>,
+        future: &BTreeSet<Local>,
+    ) -> bool {
         let TerminatorKind::Call { args, .. } =
             &self.body().basic_blocks[call.block].terminator.kind
         else {
@@ -139,8 +143,12 @@ impl<'a, 'tcx> Loans<'a, 'tcx> {
         let Some(sources) = self.loans_behind(&source.node) else {
             return false;
         };
-        let alive = self.alive(copy);
-        if self.waits(call, &alive) && !self.is_sync(ty) {
+        let mut alive = self.alive(&copy.union(future).copied().collect());
+        // Dropping a future may use what it holds.
+        for &local in future {
+            self.extend_alive(local, &self.drops, &mut alive);
+        }
+        if self.waits(call, &alive) && !super::types::is_sync(self.tcx, self.def, ty) {
             return false;
         }
         sources
@@ -340,22 +348,6 @@ impl<'a, 'tcx> Loans<'a, 'tcx> {
             0
         };
         count > resumes
-    }
-
-    /// Whether another thread may hold a reference to a `ty`, as the futures of a
-    /// multi-threaded runtime need.
-    fn is_sync(&self, ty: Ty<'tcx>) -> bool {
-        let Some(sync) = self.tcx.get_diagnostic_item(sym::Sync) else {
-            return false;
-        };
-        let ty = self.tcx.erase_and_anonymize_regions(ty);
-        let infcx = self
-            .tcx
-            .infer_ctxt()
-            .build(ty::TypingMode::non_body_analysis());
-        infcx
-            .type_implements_trait(sync, [ty], self.tcx.param_env(self.def))
-            .must_apply_modulo_regions()
     }
 }
 
