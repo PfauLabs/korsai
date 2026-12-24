@@ -40,6 +40,9 @@ pub struct Program {
     /// binary was not compiled in the loaded units.
     pub uncompiled_bin_packages: BTreeSet<NodeId>,
     pub dev_only_packages: FxHashSet<NodeId>,
+    /// Libraries that export entry points alone, such as procedural macros: no other package can
+    /// call their functions.
+    pub macro_packages: FxHashSet<NodeId>,
     pub build_only_packages: FxHashSet<NodeId>,
     /// The workspace packages each package depends on as a normal dependency.
     pub workspace_deps: FxHashMap<NodeId, BTreeSet<NodeId>>,

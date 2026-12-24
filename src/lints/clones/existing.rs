@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use super::order::{
-    can_run_at, can_swap, changed_at, is_used_after, only_reads, run_between, runs_with,
+    can_run_at, can_swap, changed_at, ends_guard, is_used_after, only_reads, run_between, runs_with,
 };
-use super::params::type_differences;
+use super::params::{fits, type_differences};
 use super::render::exact;
-use super::tree::{NodeIndex, Tree};
+use super::tree::{NodeIndex, ROOT, Tree};
 use super::unify::{Difference, Shared, Unifier};
 use crate::wire::CodeKind;
 
@@ -18,6 +18,8 @@ pub struct Repeat<'a> {
     /// The first and the last node that the call would replace.
     pub first: NodeIndex,
     pub last: NodeIndex,
+    /// What the call would give, which `last` is or has in it.
+    value: NodeIndex,
     pub shared: Shared<'a>,
     /// What the call would pass for each parameter that the helper uses.
     pub arguments: Vec<Argument>,
@@ -42,18 +44,41 @@ pub fn find<'a>(host: &Tree<'a>, helper: &Tree<'a>) -> Option<Repeat<'a>> {
     {
         return None;
     }
+    let mut gives_nothing = helper.gives_nothing();
     let mut items = helper.body_items();
     if let [.., _, last] = items.as_slice()
         && is_plain_success(helper, *last)
     {
         items.pop();
+        gives_nothing = true;
     }
     let (&last, before) = items.split_last()?;
-    if before.is_empty() {
+    let repeat = if before.is_empty() {
         expression(host, helper, last)
     } else {
         host.blocks()
             .find_map(|block| statements(host, helper, block, before, last))
+    }?;
+    // Only async code can await the helper, and a value is no use where it gives none.
+    let is_in_closure =
+        |at| (host.ancestors(at)).any(|above| host.kind(above) == CodeKind::Closure);
+    let is_usable = !(helper.is_async() && is_in_closure(repeat.first))
+        && (!gives_nothing || is_discarded(host, repeat.value))
+        && (host.ty_text(repeat.value) != "!" || host.ty(ROOT) == helper.ty(ROOT))
+        // How the lifetimes of the signatures are tied.
+        && !(repeat.first == host.body_items().first().copied().unwrap_or(ROOT)
+            && host.is_end(repeat.last)
+            && host.text(ROOT) != helper.text(ROOT));
+    is_usable.then_some(repeat)
+}
+
+/// Whether nothing takes the value of the code.
+fn is_discarded(tree: &Tree<'_>, at: NodeIndex) -> bool {
+    let above = tree.parent(at);
+    let is_last = tree.kids(above).last() == Some(&at);
+    match tree.kind(above) {
+        CodeKind::Block => !is_last || tree.ty_text(above) == "()",
+        _ => tree.ty_text(at) == "()",
     }
 }
 
@@ -81,6 +106,7 @@ fn expression<'a>(host: &Tree<'a>, helper: &Tree<'a>, code: NodeIndex) -> Option
     (place == host.body() || !host.returns(place)).then_some(Repeat {
         first: place,
         last: place,
+        value: place,
         shared,
         arguments,
     })
@@ -137,6 +163,7 @@ fn statements<'a>(
         let leaves = start.iter().chain([&end]).any(|&at| host.returns(at));
         if (leaves && !ends_the_host)
             || used_elsewhere(host, start, value)
+            || ends_guard(host, first, end)
             || !runs_with(host, first, value, acts)
             // What the last statement does before the value would run before all of it.
             || run_between(host, end, value)
@@ -150,6 +177,7 @@ fn statements<'a>(
             return Some(Repeat {
                 first,
                 last: end,
+                value,
                 shared,
                 arguments,
             });
@@ -194,6 +222,11 @@ fn borrow_for(helper: &Tree<'_>, param: u32, ty: &str) -> &'static str {
     }
 }
 
+/// Whether the call only borrows or copies what it gets for a parameter.
+fn is_lent(helper: &Tree<'_>, param: u32, ty: &str) -> bool {
+    helper.local_type(param).starts_with('&') || helper.is_copy(ty)
+}
+
 /// What the helper's parameters stand for, if they are all that differs and the call can
 /// compute them before the code in `region` runs.
 fn one_sided(
@@ -203,7 +236,10 @@ fn one_sided(
     region: RangeInclusive<NodeIndex>,
 ) -> Option<Vec<Argument>> {
     // A generic helper serves a type of the host.
-    if type_differences(shared).iter().any(|(_, ty)| ty != "T") {
+    if type_differences(&shared.types)
+        .iter()
+        .any(|(_, ty)| ty != "T")
+    {
         return None;
     }
     let (first, last) = region.into_inner();
@@ -230,7 +266,11 @@ fn one_sided(
             at: None,
             code: Some(format!("{borrow}{}", host.local_name(x))),
         };
+        let uses = |at: &NodeIndex| host.local(*at) == Some(x);
+        let is_given = (first..end).filter(uses).any(|at| host.is_moved(at))
+            || !is_used_after(host, first, end, x);
         if !helper.is_param(y)
+            || !(is_given || is_lent(helper, y, host.local_type(x)))
             || is_lost(x)
             || is_split(x)
             || arguments.insert(y, argument).is_some()
@@ -250,7 +290,16 @@ fn one_sided(
                     .at
                     .is_none_or(|at| host.meaning(at) != host.meaning(a))
         };
+        // A part of another value stays there.
+        let is_given = host.is_moved(a)
+            || !matches!(
+                host.kind(a),
+                CodeKind::Local | CodeKind::Field | CodeKind::Index | CodeKind::Unary
+            );
+        let ty = host.ty_text(a);
         if hole.what != Difference::Value
+            || !fits(ty, helper.local_type(param))
+            || !(is_given || is_lent(helper, param, ty))
             || hole.is_inner
             || !can_run_at(host, first, a)
             || arguments.get(&param).is_some_and(is_another)
@@ -264,5 +313,13 @@ fn one_sided(
                 .map(|code| format!("{}{code}", borrow_for(helper, param, host.ty_text(a)))),
         });
     }
-    Some(arguments.into_values().collect())
+    // Of a parameter without a name nothing says what to pass.
+    let is_passed = |param: NodeIndex| {
+        let local = helper.only_kid(param).and_then(|name| helper.local(name));
+        local.is_some_and(|local| {
+            helper.local_name(local) == "self" || arguments.contains_key(&local)
+        })
+    };
+    let is_complete = helper.params().into_iter().all(is_passed);
+    is_complete.then(|| arguments.into_values().collect())
 }

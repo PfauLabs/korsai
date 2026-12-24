@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::Copies;
-use super::home::package;
+use super::home::{can_call, package};
 use crate::diagnostic::{Change, Edit};
 use crate::facts::{Callee, ItemFlags, ItemId, NodeId, Program, RefFlags, Reference, Wrapper};
 use crate::lints::report::{
@@ -351,20 +351,9 @@ pub(super) fn original(program: &Program, copies: &Copies) -> Option<ItemId> {
 /// The copy that others can call, with the copies in the packages that depend on its own. It
 /// serves as many packages as one can, best one that they can use as it is.
 fn original_and_callers(program: &Program, copies: &Copies) -> Option<(ItemId, Vec<ItemId>)> {
-    let mut deps_by_pkg: HashMap<NodeId, BTreeSet<NodeId>> = HashMap::new();
-    for &copy in &copies.items {
-        if let Some(pkg) = package(program, copy) {
-            deps_by_pkg
-                .entry(pkg)
-                .or_insert_with(|| program.dependencies(pkg));
-        }
+    if !copies.are_free {
+        return None;
     }
-    // Code under a feature is not there for every caller, and only libraries can be called.
-    let can_call = |copy| {
-        program
-            .item(copy)
-            .is_some_and(|item| item.in_lib && item.cfg_features.is_empty())
-    };
     let candidates = if copies.widest.is_empty() {
         &copies.items
     } else {
@@ -373,7 +362,6 @@ fn original_and_callers(program: &Program, copies: &Copies) -> Option<(ItemId, V
     candidates
         .iter()
         .enumerate()
-        .filter(|&(_, &copy)| can_call(copy))
         .filter_map(|(idx, &original)| {
             let home = package(program, original)?;
             let mut dep_pkgs = BTreeSet::new();
@@ -385,13 +373,11 @@ fn original_and_callers(program: &Program, copies: &Copies) -> Option<(ItemId, V
                     let Some(from) = package(program, copy) else {
                         return false;
                     };
-                    let depends = deps_by_pkg
-                        .get(&from)
-                        .is_some_and(|deps| deps.contains(&home));
-                    if depends {
+                    let is_caller = from != home && can_call(program, copy, original);
+                    if is_caller {
                         dep_pkgs.insert(from);
                     }
-                    depends
+                    is_caller
                 })
                 .collect();
             let direct = dep_pkgs
@@ -434,6 +420,7 @@ pub(super) fn body_diagnostic(program: &Program, copies: &Copies) -> Option<Diag
             .filter(|item| copies.widest.contains(item))
             .collect(),
         items: items.clone(),
+        are_free: copies.are_free,
     };
     let reuse = original_and_callers(program, &sorted);
     let first = reuse
@@ -476,6 +463,9 @@ pub(super) fn body_diagnostic(program: &Program, copies: &Copies) -> Option<Diag
         let home = super::home_of_copies(program, &items)
             .unwrap_or_else(|| "in a crate that all of their packages can depend on".to_owned());
         match sorted.widest.first() {
+            _ if !sorted.are_free => {
+                format!("write the code once, as a function {home}{bounds}, and call it from each")
+            }
             Some(&widest) if sorted.widest.len() < items.len() => format!(
                 "keep `{}`, whose bounds ask for the least, {home}, and call it from the others",
                 item_display(program, widest)?
@@ -521,7 +511,8 @@ pub(super) fn reach_note(program: &Program, original: ItemId, callers: &[ItemId]
         steps.push(format!("export it from `{name}`"));
     }
     let is_direct = |&caller: &ItemId| {
-        package(program, caller).is_some_and(|from| depends_directly(program, from, home))
+        package(program, caller)
+            .is_some_and(|from| from == home || depends_directly(program, from, home))
     };
     if !callers.iter().all(is_direct) {
         steps.push(format!("depend on `{name}` directly"));

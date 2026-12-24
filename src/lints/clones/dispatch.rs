@@ -1,7 +1,7 @@
 //! Which body a call of a trait's method runs.
 
 use super::existing::Repeat;
-use super::names::is_number;
+use super::names::plain_type;
 use super::tree::Tree;
 use super::unify::Shared;
 use crate::facts::{Item, ItemFlags, ItemId, ItemKind, Program};
@@ -29,6 +29,15 @@ pub fn reach(
     repeat: &Repeat<'_>,
 ) -> Option<Reach> {
     let (host_item, method) = (program.item(host.item)?, program.item(helper.item)?);
+    // A `self` behind a `&` cannot be moved, or lent as `&mut`.
+    let (ours, theirs) = (self_type(host), self_type(helper));
+    let is_shared = |ty: &str| ty.starts_with('&') && !ty.starts_with("&mut");
+    if is_shared(ours)
+        && !(is_shared(theirs) || theirs.is_empty())
+        && (ignores_self(helper) || !theirs.starts_with('&'))
+    {
+        return None;
+    }
     if ignores_self(helper) && value_for_self(program, host_item, method).is_none() {
         return None;
     }
@@ -53,6 +62,10 @@ pub fn reach(
     let ty = host_item
         .parent
         .filter(|parent| on_self && !program.trait_ids.contains(parent))?;
+    // The facts do not say which `Wrapper<..>` has the trait.
+    if plain_type(ours).contains('<') && !ours.contains('$') {
+        return None;
+    }
     let implements = program.trait_impls.iter().any(|implemented| {
         implemented.trait_item == owner
             && implemented.self_key == Some(ty)
@@ -83,7 +96,17 @@ pub fn reach(
     }
 }
 
-fn ignores_self(helper: &Tree<'_>) -> bool {
+/// The type of the function's `self`; empty without one.
+fn self_type<'a>(tree: &Tree<'a>) -> &'a str {
+    let first = tree
+        .params()
+        .first()
+        .and_then(|&first| tree.binds(first).next());
+    let own = first.filter(|&local| tree.local_name(local) == "self");
+    own.map_or("", |local| tree.local_type(local))
+}
+
+pub fn ignores_self(helper: &Tree<'_>) -> bool {
     helper.params().first().is_some_and(|&param| {
         helper
             .binds(param)
@@ -190,7 +213,7 @@ fn uses_its_bounds(helper: &Tree<'_>, shared: &Shared<'_>) -> bool {
                 let param = bound
                     .split_once('<')
                     .and_then(|(_, args)| args.strip_suffix('>'));
-                param.is_some_and(|param| stands_for_copies(shared, param))
+                param.is_some_and(|param| stands_for_copies(helper, shared, param))
                     || helper.all().any(|at| helper.text(at).ends_with("::copied"))
             };
             let is_hashed = || keeps(["HashMap", "HashSet"]);
@@ -228,16 +251,11 @@ fn uses_its_bounds(helper: &Tree<'_>, shared: &Shared<'_>) -> bool {
 
 /// Whether the host has values that surely are `Copy` wherever the helper has some of its
 /// generic parameter `param`.
-fn stands_for_copies(shared: &Shared<'_>, param: &str) -> bool {
+fn stands_for_copies(host: &Tree<'_>, shared: &Shared<'_>, param: &str) -> bool {
     let mut types = shared
         .types
         .iter()
         .filter_map(|(ours, theirs)| ours.strip_prefix(theirs.strip_suffix(param)?))
         .peekable();
-    types.peek().is_some()
-        && types.all(|ty| {
-            is_number(ty)
-                || matches!(ty, "bool" | "char")
-                || (ty.starts_with('&') && !ty.starts_with("&mut"))
-        })
+    types.peek().is_some() && types.all(|ty| host.is_copy(ty))
 }

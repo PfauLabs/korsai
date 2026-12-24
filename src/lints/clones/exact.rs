@@ -61,21 +61,25 @@ fn alike<'t, 'a>(trees: &'t [Tree<'a>]) -> Vec<Vec<&'t Tree<'a>>> {
     }
     by_code
         .into_values()
-        .map(without_variants)
+        .flat_map(by_variant)
         .filter(|class| class.len() > 1)
         .collect()
 }
 
-/// The class without the functions that a `cfg` may put in the place of the others.
-fn without_variants<'t, 'a>(class: Vec<&'t Tree<'a>>) -> Vec<&'t Tree<'a>> {
-    let widest = class.iter().copied().max_by_key(|tree| {
+/// The class in groups that are there together: a `cfg` may put one in the place of another.
+fn by_variant<'t, 'a>(mut class: Vec<&'t Tree<'a>>) -> Vec<Vec<&'t Tree<'a>>> {
+    let mut groups = Vec::new();
+    while let Some(widest) = class.iter().copied().max_by_key(|tree| {
         let with = class.iter().filter(|other| tree.is_there_with(other));
         (with.count(), Reverse(*tree))
-    });
-    class
-        .into_iter()
-        .filter(|other| widest.is_some_and(|widest| widest.is_there_with(other)))
-        .collect()
+    }) {
+        let (group, rest) = class
+            .into_iter()
+            .partition(|other| widest.is_there_with(other));
+        groups.push(group);
+        class = rest;
+    }
+    groups
 }
 
 fn fingerprint(tree: &Tree<'_>) -> u64 {

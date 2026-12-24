@@ -84,6 +84,8 @@ pub struct Unifier<'t, 'a> {
     named_b: FxHashMap<u32, NodeIndex>,
     /// Read a call as one difference when more than its callee differs.
     joins_calls: bool,
+    /// The functions are compared as a whole, so each parameter stands for one other.
+    is_whole: bool,
     shared: Shared<'a>,
 }
 
@@ -110,6 +112,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
             named_a: FxHashMap::default(),
             named_b: FxHashMap::default(),
             joins_calls: false,
+            is_whole: false,
             shared: Shared::default(),
         }
     }
@@ -150,7 +153,8 @@ impl<'t, 'a> Unifier<'t, 'a> {
             let is_block = |kind: CodeKind| kind == CodeKind::Block;
             if self.same_head(a, b) || is_block(self.a.kind(a)) || is_block(self.b.kind(b)) {
                 let pairs = self.align(&items_a, &items_b);
-                self.shared_by(&pairs) + self.own(a, Tree::size)
+                let is_same = self.a.kind(a) == self.b.kind(b);
+                self.shared_by(&pairs) + if is_same { self.own(a, Tree::size) } else { 0 }
             } else {
                 0
             }
@@ -197,7 +201,6 @@ impl<'t, 'a> Unifier<'t, 'a> {
 
     /// `a + b` and `b + a` on numbers.
     fn commutes(&self, a: NodeIndex, b: NodeIndex) -> bool {
-        let operands = self.a.kids(a);
         self.a.kind(a) == CodeKind::Binary
             && self.a.label(a) == self.b.label(b)
             // They would run in the other order.
@@ -205,9 +208,11 @@ impl<'t, 'a> Unifier<'t, 'a> {
                 matches!(tree.kids(at).as_slice(), &[x, y] if can_swap(tree, x, y))
             })
             && matches!(self.a.text(a), "+" | "*" | "&" | "|" | "^" | "==" | "!=")
-            && operands.iter().all(|&kid| {
-                let ty = self.a.ty_text(kid).trim_start_matches('&');
-                is_number(ty) || matches!(ty, "bool" | "char")
+            && [(self.a, a), (self.b, b)].into_iter().all(|(tree, at)| {
+                tree.kids(at).into_iter().all(|kid| {
+                    let ty = tree.ty_text(kid).trim_start_matches('&');
+                    is_number(ty) || matches!(ty, "bool" | "char")
+                })
             })
     }
 
@@ -435,6 +440,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
         (b, kids_b): (NodeIndex, &[NodeIndex]),
     ) {
         let before = self.shared.clone();
+        let names = (self.named_a.clone(), self.named_b.clone());
         self.hole(Difference::Callee, a, b);
         for (&x, &y) in kids_a.iter().zip(kids_b) {
             self.unify(x, y);
@@ -442,6 +448,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
         if self.shared.holes.len() > before.holes.len() + 1 {
             if self.joins_calls {
                 self.shared = before;
+                (self.named_a, self.named_b) = names;
                 self.whole(a, b);
             }
             self.shared.has_other_calls = true;
@@ -525,6 +532,10 @@ impl<'t, 'a> Unifier<'t, 'a> {
             // Both come from outside the compared code.
             (None, None) => {
                 self.shared.locals.insert((x, y));
+                if self.is_whole {
+                    self.bound.insert(x, y);
+                    self.bound_back.insert(y, x);
+                }
                 true
             }
             _ => false,
@@ -764,7 +775,9 @@ impl<'t, 'a> Unifier<'t, 'a> {
     fn widen_locals(&mut self) {
         let mut wide = BTreeSet::new();
         for hole in &self.shared.holes {
-            if let (Difference::Local, Some(a), Some(b)) = (hole.what, hole.a, hole.b) {
+            if let (Difference::Local, Some(a), Some(b)) = (hole.what, hole.a, hole.b)
+                && self.a.kind(a) == CodeKind::Local
+            {
                 wide.extend(self.operation_around(a, b));
             }
         }
@@ -810,6 +823,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
 
     /// Compares two whole functions.
     pub fn unify_functions(&mut self) {
+        self.is_whole = true;
         // Parameters go together by type, in order.
         let params_b = self.b.params();
         let mut left = params_b.as_slice();

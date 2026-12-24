@@ -10,8 +10,8 @@ use crate::facts::program::{
 };
 use crate::facts::tree::NodeId;
 use crate::wire::{
-    CanonicalKey, ConfigFieldFlags, CrateFacts, LayerFnFlags, RawLayerFn, WireBoundKind, WireLayer,
-    WireParam, WireTyArg,
+    CanonicalKey, ConfigFieldFlags, CrateFacts, ItemFlags, LayerFnFlags, RawLayerFn, WireBoundKind,
+    WireLayer, WireParam, WireTyArg,
 };
 
 impl Merger {
@@ -207,6 +207,7 @@ impl Merger {
                 if let Some(item) = self.item_id(&raw.item)
                     && seen_codes.insert(item)
                 {
+                    let target = (target, krate.target_kind);
                     self.program.code.add(item, target, raw, &labels);
                 }
             }
@@ -222,6 +223,16 @@ impl Merger {
                 }
             }
         }
+        let (mut entries, mut others) = (FxHashSet::default(), FxHashSet::default());
+        for item in self.program.items.iter().filter(|item| item.in_lib) {
+            let package = self.program.tree.package_of(item.owner);
+            if item.flags.contains(ItemFlags::ENTRY_OR_FFI) {
+                entries.extend(package);
+            } else if item.flags.contains(ItemFlags::EXPORTED) {
+                others.extend(package);
+            }
+        }
+        self.program.macro_packages = entries.difference(&others).copied().collect();
     }
 
     /// Collects re-exports from production units, and import paths from every unit; an import

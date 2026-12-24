@@ -2,7 +2,7 @@
 
 korsai splits its rules into two profiles:
 
-- **`slop` (errors):** bugs, dropped errors, async hazards, unnecessary heap clones and unshared pointers, dead production code, and cross-crate copy-paste. Start here if you want a strict CI gate.
+- **`slop` (errors):** bugs, dropped errors, async hazards, unnecessary heap clones and unshared pointers, dead production code, and copy-paste. Start here if you want a strict CI gate.
 - **`architecture` (warnings):** API hygiene, panic reachability, encapsulation, and module structure. Idiomatic crates trip some of these on purpose, so they report as warnings.
 
 Running `korsai check` without `--profile` runs both profiles. Pass `--profile slop` for errors only, or `--profile architecture` for design warnings only.

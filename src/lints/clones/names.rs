@@ -14,7 +14,8 @@ pub fn short_path(path: &str) -> String {
 
 fn plain_names(path: &str) -> Vec<&str> {
     path.split("::")
-        .filter(|name| !name.starts_with('{'))
+        // `{impl#3}` and `bin:tool` are not written.
+        .filter(|name| !name.starts_with('{') && !name.contains(':'))
         .collect()
 }
 
@@ -58,7 +59,10 @@ pub fn short_type(text: &str) -> String {
         } else {
             out.push_str(part);
         }
-        if matches!(part, "," | "&mut" | ";" | "dyn" | "impl") {
+        if matches!(
+            part,
+            "," | "&mut" | ";" | "dyn" | "impl" | "*const" | "*mut"
+        ) {
             out.push(' ');
         }
     }
@@ -144,6 +148,13 @@ pub fn is_method(text: &str) -> bool {
         && owner.is_some_and(|owner| {
             owner.starts_with("{impl") || owner.starts_with(char::is_uppercase)
         })
+}
+
+/// Whether the type surely is `Copy`; the facts do not say it of others.
+pub fn is_copy(ty: &str) -> bool {
+    is_number(ty)
+        || matches!(ty, "bool" | "char" | "()")
+        || (ty.starts_with('&') && !ty.starts_with("&mut"))
 }
 
 pub fn is_number(ty: &str) -> bool {

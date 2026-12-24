@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::names::{
-    distinct_paths, is_number, plain_type, short_path, short_type, type_parts, without_length,
+    distinct_paths, is_copy, is_number, plain_type, short_path, short_type, type_parts,
+    without_length,
 };
-use super::order::{can_run_at, is_used_after, only_reads};
+use super::order::{can_run_at, is_harmless, is_used_after, only_reads};
 use super::render::render;
 use super::tree::{Meaning, NodeIndex, Tree};
 use super::unify::{Difference, Hole, Shared, Unifier};
@@ -36,7 +37,7 @@ pub enum Need {
     Type,
     /// One struct in the place of two that are built from the same fields.
     Struct,
-    /// A generic parameter over numbers, in code that computes with them.
+    /// One type of number, in code that computes with it.
     Arithmetic,
     /// A function or closure for a step in the middle.
     Function,
@@ -132,6 +133,7 @@ fn params(
     let mut params: Vec<Param> = Vec::new();
     for hole in &shared.holes {
         let signature = hole.a.map_or_else(Vec::new, |at| signature_at(trees.0, at));
+        let need = need(trees, shared, hole, from);
         let what = (
             meaning((a, from.0), hole.a, hole.what),
             meaning((b, from.1), hole.b, hole.what),
@@ -143,6 +145,10 @@ fn params(
                 .iter()
                 .any(|&ty| trees.0.label_text(ty).contains("{closure}"));
             if let Some(param) = params.get_mut(*known) {
+                // What it reads through a `&mut` is up to date.
+                if !param.ty.starts_with("&mut ") {
+                    param.need = param.need.max(need);
+                }
                 if param.need < Need::Function
                     && !(hole.a.is_none_or(|at| only_reads(trees.0, at))
                         && hole.b.is_none_or(|at| only_reads(trees.1, at)))
@@ -158,7 +164,7 @@ fn params(
             seen.insert(what, (params.len(), signature));
             let (a, b) = texts(trees, hole);
             params.push(Param {
-                need: need(trees, shared, hole, from),
+                need,
                 a,
                 b,
                 ty: hole
@@ -168,7 +174,7 @@ fn params(
             });
         }
     }
-    for (a, b) in type_differences(shared) {
+    for (a, b) in type_differences(&shared.types) {
         if params.iter().any(|param| param.a == a && param.b == b) {
             continue;
         }
@@ -247,11 +253,18 @@ fn taken_type(
     at: NodeIndex,
     at_other: Option<NodeIndex>,
 ) -> String {
+    let theirs = at_other.map_or("", |at| other.ty_text(at));
+    // What one copy has itself, the caller can lend.
+    if theirs.starts_with('&') && !tree.ty_text(at).starts_with('&') {
+        return short_type(theirs);
+    }
     let mut ty = short_type(tree.ty_text(at));
     // Byte strings, and arrays of two lengths, go in as slices.
     let differs = at_other.is_some_and(|at| short_type(other.ty_text(at)) != ty);
     if ty.starts_with("&[u8;") || (differs && (ty.starts_with("&[") || ty.starts_with("Box<["))) {
         ty = without_length(&ty);
+    } else if differs && ty.starts_with('[') {
+        ty = format!("&{}", without_length(&ty));
     }
     if tree.is_written(at) {
         format!("&mut {ty}")
@@ -315,11 +328,25 @@ fn need(
         hole.a.is_some_and(|at| test(a, at)) || hole.b.is_some_and(|at| test(b, at))
     };
     let jumps = any(&|tree, at| tree.jumps(at, &|_| true));
-    // The caller cannot compute it before the shared code runs.
-    let late = |tree: &Tree<'_>, from: NodeIndex, at: Option<NodeIndex>| {
-        at.is_some_and(|at| !tree.is_written(at) && !can_run_at(tree, from, at))
-    };
-    let is_late = late(a, from.0, hole.a) || late(b, from.1, hole.b);
+    // The caller cannot compute it before the shared code runs, or each round of a loop takes one.
+    let is_late = [(a, from.0, hole.a), (b, from.1, hole.b)]
+        .into_iter()
+        .filter_map(|(tree, from, at)| Some((tree, from, at?)))
+        .any(|(tree, from, at)| {
+            let is_used_up = tree.kind(at) != CodeKind::Constant
+                && !tree.is_copy(tree.ty_text(at))
+                && tree.is_moved(at)
+                && tree
+                    .ancestors(at)
+                    .take_while(|&above| above >= from)
+                    .any(|above| {
+                        matches!(
+                            tree.kind(above),
+                            CodeKind::Loop | CodeKind::While | CodeKind::For
+                        )
+                    });
+            is_used_up || (!tree.is_written(at) && !can_run_at(tree, from, at))
+        });
     let is_item = any(&|tree, at| tree.kind(at) == CodeKind::Item && !tree.is_value(at));
     match hole.what {
         Difference::Local | Difference::Pattern => Need::Impossible,
@@ -332,15 +359,60 @@ fn need(
         Difference::Variant if any(&is_struct_literal) && has_two_types((a, b), hole) => {
             Need::Struct
         }
+        // One of the two would run the right side at times only.
+        Difference::Operator if any(&|tree, at| skips(tree, at)) => Need::Impossible,
         Difference::Callee | Difference::Variant | Difference::Operator => Need::Function,
         Difference::Field | Difference::Value
             if hole.is_inner || is_late || needs_owner(a, shared, hole) =>
         {
             Need::Function
         }
+        // No parameter has two types, unless a generic one is needed anyway.
+        _ if !is_one_type((a, b), shared, hole) => Need::Impossible,
         Difference::Value if any(&calls) => Need::Computed,
         Difference::Literal | Difference::Field | Difference::Value => Need::Value,
     }
+}
+
+/// Whether the operator may leave out its right side, which does more than read.
+fn skips(tree: &Tree<'_>, at: NodeIndex) -> bool {
+    matches!(tree.text(at), "&&" | "||")
+        && tree
+            .kids(at)
+            .last()
+            .is_some_and(|&right| !is_harmless(tree, right))
+}
+
+fn is_one_type((a, b): (&Tree<'_>, &Tree<'_>), shared: &Shared<'_>, hole: &Hole) -> bool {
+    let (Some(x), Some(y)) = (hole.a, hole.b) else {
+        return true;
+    };
+    let (x, y) = (a.ty_text(x), b.ty_text(y));
+    let known = type_differences(&shared.types);
+    without_length(x) == without_length(y)
+        || fits(x, y)
+        || fits(y, x)
+        || type_differences(&BTreeSet::from([(x, y)])).is_subset(&known)
+}
+
+/// Whether a value of the type `ours` can go in where `theirs` is wanted: a `&String` can be a
+/// `&str`, and a generic parameter takes all.
+pub fn fits(ours: &str, theirs: &str) -> bool {
+    let bare = |ty: &str| {
+        let ty = short_type(ty.trim_start_matches("&mut ").trim_start_matches('&'));
+        match ty.as_str() {
+            "String" => "str".to_owned(),
+            "PathBuf" => "Path".to_owned(),
+            _ => match ty.strip_prefix("Vec<").and_then(|ty| ty.strip_suffix('>')) {
+                Some(item) => format!("[{item}]"),
+                None => without_length(&ty),
+            },
+        }
+    };
+    let is_lent = theirs.starts_with('&');
+    theirs.contains('$')
+        || short_type(ours) == short_type(theirs)
+        || (is_lent && bare(ours) == bare(theirs))
 }
 
 /// Whether the code after a `let` uses what it binds.
@@ -371,7 +443,7 @@ fn needs_owner(tree: &Tree<'_>, shared: &Shared<'_>, hole: &Hole) -> bool {
     };
     let holes: Vec<NodeIndex> = shared.holes.iter().filter_map(|hole| hole.a).collect();
     let ty = tree.ty_text(at);
-    let is_copy = ty.starts_with('&') || matches!(ty, "bool" | "char") || is_number(ty);
+    let is_copy = is_copy(ty) || ty.starts_with('&');
     let written = tree.is_written(at);
     tree.within(tree.body())
         .filter(|&other| tree.kind(other) == CodeKind::Local && tree.local(other) == Some(owner))
@@ -394,10 +466,10 @@ fn calls(tree: &Tree<'_>, at: NodeIndex) -> bool {
 
 /// The smallest types that differ, shortened: `Vec<a::A>` against `Vec<b::B>` is `A` against
 /// `B`. A type that has no name of its own follows from the others.
-pub fn type_differences(shared: &Shared<'_>) -> BTreeSet<(String, String)> {
+pub fn type_differences(types: &BTreeSet<(&str, &str)>) -> BTreeSet<(String, String)> {
     let nameless = |text: &str| text == "!" || text.contains("{closure}") || text.contains("impl ");
     let mut found = BTreeSet::new();
-    for &(x, y) in &shared.types {
+    for &(x, y) in types {
         if nameless(x) || nameless(y) {
             continue;
         }
@@ -430,10 +502,12 @@ fn counts_with(tree: &Tree<'_>, ty: &str) -> bool {
     let works_on = |at: NodeIndex| tree.kids(at).into_iter().any(of_type);
     tree.all().any(|at| match tree.kind(at) {
         CodeKind::Literal => of_type(at),
-        CodeKind::Unary => tree.text(at) == "-" && of_type(at),
+        CodeKind::Unary => tree.text(at) != "*" && of_type(at),
         CodeKind::Cast => of_type(at) || works_on(at),
         CodeKind::AssignOp => works_on(at),
-        CodeKind::Binary => tree.text(at).starts_with(['+', '-', '*', '/', '%']) && works_on(at),
+        CodeKind::Binary => {
+            !matches!(tree.text(at), "==" | "!=" | "<" | "<=" | ">" | ">=") && works_on(at)
+        }
         _ => false,
     })
 }

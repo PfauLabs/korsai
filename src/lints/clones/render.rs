@@ -198,6 +198,10 @@ fn in_brackets(path: String, kids: usize, is_struct: bool) -> Frame {
 fn pattern(text: &str, kids: usize) -> Frame {
     if text == "|" {
         frame("", &[" | "], "")
+    } else if let Some((low, high)) = text.split_once("Included=") {
+        // `0..=9`
+        let end = |text: &str| literal(text.trim_start_matches('='));
+        frame(format!("{}..={}", end(low), end(high)), &[], "")
     } else if let Some(value) = text.strip_prefix('=') {
         frame(literal(value), &[], "")
     } else if let Some((path, _)) = text.split_once(['(', '{', '[']) {

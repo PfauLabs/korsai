@@ -30,6 +30,8 @@ fn times(xs: &mut Vec<usize>, by: usize) {
             xs.push(by * 7);
         }
     }
+    xs.retain(|x| x % 5 != 4);
+    xs.insert(0, xs.capacity() / 2 + 3);
     xs.dedup();
 }
 fn c02(xs: &mut Vec<usize>, log: &mut Log) {
@@ -42,6 +44,8 @@ fn c02(xs: &mut Vec<usize>, log: &mut Log) {
             xs.push(next(log) * 7);
         }
     }
+    xs.retain(|x| x % 5 != 4);
+    xs.insert(0, xs.capacity() / 2 + 3);
     xs.dedup();
 }
 fn c03(xs: &mut Vec<usize>) {
@@ -54,11 +58,15 @@ fn c03(xs: &mut Vec<usize>) {
             xs.push(xs.len() * 7);
         }
     }
+    xs.retain(|x| x % 5 != 4);
+    xs.insert(0, xs.capacity() / 2 + 3);
     xs.dedup();
 }
 fn maybe(on: bool, n: usize, xs: &mut Vec<usize>) {
     xs.sort_unstable();
     xs.dedup();
+    xs.retain(|x| x % 7 != 3);
+    xs.insert(0, xs.capacity() / 4 + 5);
     if on {
         xs.push(n * 3 + 1);
     }
@@ -68,6 +76,8 @@ fn c04(on: bool, log: &mut Log, xs: &mut Vec<usize>) {
     println!("c04");
     xs.sort_unstable();
     xs.dedup();
+    xs.retain(|x| x % 7 != 3);
+    xs.insert(0, xs.capacity() / 4 + 5);
     if on {
         xs.push(next(log) * 3 + 1);
     }
@@ -78,6 +88,8 @@ fn c05(on: bool, xs: &mut Vec<usize>, w: usize) {
     println!("c05");
     xs.sort_unstable();
     xs.dedup();
+    xs.retain(|x| x % 7 != 3);
+    xs.insert(0, xs.capacity() / 4 + 5);
     if on {
         xs.push((w + 9) * 3 + 1);
     }

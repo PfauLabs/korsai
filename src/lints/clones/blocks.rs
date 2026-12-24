@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 
 use super::families::Orders;
 use super::names::may_borrow;
-use super::order::{changed, is_used_after};
+use super::order::{changed, ends_guard, is_used_after};
 use super::params::{MAX_PARAMS, Param, compare, total_cost, with_params};
 use super::tree::{NodeIndex, Tree};
 use super::unify::{Pair, Shared, Unifier};
@@ -91,14 +91,20 @@ impl<'t, 'a> Cluster<'t, 'a> {
 
     /// Compares the longest run with the other places and leaves out the ones that one function
     /// with a parameter for each difference does not serve.
-    fn settle(mut self) -> Self {
+    fn settle(mut self, together: &impl Fn(&[&Tree<'a>], &Tree<'a>) -> bool) -> Self {
         let first = self.best.a;
         self.params.clone_from(&self.best.params);
         let mut kept = vec![first, self.best.b];
+        let awaits = (first.first..first.tree.end(first.last))
+            .any(|at| first.tree.kind(at) == CodeKind::Await);
         let mut order = Orders::default();
         order.add(self.best.shared.is_reordered, &self.best.params);
         for place in std::mem::take(&mut self.places) {
-            if kept.iter().any(|known| known.is_same(&place)) {
+            let known: Vec<&Tree<'_>> = kept.iter().map(|known| known.tree).collect();
+            if kept.iter().any(|known| known.is_same(&place))
+                || !together(&known, place.tree)
+                || (awaits && !place.tree.is_async())
+            {
                 continue;
             }
             // It may have a part of the run only.
@@ -109,7 +115,10 @@ impl<'t, 'a> Cluster<'t, 'a> {
                 continue;
             };
             let params = with_params(&self.params, &run.params);
-            if is_worth_it(&run, &params) && order.admits(run.shared.is_reordered, &run.params) {
+            if is_worth_it(&run, &params)
+                && is_worth_it(&self.best, &params)
+                && order.admits(run.shared.is_reordered, &run.params)
+            {
                 order.add(run.shared.is_reordered, &run.params);
                 self.params = params;
                 kept.push(run.b);
@@ -123,7 +132,11 @@ impl<'t, 'a> Cluster<'t, 'a> {
 }
 
 /// Joins the runs that have a place in common.
-pub fn cluster<'t, 'a>(runs: Vec<Run<'t, 'a>>) -> Vec<Cluster<'t, 'a>> {
+/// `together` tells whether one more function can use the same code as the ones before it.
+pub fn cluster<'t, 'a>(
+    runs: Vec<Run<'t, 'a>>,
+    together: &impl Fn(&[&Tree<'a>], &Tree<'a>) -> bool,
+) -> Vec<Cluster<'t, 'a>> {
     let mut clusters: Vec<Cluster<'t, 'a>> = Vec::new();
     for run in runs {
         let places = vec![run.a, run.b];
@@ -165,7 +178,7 @@ pub fn cluster<'t, 'a>(runs: Vec<Run<'t, 'a>>) -> Vec<Cluster<'t, 'a>> {
         .into_iter()
         .enumerate()
         .filter(|(at, _)| !nested.contains(at))
-        .map(|(_, cluster)| cluster.settle());
+        .map(|(_, cluster)| cluster.settle(together));
     largest(outermost)
 }
 
@@ -326,17 +339,17 @@ fn judge<'t, 'a>(
     {
         return None;
     }
-    let names = |tree: &Tree<'a>, outputs: BTreeSet<u32>| -> Vec<&'a str> {
+    let names = |tree: &Tree<'a>, outputs: &BTreeSet<u32>| -> Vec<&'a str> {
         outputs
-            .into_iter()
-            .map(|local| tree.local_name(local))
+            .iter()
+            .map(|&local| tree.local_name(local))
             .collect()
     };
     let more_in_b = outputs_b.len() > outputs_a.len();
     let outputs = if more_in_b {
-        names(b, outputs_b)
+        names(b, &outputs_b)
     } else {
-        names(a, outputs_a)
+        names(a, &outputs_a)
     };
     let place = |tree: &'t Tree<'a>, part: &[NodeIndex]| {
         Some(Place {
@@ -355,8 +368,12 @@ fn judge<'t, 'a>(
         .locals
         .retain(|&(x, y)| !is_unset_at(a, place_a.first, x) && !is_unset_at(b, place_b.first, y));
     let (inputs_a, inputs_b): (Vec<u32>, Vec<u32>) = shared.locals.iter().copied().unzip();
-    if lends_twice(&place_a, &inputs_a)
-        || lends_twice(&place_b, &inputs_b)
+    if lends_twice(&place_a, &inputs_a, &outputs_a)
+        || lends_twice(&place_b, &inputs_b, &outputs_b)
+        // What the function gives back can be the guard.
+        || (outputs.is_empty()
+            && (ends_guard(a, place_a.first, place_a.last)
+                || ends_guard(b, place_b.first, place_b.last)))
         || splits_changed((a, &part_a), (b, &part_b), &shared)
     {
         return None;
@@ -444,8 +461,13 @@ fn is_unset_at(tree: &Tree<'_>, first: NodeIndex, local: u32) -> bool {
 }
 
 /// Whether the statements write to a field of a value that an input, or the loop around them,
-/// borrows from: fine in one function, but a caller cannot lend both.
-pub fn lends_twice(&Place { tree, first, last }: &Place<'_, '_>, inputs: &[u32]) -> bool {
+/// borrows from, or that the code after them uses while an output still borrows from it: fine in
+/// one function, but a caller cannot lend the value twice.
+pub fn lends_twice(
+    &Place { tree, first, last }: &Place<'_, '_>,
+    inputs: &[u32],
+    outputs: &BTreeSet<u32>,
+) -> bool {
     let written: BTreeSet<u32> = (first..tree.end(last))
         .filter(|&at| tree.kind(at) == CodeKind::Field && tree.is_written(at))
         .filter_map(|at| tree.base_local(at))
@@ -460,13 +482,22 @@ pub fn lends_twice(&Place { tree, first, last }: &Place<'_, '_>, inputs: &[u32])
         .filter(|&source| may_borrow(tree.ty_text(source)));
     loops.any(|source| written.iter().any(|&owner| uses(source, owner)))
         || written.iter().any(|&owner| {
-            inputs.iter().any(|&input| {
-                input != owner
-                    && may_borrow(tree.local_type(input))
-                    && tree
-                        .source_of(input)
-                        .is_some_and(|source| uses(source, owner))
-            })
+            let borrows = |local: u32| {
+                local != owner
+                    && may_borrow(tree.local_type(local))
+                    && (tree.source_of(local)).is_some_and(|source| uses(source, owner))
+            };
+            let used_later = |local: u32| {
+                (tree.end(last)..tree.all().end).filter(move |&at| {
+                    tree.kind(at) == CodeKind::Local && tree.local(at) == Some(local)
+                })
+            };
+            let is_lent_on = |output: u32| {
+                let (again, end) = (used_later(owner).next(), used_later(output).next_back());
+                borrows(output) && again.is_some() && again < end
+            };
+            inputs.iter().any(|&input| borrows(input))
+                || outputs.iter().any(|&output| is_lent_on(output))
         })
 }
 
@@ -506,9 +537,17 @@ fn borrows_inside(tree: &Tree<'_>, part: &[NodeIndex], local: u32) -> bool {
             let sources: Vec<NodeIndex> = if binds(statement, local) {
                 vec![statement]
             } else {
-                assigned(tree, &[statement])
-                    .filter(|&(target, _)| target == local)
-                    .map(|(_, at)| at)
+                // Also `list.push(..)`.
+                tree.within(statement)
+                    .filter(|&at| tree.local(at) == Some(local) && tree.is_written(at))
+                    .filter_map(|at| {
+                        tree.ancestors(at).find(|&above| {
+                            matches!(
+                                tree.kind(above),
+                                CodeKind::Assign | CodeKind::AssignOp | CodeKind::Call
+                            )
+                        })
+                    })
                     .collect()
             };
             for at in sources.iter().flat_map(|&source| tree.within(source)) {

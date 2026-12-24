@@ -223,6 +223,9 @@ fn repeated_logic_knows_when_the_order_counts() {
             "order::args::show<-order::args::show_wide",
             "order::args::steps_f,order::args::steps_g",
             "order::args::weigh_named,order::args::weigh_written",
+            "order::calls::c02,order::calls::c03,order::calls::times",
+            "order::calls::c04,order::calls::maybe",
+            "order::calls::maybe<-order::calls::c05",
             "order::calls::two<-order::calls::c06",
             "order::dispatch::<Loud as Pack>::full,order::dispatch::Own::title,order::dispatch::Pack::shout,order::dispatch::title_gen,order::dispatch::title_of",
             "order::dispatch::Pack::full<-order::dispatch::<Again as Pack>::full",
@@ -332,6 +335,111 @@ fn repeated_logic_writes_out_the_calls_it_is_sure_of() {
     assert_eq!(
         fix("order::args::both_doubled,order::args::both_moved"),
         "write the code once, as a function in `order::args` with a function or closure for `(x * 2).pow(2)` / `x.rotate_left(3)`, and call it from both"
+    );
+}
+
+/// Each module has functions that look alike, where a shared one would not compile or do something
+/// else; what is found is what one function can serve.
+#[test]
+fn repeated_logic_offers_only_what_compiles() {
+    let root = workspace("repeated_logic_limits", None);
+    let copies = reports(root.clone(), "duplicate-body");
+    assert_eq!(
+        keys_of(&copies),
+        BTreeSet::from([
+            "limits::groups::two_cfgs::a1,limits::groups::two_cfgs::a2",
+            "limits::groups::two_cfgs::b1,limits::groups::two_cfgs::b2",
+        ])
+    );
+    let found = reports(root, "repeated-logic");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            "limits::groups::expression::f1,limits::groups::expression::f2",
+            "limits::groups::name::f1,limits::groups::name::f2",
+            "limits::groups::one_async::a_async,limits::groups::one_async::b_async",
+            "limits::groups::order_of_params::f1,limits::groups::order_of_params::f2",
+            "limits::groups::range::char_a,limits::groups::range::char_b",
+            "limits::groups::range::char_a,limits::groups::range::classify_a",
+            "limits::groups::range::classify_a,limits::groups::range::classify_b",
+            "limits::groups::range::ptr_a,limits::groups::range::ptr_b",
+            "limits::groups::receiver::Post::first_long<-limits::groups::receiver::shout",
+            "limits::groups::twice::block_a,limits::groups::twice::block_b",
+            "limits::groups::twice::fam1,limits::groups::twice::fam2,limits::groups::twice::fam3",
+            "limits::groups::versions::raw::parse,limits::groups::versions::v1::parse",
+            "limits::order::chain::f1,limits::order::chain::f2",
+            "limits::order::let_else::f1,limits::order::let_else::f2",
+            "limits::values::each_round::fill_a,limits::values::each_round::fill_b",
+            "limits::values::pushed::alpha,limits::values::pushed::beta",
+            "limits::values::stale::run_a,limits::values::stale::run_b",
+            "limits::values::two_types::publish,limits::values::two_types::slug_owned",
+        ])
+    );
+    let fix = |key: &str| report(&found, key).fix.as_str();
+    assert_eq!(
+        fix("limits::groups::receiver::Post::first_long<-limits::groups::receiver::shout"),
+        "call `(*p).first_long(least)`"
+    );
+    for (key, part) in [
+        (
+            "limits::groups::twice::block_a,limits::groups::twice::block_b",
+            "takes `limit`, `bonus`",
+        ),
+        (
+            "limits::groups::range::classify_a,limits::groups::range::classify_b",
+            "`0..=9 => out += 7`",
+        ),
+        (
+            "limits::values::two_types::publish,limits::values::two_types::slug_owned",
+            "a `&str` for `title`",
+        ),
+        (
+            "limits::values::each_round::fill_a,limits::values::each_round::fill_b",
+            "a function or closure for `Token(1)`",
+        ),
+        (
+            "limits::values::stale::run_a,limits::values::stale::run_b",
+            "a function or closure for `p.a`",
+        ),
+    ] {
+        assert!(fix(key).contains(part), "{}", fix(key));
+    }
+}
+
+/// Who can call whom: over packages, targets, `cfg`s, and methods of other types.
+#[test]
+fn clones_name_only_functions_in_reach() {
+    let root = workspace("repeated_logic_reach", None);
+    let copies = reports(root.clone(), "duplicate-body");
+    assert_eq!(
+        keys_of(&copies),
+        BTreeSet::from([
+            "app::<Local as Work>::run,dep::<Secret as Work>::run",
+            "app::Local::count,dep::Secret::count",
+            "app::build-script:build_script_build::split_env,dep::split_items",
+            "app::compute,dep::compute",
+            "app::norm,macros::norm",
+        ])
+    );
+    // None of the copies in `dep` or `macros` can stand in for the one in `app`.
+    for diagnostic in &copies {
+        assert!(
+            diagnostic
+                .fix
+                .contains("in a crate that all of their packages can depend on"),
+            "{}",
+            diagnostic.fix
+        );
+    }
+    assert_eq!(
+        keys_of(&reports(root, "repeated-logic")),
+        BTreeSet::from([
+            // Two pairs: no crate has both `dep` and `other` below it.
+            "app::calc,dep::calc",
+            "app::calc,other::calc",
+            // Only a function without the feature of `dep` would do.
+            "app::starts,dep::with_tls",
+        ])
     );
 }
 

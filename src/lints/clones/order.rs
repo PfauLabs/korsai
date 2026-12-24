@@ -134,11 +134,28 @@ pub fn habits<'a>(trees: &[&Tree<'a>]) -> Habits<'a> {
         .map(|tree| made_type(tree.ty_text(ROOT)))
         .collect();
     Habits {
-        plain: labels.difference(&acting).copied().collect(),
+        plain: trees
+            .iter()
+            .filter(|tree| !acting.contains(&tree.token))
+            .map(|tree| tree.label_text(tree.token))
+            .collect(),
         timing: spread(timing),
         panicking: spread(panicking),
+        copies: trees.iter().flat_map(|tree| copied_types(tree)).collect(),
         busy,
     }
+}
+
+fn copied_types<'t, 'a>(tree: &'t Tree<'a>) -> impl Iterator<Item = &'a str> + 't {
+    let is_behind = |&at: &NodeIndex| {
+        let is_part = matches!(tree.kind(at), CodeKind::Field | CodeKind::Index);
+        let base = tree.base_local(at);
+        (is_part || tree.is_deref(at))
+            && base.is_some_and(|local| tree.local_type(local).starts_with('&'))
+    };
+    let places = tree.all().filter(is_behind);
+    let copied = places.filter(|&at| tree.is_moved(at) && !tree.ty_text(at).contains("&mut"));
+    copied.map(|at| tree.ty_text(at))
 }
 
 /// Whether the code only computes a value from locals and constants: run twice, or never, it
@@ -159,7 +176,14 @@ fn is_quiet_at(tree: &Tree<'_>, at: NodeIndex, whole: NodeIndex) -> bool {
                 .any(|start| text.starts_with(start))
         }
         // It runs when something calls it.
-        CodeKind::Local => !tree.ty_text(at).contains("{closure"),
+        CodeKind::Local | CodeKind::Field | CodeKind::Index => {
+            let ty = tree.ty_text(at);
+            !(ty.contains("{closure") || ty.contains("fn(") || hands_on(tree, at))
+        }
+        CodeKind::FunctionPath => {
+            let text = tree.text(at);
+            tree.is_plain(at) || PLAIN.iter().any(|start| text.starts_with(start))
+        }
         CodeKind::Constant => !["Cell", "Atomic", "Mutex", "RwLock", "Lock", "Once"]
             .iter()
             .any(|name| tree.ty_text(at).contains(name)),
@@ -229,6 +253,11 @@ fn is_plain_call(tree: &Tree<'_>, call: NodeIndex) -> bool {
             .kids(call)
             .iter()
             .all(|&kid| tree.kind(kid) == CodeKind::Closure || is_known(tree.ty_text(kid)))
+}
+
+/// Whether the code can run at any time, or never, and nobody would know.
+pub fn is_harmless(tree: &Tree<'_>, index: NodeIndex) -> bool {
+    only_reads(tree, index) && !may_panic(tree, index)
 }
 
 /// Whether the code may stop the function by a panic, overflows aside.
@@ -338,6 +367,29 @@ pub fn is_used_after(tree: &Tree<'_>, first: NodeIndex, end: NodeIndex, local: u
         })
 }
 
+/// Whether a function with the statements from `first` to `last` would end a lock guard or the
+/// like before code that runs while it lives now.
+pub fn ends_guard(tree: &Tree<'_>, first: NodeIndex, last: NodeIndex) -> bool {
+    let end = tree.end(last);
+    let around = tree.kids(tree.parent(first));
+    let is_kept = |local: u32| {
+        !is_used_after(tree, first, end, local)
+            && !(first..end).any(|at| tree.local(at) == Some(local) && tree.is_moved(at))
+    };
+    let is_guard = |&at: &NodeIndex| {
+        let (pattern, text) = (tree.kids(at).first().copied(), tree.text(at));
+        // `lock().unwrap()` has another guard on the way, and a plain value of it is none.
+        let holds = |local| {
+            text == DROPS_VALUE || (text == DROPS_TEMPORARY && may_borrow(tree.local_type(local)))
+        };
+        (first..end).contains(&at)
+            && tree.kind(at) == CodeKind::Let
+            && pattern
+                .is_some_and(|names| tree.binds(names).any(|name| holds(name) && is_kept(name)))
+    };
+    (around.iter()).any(|&at| at >= end && !only_reads(tree, at)) && around.iter().any(is_guard)
+}
+
 /// Whether the place is a `&mut`, or holds one, that something else gets.
 fn hands_on(tree: &Tree<'_>, place: NodeIndex) -> bool {
     tree.ty_text(place).contains("&mut")
@@ -362,9 +414,7 @@ pub fn can_swap(tree: &Tree<'_>, x: NodeIndex, y: NodeIndex) -> bool {
         tree.uses(by).any(|local| bound.contains(&local))
     };
     let passes = |reader: NodeIndex, other: NodeIndex| {
-        only_reads(tree, reader)
-            && !may_panic(tree, reader)
-            && are_apart(tree, reader, &changed_parts(tree, other))
+        is_harmless(tree, reader) && are_apart(tree, reader, &changed_parts(tree, other))
     };
     // What a clock is there to measure must stay on its side.
     let times = |clock: NodeIndex, other: NodeIndex| {
@@ -407,8 +457,7 @@ fn reads_clock(tree: &Tree<'_>, index: NodeIndex) -> bool {
 /// function gets: nothing can change what it reads.
 pub fn is_fixed(tree: &Tree<'_>, index: NodeIndex) -> bool {
     let is_open = |local: u32| tree.local_type(local).contains("&mut");
-    only_reads(tree, index)
-        && !may_panic(tree, index)
+    is_harmless(tree, index)
         && !tree.uses(index).any(is_open)
         && are_apart(tree, index, &changed_parts(tree, tree.body()))
 }
@@ -480,8 +529,18 @@ pub fn run_between(tree: &Tree<'_>, from: NodeIndex, at: NodeIndex) -> Vec<NodeI
 /// starts a statement or expression around it or before it. A name that a `let` between them
 /// gives has to be computed there too.
 pub fn can_run_at(tree: &Tree<'_>, from: NodeIndex, at: NodeIndex) -> bool {
+    runs_at(tree, from, at, &mut BTreeSet::new())
+}
+
+/// [`can_run_at`]; the `seen` names are looked at already.
+fn runs_at(
+    tree: &Tree<'_>,
+    from: NodeIndex,
+    at: NodeIndex,
+    seen: &mut BTreeSet<NodeIndex>,
+) -> bool {
     let names_used: BTreeSet<u32> = tree.uses(at).collect();
-    let reads = only_reads(tree, at) && !may_panic(tree, at);
+    let reads = is_harmless(tree, at);
     let is_name = |statement: NodeIndex| {
         tree.kind(statement) == CodeKind::Let
             && tree
@@ -506,9 +565,9 @@ pub fn can_run_at(tree: &Tree<'_>, from: NodeIndex, at: NodeIndex) -> bool {
     };
     is_kept
         && names.into_iter().all(|statement| {
-            tree.kids(statement)
-                .last()
-                .is_some_and(|&value| can_run_at(tree, from, value))
+            !seen.insert(statement)
+                || (tree.kids(statement).last())
+                    .is_some_and(|&value| runs_at(tree, from, value, seen))
         })
 }
 
@@ -518,7 +577,7 @@ pub fn can_stand_at(tree: &Tree<'_>, statement: NodeIndex, used_at: NodeIndex) -
     let Some(&value) = tree.kids(statement).last() else {
         return false;
     };
-    let reads = only_reads(tree, value) && !may_panic(tree, value);
+    let reads = is_harmless(tree, value) && tree.text(statement).is_empty();
     // It would be dropped at the end of the statement, not of the block; what a call takes
     // is the call's to drop.
     let is_taken = || {
@@ -557,6 +616,7 @@ pub fn runs_with(tree: &Tree<'_>, first: NodeIndex, inner: NodeIndex, acts: bool
             CodeKind::Loop | CodeKind::While | CodeKind::Closure => true,
             CodeKind::For => tree.kids(above).get(1) != Some(&below),
             CodeKind::If | CodeKind::Match => acts && !is_first,
+            CodeKind::LetElse => acts && tree.kids(above).get(2) == Some(&below),
             CodeKind::Binary => acts && !is_first && matches!(tree.text(above), "&&" | "||"),
             _ => false,
         };

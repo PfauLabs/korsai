@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::names::{is_method, may_borrow};
+use super::names::{is_copy, is_method, may_borrow};
 use crate::facts::{Code, CodeBase, ItemId};
 use crate::wire::{CodeFlags, CodeKind, SILENT_BORROW, StableHash, StatementAt};
 
@@ -127,12 +127,14 @@ fn is_expression(kind: CodeKind) -> bool {
 /// What calls of the workspace's own functions do besides giving a value, found in their code.
 #[derive(Debug, Default)]
 pub struct Habits<'a> {
-    /// The labels of calls that only compute a value.
-    pub plain: FxHashSet<u32>,
+    /// The paths of functions that only compute a value.
+    pub plain: FxHashSet<&'a str>,
     /// The labels of calls that read a clock.
     pub timing: FxHashSet<u32>,
     /// The labels of calls that may panic.
     pub panicking: FxHashSet<u32>,
+    /// The types that code takes by value from behind a `&`, which only `Copy` allows.
+    pub copies: FxHashSet<&'a str>,
     /// The types that a hand-written `From`, `Default` or `FromStr` with an effect makes.
     pub busy: FxHashSet<&'a str>,
 }
@@ -184,9 +186,9 @@ impl<'a> Tree<'a> {
         self.habits = Rc::clone(habits);
     }
 
-    /// Whether the function that is called there is known to only compute a value.
+    /// Whether the function that is called or named there is known to only compute a value.
     pub fn is_plain(&self, call: NodeIndex) -> bool {
-        self.habits.plain.contains(&self.label(call))
+        self.habits.plain.contains(self.text(call))
     }
 
     /// Whether the function that is called there is known to read a clock.
@@ -197,6 +199,11 @@ impl<'a> Tree<'a> {
     /// Whether the function that is called there is known to panic at times.
     pub fn is_panicking(&self, call: NodeIndex) -> bool {
         self.habits.panicking.contains(&self.label(call))
+    }
+
+    /// Whether the type is known to be `Copy`.
+    pub fn is_copy(&self, ty: &str) -> bool {
+        is_copy(ty) || self.habits.copies.contains(ty)
     }
 
     /// Whether the workspace makes values of the type `ty` in a way that does more.
@@ -481,6 +488,7 @@ impl<'a> Tree<'a> {
             let is_first = self.kids(above).first() == Some(&part);
             match self.kind(above) {
                 CodeKind::Field | CodeKind::Index if is_first => part = above,
+                CodeKind::Unary if is_owned && self.is_deref(above) => part = above,
                 CodeKind::Borrow => return is_owned || self.text(above) != SILENT_BORROW,
                 CodeKind::Call => {
                     return is_owned
@@ -511,6 +519,28 @@ impl<'a> Tree<'a> {
             }
         }
         false
+    }
+
+    /// Whether the code around the place takes the value, and does not only look at it.
+    pub fn is_moved(&self, place: NodeIndex) -> bool {
+        let above = self.parent(place);
+        let is_first = self.kids(above).first() == Some(&place);
+        match self.kind(above) {
+            CodeKind::Call => !(is_first && is_method(self.text(above))),
+            CodeKind::CallValue | CodeKind::Assign => !is_first,
+            // A pattern may only borrow its parts.
+            CodeKind::Let => (self.kids(above).first())
+                .and_then(|&pattern| self.only_kid(pattern))
+                .is_some_and(|name| self.kind(name) == CodeKind::Binding),
+            CodeKind::Build
+            | CodeKind::FieldInit
+            | CodeKind::Return
+            | CodeKind::Sequence
+            | CodeKind::Try
+            | CodeKind::Await => true,
+            CodeKind::Block => self.kids(above).last() == Some(&place),
+            _ => false,
+        }
     }
 
     /// Whether the code awaits something outside a future of its own.
@@ -544,11 +574,13 @@ impl<'a> Tree<'a> {
     ) -> bool {
         let loops = match self.kind(index) {
             CodeKind::Return | CodeKind::Try if leaves(index) => return true,
-            CodeKind::Break | CodeKind::Continue => {
-                return self
+            CodeKind::Break | CodeKind::Continue
+                if self
                     .text(index)
                     .parse::<usize>()
-                    .map_or(true, |depth| depth >= loops);
+                    .map_or(true, |depth| depth >= loops) =>
+            {
+                return true;
             }
             CodeKind::Closure => return false,
             CodeKind::Loop | CodeKind::While | CodeKind::For => loops + 1,
@@ -556,7 +588,12 @@ impl<'a> Tree<'a> {
         };
         self.kids(index)
             .into_iter()
-            .any(|kid| self.jumps_out(kid, loops, leaves))
+            .enumerate()
+            .any(|(place, kid)| {
+                // What a `for` goes over is not in the loop yet.
+                let is_before = self.kind(index) == CodeKind::For && place == 1;
+                self.jumps_out(kid, loops - usize::from(is_before), leaves)
+            })
     }
 
     /// Whether a function with a copy of the code would do something else: it names an item
@@ -635,11 +672,6 @@ impl<'a> Tree<'a> {
     /// The code under `cfg`s inside the function, which the tree may lack a part of.
     pub fn inner_gate(&self) -> Option<&'a str> {
         self.context("cfg inside").next()
-    }
-
-    /// Whether both are written in one library, binary or build script.
-    pub fn is_in_target_of(&self, other: &Self) -> bool {
-        self.code.target == other.code.target
     }
 
     /// Whether this function is there in every build that has the other.

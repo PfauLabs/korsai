@@ -3,12 +3,14 @@
 use rustc_hash::FxHashMap;
 
 use super::program::ItemId;
-use crate::wire::{CodeFlags, CodeKind, CodeNode, RawCode, RawCodeLabel, StatementAt};
+use crate::wire::{CodeFlags, CodeKind, CodeNode, RawCode, RawCodeLabel, StatementAt, TargetKind};
 
 #[derive(Debug, Default)]
 pub struct CodeBase {
     pub labels: Vec<RawCodeLabel>,
     pub codes: Vec<Code>,
+    /// The place of each function in `codes`.
+    places: FxHashMap<ItemId, usize>,
     ids: FxHashMap<RawCodeLabel, u32>,
 }
 
@@ -18,7 +20,7 @@ pub struct Code {
     pub item: ItemId,
     pub flags: CodeFlags,
     /// The compiled target that it is written in, by the place of its facts in the list.
-    pub target: usize,
+    pub target: (usize, TargetKind),
     pub token: u32,
     pub context: Vec<u32>,
     pub nodes: Vec<CodeNode>,
@@ -30,6 +32,10 @@ impl CodeBase {
         self.labels
             .get(label as usize)
             .map_or(CodeKind::Other, |label| label.0)
+    }
+
+    pub fn of(&self, item: ItemId) -> Option<&Code> {
+        self.codes.get(*self.places.get(&item)?)
     }
 
     pub fn text(&self, label: u32) -> &str {
@@ -55,7 +61,13 @@ impl CodeBase {
     }
 
     /// Adds a function, unless a label or a size in it is out of range.
-    pub(super) fn add(&mut self, item: ItemId, target: usize, raw: &RawCode, ids: &[u32]) {
+    pub(super) fn add(
+        &mut self,
+        item: ItemId,
+        target: (usize, TargetKind),
+        raw: &RawCode,
+        ids: &[u32],
+    ) {
         let id = |label: u32| ids.get(label as usize).copied();
         let count = raw.nodes.0.len();
         let nodes: Option<Vec<CodeNode>> = raw
@@ -76,6 +88,7 @@ impl CodeBase {
         let (Some(nodes), Some(token)) = (nodes, id(raw.token)) else {
             return;
         };
+        self.places.insert(item, self.codes.len());
         self.codes.push(Code {
             item,
             flags: raw.flags,

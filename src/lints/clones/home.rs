@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::facts::{ItemFlags, ItemId, NodeId, Program};
+use crate::facts::{ItemId, NodeId, Program};
+use crate::wire::TargetKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Home {
@@ -33,10 +34,11 @@ pub fn closest_for(program: &Program, items: &[ItemId], needed: &BTreeSet<NodeId
         return Some(Home::Type(parent));
     }
     let packages = packages(program, items);
+    let has_script = items.iter().any(|&item| is_build_script(program, item));
+    if (has_script || packages.len() == 1) && !one_target(program, items) {
+        return None;
+    }
     if packages.len() == 1 {
-        if !one_target(program, items) {
-            return None;
-        }
         let common = items
             .iter()
             .filter_map(|&item| program.item(item).map(|item| item.owner))
@@ -57,11 +59,11 @@ pub fn closest_for(program: &Program, items: &[ItemId], needed: &BTreeSet<NodeId
     packages
         .iter()
         .copied()
-        .find(|package| shared.contains(package))
+        .find(|package| shared.contains(package) && !program.macro_packages.contains(package))
         .or_else(|| {
             let can_name = |&package: &NodeId| {
                 let known = program.dependencies(package);
-                exports_code(program, package)
+                !program.macro_packages.contains(&package)
                     && needed
                         .iter()
                         .all(|other| *other == package || known.contains(other))
@@ -88,15 +90,38 @@ pub fn packages(program: &Program, items: &[ItemId]) -> BTreeSet<NodeId> {
         .collect()
 }
 
-/// Whether other packages can use a function of the package; the ones with procedural macros
-/// export nothing else.
-fn exports_code(program: &Program, package: NodeId) -> bool {
-    program.items.iter().any(|item| {
-        item.in_lib
-            && item.flags.contains(ItemFlags::EXPORTED)
-            && !item.flags.contains(ItemFlags::ENTRY_OR_FFI)
-            && program.tree.package_of(item.owner) == Some(package)
-    })
+fn is_build_script(program: &Program, item: ItemId) -> bool {
+    let code = program.code.of(item);
+    code.is_some_and(|code| code.target.1 == TargetKind::BuildScript)
+}
+
+/// Whether both are written in one library, binary or build script.
+pub fn in_one_target(program: &Program, a: ItemId, b: ItemId) -> bool {
+    let target = |item| program.code.of(item).map(|code| code.target);
+    target(a) == target(b)
+}
+
+/// Whether the code of `from` can call the function `to`, once `to` is visible there: it is in the
+/// same target or in a library that `from` can use, and in every build that has `from`.
+pub fn can_call(program: &Program, from: ItemId, to: ItemId) -> bool {
+    let (Some(home), Some(away)) = (package(program, to), package(program, from)) else {
+        return false;
+    };
+    let gates = |item| -> BTreeSet<&str> {
+        let context = program.code.of(item).map_or(&[][..], |code| &code.context);
+        let texts = context.iter().map(|&label| program.code.text(label));
+        texts.filter(|text| text.starts_with("cfg(")).collect()
+    };
+    let known = gates(from);
+    // A feature of one package says nothing about one of another.
+    let is_there = |gate: &str| known.contains(gate) && (home == away || !gate.contains("feature"));
+    let is_reached = in_one_target(program, from, to)
+        // What a build script depends on is not in the facts.
+        || (!is_build_script(program, from)
+            && !program.macro_packages.contains(&home)
+            && program.item(to).is_some_and(|item| item.in_lib)
+            && (home == away || program.dependencies(away).contains(&home)));
+    is_reached && gates(to).into_iter().all(is_there)
 }
 
 /// Whether the functions of one package can call one another: a binary can use the library
@@ -114,14 +139,10 @@ fn one_target(program: &Program, items: &[ItemId]) -> bool {
             })
         })
         .collect();
-    targets.len() == 1
-        || (items
-            .iter()
-            .any(|&item| program.item(item).is_some_and(|item| item.in_lib))
-            && !targets.iter().flatten().any(|&target| {
-                program
-                    .tree
-                    .node(target)
-                    .is_some_and(|node| node.name.starts_with("build-script:"))
-            }))
+    let in_lib = |&item: &ItemId| program.item(item).is_some_and(|item| item.in_lib);
+    if items.iter().any(|&item| is_build_script(program, item)) {
+        items.is_sorted_by(|&a, &b| in_one_target(program, a, b))
+    } else {
+        targets.len() == 1 || items.iter().any(in_lib)
+    }
 }

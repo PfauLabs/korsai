@@ -97,6 +97,7 @@ type Neighbours<'t, 'a> = BTreeMap<&'t Tree<'a>, BTreeSet<&'t Tree<'a>>>;
 pub fn find<'t, 'a>(
     trees: &[Tree<'a>],
     pairs: &[(&'t Tree<'a>, &'t Tree<'a>)],
+    together: &impl Fn(&[&Tree<'a>], &Tree<'a>) -> bool,
 ) -> Vec<Family<'t, 'a>> {
     let mut near: Neighbours<'t, 'a> = BTreeMap::new();
     for &(a, b) in pairs {
@@ -127,7 +128,7 @@ pub fn find<'t, 'a>(
             .collect();
         let best = centers
             .iter()
-            .filter_map(|center| gather(center, &connected(&near, &left, center)))
+            .filter_map(|center| gather(center, &connected(&near, &left, center), together))
             .filter(|family| !already_delegates(&tokens, family))
             .min_by_key(|family| (Reverse(family.others.len()), total_cost(&family.params)));
         if let Some(family) = best {
@@ -161,7 +162,11 @@ fn connected<'t, 'a>(
 }
 
 /// The center with as many of `others` as one parameter list can serve.
-fn gather<'t, 'a>(center: &'t Tree<'a>, others: &BTreeSet<&'t Tree<'a>>) -> Option<Family<'t, 'a>> {
+fn gather<'t, 'a>(
+    center: &'t Tree<'a>,
+    others: &BTreeSet<&'t Tree<'a>>,
+    together: &impl Fn(&[&Tree<'a>], &Tree<'a>) -> bool,
+) -> Option<Family<'t, 'a>> {
     let mut candidates: Vec<(&Tree<'_>, Likeness)> = others
         .iter()
         .filter_map(|&other| Some((other, likeness(center, other)?)))
@@ -176,7 +181,9 @@ fn gather<'t, 'a>(center: &'t Tree<'a>, others: &BTreeSet<&'t Tree<'a>>) -> Opti
     let inputs = center.used_params();
     let mut order = Orders::default();
     for (tree, likeness) in candidates {
-        if !order.admits(likeness.is_reordered, &likeness.params) {
+        if !order.admits(likeness.is_reordered, &likeness.params)
+            || !together(&family.trees(), tree)
+        {
             continue;
         }
         let params = with_params(&family.params, &likeness.params);

@@ -84,12 +84,12 @@ mod calls_other {
         let mut sum = 0_u32;
         for item in items {
             if *item > 10 {
-                sum = sum.wrapping_add(weigh(*item) / 2);
+                sum = sum.wrapping_add(weigh(*item));
             } else {
                 sum ^= item;
             }
         }
-        sum + 1
+        sum
     }
 }
 
@@ -221,8 +221,8 @@ fn sum_or(path: &str, name: &str) -> Result<u32, ErrorOfOther> {
     Ok(total)
 }
 
-// A variant for each set of features.
-#[cfg(feature = "fast")]
+// A variant for each set of features: neither is there whenever the other is.
+#[cfg(not(feature = "fast"))]
 #[allow(dead_code)]
 fn hash_fast(data: &[u8]) -> u64 {
     let mut hash = 14_695_981_039_346_656_037_u64;
@@ -503,11 +503,11 @@ struct Format {
 
 impl Format {
     fn has_extras(&self) -> bool {
-        (self.major, self.minor) >= (1, 1)
+        self.major >= 2 && self.minor >= 1
     }
 
     fn sorts_groups(&self) -> bool {
-        (self.major, self.minor) >= (1, 1)
+        self.major >= 2 && self.minor >= 1
     }
 }
 

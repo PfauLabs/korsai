@@ -110,7 +110,7 @@ pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
         // that the others are told to call.
         let mut kept = BTreeMap::new();
         for class in classes {
-            let class = Copies::new(class, &by_item);
+            let class = Copies::new(program, class, &by_item);
             if let Some(original) = duplicates::original(program, &class) {
                 kept.insert(original, class.items);
             }
@@ -168,10 +168,13 @@ struct Copies {
     /// Those that take every type which the others take; all of them when their bounds are the
     /// same, none when each asks for something else.
     widest: Vec<ItemId>,
+    /// A call of one can stand for a call of another: no trait asks for them, and none needs a
+    /// `self` of another type that it does not even use.
+    are_free: bool,
 }
 
 impl Copies {
-    fn new(items: Vec<ItemId>, by_item: &BTreeMap<ItemId, &Tree<'_>>) -> Self {
+    fn new(program: &Program, items: Vec<ItemId>, by_item: &BTreeMap<ItemId, &Tree<'_>>) -> Self {
         let bounds = |item: &ItemId| {
             by_item
                 .get(item)
@@ -182,7 +185,22 @@ impl Copies {
             items.iter().all(|other| own.is_subset(&bounds(other)))
         };
         let widest = items.iter().filter(is_widest).copied().collect();
-        Self { items, widest }
+        let trees: Vec<&Tree<'_>> = (items.iter())
+            .filter_map(|item| by_item.get(item).copied())
+            .collect();
+        let owners: BTreeSet<Option<ItemId>> = (items.iter())
+            .filter_map(|&item| program.item(item).map(|item| item.parent))
+            .collect();
+        let are_free = !trees.iter().any(|tree| {
+            is_default(program, tree.item)
+                || tree.flags.contains(CodeFlags::TRAIT_IMPL)
+                || (owners.len() > 1 && dispatch::ignores_self(tree))
+        });
+        Self {
+            items,
+            widest,
+            are_free,
+        }
     }
 }
 
@@ -202,10 +220,6 @@ fn copies(
     let tree_of = |class: &[ItemId]| by_item.get(class.first()?).copied();
     classes
         .iter()
-        .filter(|class| {
-            let is_far = packages(program, class).len() > 1;
-            tree_of(class).is_some_and(|tree| is_copy_worth_it(tree, is_far))
-        })
         .map(|class| {
             let mut class = class.clone();
             class.retain(|&item| !is_entry(item));
@@ -217,10 +231,12 @@ fn copies(
             class
         })
         .filter(|class| {
+            let is_far = packages(program, class).len() > 1;
             class.len() > 1
-                && (packages(program, class).len() > 1 || home::closest(program, class).is_some())
+                && (is_far || home::closest(program, class).is_some())
+                && is_copy_worth_it(by_item, class, is_far)
         })
-        .map(|items| Copies::new(items, by_item))
+        .map(|items| Copies::new(program, items, by_item))
         .collect()
 }
 
@@ -231,15 +247,22 @@ fn states_a_value(tree: &Tree<'_>) -> bool {
         && (tree.has_setting() || !tree.has(ROOT, CodeKind::Call))
 }
 
-fn is_copy_worth_it(tree: &Tree<'_>, is_far: bool) -> bool {
-    let (size, logic) = if tree.flags.contains(CodeFlags::TRAIT_IMPL) {
+fn is_copy_worth_it(by_item: &BTreeMap<ItemId, &Tree<'_>>, class: &[ItemId], is_far: bool) -> bool {
+    let trees: Vec<&Tree<'_>> = class
+        .iter()
+        .filter_map(|item| by_item.get(item).copied())
+        .collect();
+    let is_in_impl = |tree: &&Tree<'_>| tree.flags.contains(CodeFlags::TRAIT_IMPL);
+    let (size, logic) = if trees.iter().all(is_in_impl) {
         (MIN_TRAIT_COPY, MIN_TRAIT_COPY_LOGIC)
     } else if is_far {
         (MIN_FAR_COPY, 0)
     } else {
         (MIN_COPY, MIN_COPY_LOGIC)
     };
-    tree.size(ROOT) >= size && tree.logic(ROOT) >= logic
+    trees
+        .first()
+        .is_some_and(|tree| tree.size(ROOT) >= size && tree.logic(ROOT) >= logic)
 }
 
 fn share_a_word(a: &str, b: &str) -> bool {
@@ -303,7 +326,14 @@ fn search<'t, 'a>(
             a.is_async() == b.is_async() && !a.is_statement_of_fact() && !b.is_statement_of_fact()
         })
         .collect();
-    let families = families::find(trees, &whole);
+    // Two functions that can share code with a third need not be able to share it with each other.
+    let together = |known: &[&Tree<'_>], more: &Tree<'_>| {
+        let mut items: Vec<ItemId> = known.iter().map(|tree| tree.item).collect();
+        items.push(more.item);
+        known.iter().all(|known| may_share(program, known, more))
+            && home::closest(program, &items).is_some()
+    };
+    let families = families::find(trees, &whole, &together);
     // One member of a family stands for the others.
     let represented: BTreeSet<&Tree<'_>> = families
         .iter()
@@ -324,7 +354,7 @@ fn search<'t, 'a>(
             })
             .collect(),
         families,
-        blocks: blocks::cluster(runs),
+        blocks: blocks::cluster(runs, &together),
     }
 }
 
@@ -372,21 +402,12 @@ fn are_versions(program: &Program, a: ItemId, b: ItemId) -> bool {
 }
 
 fn can_call(program: &Program, host: &Tree<'_>, helper: &Tree<'_>) -> bool {
-    let package = |tree: &Tree<'_>| home::package(program, tree.item);
-    let (Some(from), Some(to)) = (package(host), package(helper)) else {
-        return false;
-    };
-    // Only the functions of a library can be called from outside it.
-    let is_reached =
-        helper.is_in_target_of(host) || program.item(helper.item).is_some_and(|item| item.in_lib);
     // Async code can call a function that is not, if nothing in the code awaits.
     let same_kind =
         host.is_async() == helper.is_async() || (host.is_async() && !helper.awaits(helper.body()));
     same_kind
-        && is_reached
-        && helper.is_there_with(host)
         && !helper.flags.contains(CodeFlags::FOREIGN_TRAIT)
-        && (from == to || program.dependencies(from).contains(&to))
+        && home::can_call(program, host.item, helper.item)
 }
 
 /// Whether the call would need a value that something else borrows from.
@@ -397,7 +418,7 @@ fn lends_twice(host: &Tree<'_>, repeat: &Repeat<'_>) -> bool {
         last: repeat.last,
     };
     let inputs: Vec<u32> = repeat.shared.locals.iter().map(|&(ours, _)| ours).collect();
-    blocks::lends_twice(&place, &inputs)
+    blocks::lends_twice(&place, &inputs, &BTreeSet::new())
 }
 
 /// A short helper is only worth a call when it, or a copy of it, is close by.

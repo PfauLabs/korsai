@@ -8,7 +8,7 @@ use super::dispatch::{Reach, value_for_self};
 use super::duplicates::reach_note;
 use super::existing::Repeat;
 use super::families::Family;
-use super::home::{Home, closest_for, package, packages};
+use super::home::{Home, closest_for, in_one_target, packages};
 use super::names::type_parts;
 use super::params::{Need, Param};
 use super::tree::{NodeIndex, ROOT, Tree};
@@ -151,7 +151,8 @@ fn takes(param: &Param) -> String {
         Need::Value | Need::Computed => format!("a `{}` for {both}", param.ty),
         Need::Type if is_number(&param.a) => format!("a const parameter for {both}"),
         Need::Struct => format!("one type for {both}"),
-        Need::Type | Need::Arithmetic => format!("a type parameter for {both}"),
+        Need::Type => format!("a type parameter for {both}"),
+        Need::Arithmetic => format!("one type of number for {both}"),
         Need::Function => format!("a function or closure for {both}"),
         Need::Step | Need::Impossible => {
             format!("an `Option` or a closure for {both}, which one copy lacks")
@@ -212,7 +213,7 @@ pub fn of_family(program: &Program, family: &Family<'_, '_>) -> Option<Diagnosti
         })
         .collect();
     let mut evidence = vec![format!(
-        "here: {}, {} of its {} expressions are in all of them",
+        "here: {}, {} of its {} expressions are in each of the others",
         name(program, center)?,
         family.shared,
         center.size(ROOT)
@@ -225,7 +226,7 @@ pub fn of_family(program: &Program, family: &Family<'_, '_>) -> Option<Diagnosti
             differences(&member.differences)
         ));
     }
-    push_overflow(&mut evidence, family.others.len(), "function");
+    push_overflow(&mut evidence, family.others.len(), "more function");
     let but_for = if family.params.is_empty() {
         "the order of statements or operands".to_owned()
     } else {
@@ -268,7 +269,7 @@ pub fn of_repeats(program: &Program, repeats: &Repeats<'_, '_>) -> Option<Diagno
             name(program, host)?
         ));
     }
-    push_overflow(&mut evidence, more.len(), "place");
+    push_overflow(&mut evidence, more.len(), "more place");
     evidence.push(format!(
         "{}: {callee}",
         clickable(&item_location(program, helper.item)?)
@@ -351,6 +352,9 @@ fn call_text(
     }
     let codes = codes.join(", ");
     Some(match receiver {
+        Some(receiver) if receiver.starts_with(['*', '&']) => {
+            format!("`({receiver}).{}({codes})`", leaf_name(&item.name))
+        }
         Some(receiver) => format!("`{receiver}.{}({codes})`", leaf_name(&item.name)),
         None => match through {
             Some(owner) => format!("`{owner}::{}({codes})`", leaf_name(&item.name)),
@@ -364,7 +368,7 @@ fn first_steps(program: &Program, helper: &Tree<'_>, item: &Item, hosts: &[&Tree
     let abroad: Vec<ItemId> = hosts
         .iter()
         .map(|host| host.item)
-        .filter(|&host| package(program, host) != package(program, helper.item))
+        .filter(|&host| !in_one_target(program, host, helper.item))
         .collect();
     let from_abroad = if abroad.is_empty() {
         String::new()
@@ -444,19 +448,20 @@ pub fn of_block(program: &Program, cluster: &Cluster<'_, '_>) -> Option<Diagnost
             differences(&other.params)
         ));
     }
-    push_overflow(&mut evidence, cluster.others.len(), "place");
+    push_overflow(&mut evidence, cluster.others.len(), "more place");
     if cluster.more > 0 {
         evidence.push(format!(
             "they share {} too",
             counted(cluster.more, "smaller block")
         ));
     }
-    let inputs: Vec<String> = run
-        .shared
-        .locals
-        .iter()
-        .map(|&(local, _)| format!("`{}`", run.a.tree.local_name(local)))
-        .collect();
+    let (ours, theirs): (Vec<String>, Vec<String>) = (run.shared.locals.iter())
+        .map(|&(a, b)| (run.a.tree.local_name(a), run.b.tree.local_name(b)))
+        .map(|(a, b)| (format!("`{a}`"), format!("`{b}`")))
+        .unzip();
+    // One local of this copy can be two of the other.
+    let is_told_apart = ours.iter().collect::<BTreeSet<_>>().len() == ours.len();
+    let inputs = if is_told_apart { ours } else { theirs };
     let mut does = Vec::new();
     if !inputs.is_empty() {
         does.push(format!("takes {}", inputs.join(", ")));
