@@ -11,10 +11,12 @@ mod params;
 mod types;
 mod uses;
 
+use std::collections::BTreeSet;
+
 use rustc_borrowck::consumers::{ConsumerOptions, get_bodies_with_borrowck_facts};
 use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 use rustc_hir::def_id::{DefId, LocalDefId};
-use rustc_middle::mir::{Body, Location, TerminatorKind};
+use rustc_middle::mir::{Body, Local, Location, TerminatorKind};
 use rustc_middle::ty::{self, Ty, TyCtxt};
 use rustc_span::Span;
 
@@ -162,6 +164,8 @@ struct Pending<'a, 'tcx> {
     ty: Ty<'tcx>,
     uses: Uses,
     argument: Option<Argument>,
+    /// What holds the future of that call, if it is `async`.
+    future: BTreeSet<Local>,
     hand_cloned: Vec<DefId>,
     in_loop: bool,
 }
@@ -205,9 +209,9 @@ fn check_root(tcx: TyCtxt<'_>, root: LocalDefId, bodies: &Bodies, found: &mut Co
         .collect();
     for copy in pending {
         let could_borrow = (copy.uses.only_read() || copy.argument.is_some())
-            && loans
-                .get(&copy.body)
-                .is_some_and(|loans| loans.allow_reference(copy.call, copy.ty, &copy.uses.locals));
+            && loans.get(&copy.body).is_some_and(|loans| {
+                loans.allow_reference(copy.call, copy.ty, &copy.uses.locals, &copy.future)
+            });
         if let Some(argument) = copy.argument {
             if could_borrow {
                 found.forced.push(ForcedClone {
@@ -282,9 +286,20 @@ fn readable<'a, 'tcx>(
         let Some(uses) = place_uses.of_copy(body, local) else {
             continue;
         };
-        let argument = uses.only_passed().and_then(|call| {
-            params::argument(tcx, body, call, |local| uses.locals.contains(&local))
+        let passed = uses.only_passed().and_then(|call| {
+            let holds = |local| uses.locals.contains(&local);
+            Some((call, params::argument(tcx, body, call, holds)?))
         });
+        let future = match passed {
+            Some((call, argument)) if tcx.asyncness(argument.function).is_async() => {
+                params::awaited(tcx, body, place_uses, call)
+            }
+            _ => Some(BTreeSet::new()),
+        };
+        let Some(future) = future else {
+            continue;
+        };
+        let argument = passed.map(|(_, argument)| argument);
         if argument.is_none()
             && source_ty != ty
             && !types::takes_unsized(tcx, body, source_ty, place_uses, &uses)
@@ -298,6 +313,7 @@ fn readable<'a, 'tcx>(
             ty,
             uses,
             argument,
+            future,
             hand_cloned: differences.hand_cloned,
             in_loop: repeats(body, call),
         });

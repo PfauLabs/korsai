@@ -364,7 +364,8 @@ pub struct CrateFacts {
     pub needless_clones: Vec<RawNeedlessClone>,
     pub forced_clones: Vec<RawForcedClone>,
     pub read_params: Vec<RawReadParam>,
-    /// Functions used as values (`map(parse)`), whose signature their users rely on.
+    /// Functions whose signature their users rely on: used as values (`map(parse)`), or `async`
+    /// with a future that is not awaited on the spot (`spawn(read(name))`).
     pub fn_values: Vec<CanonicalKey>,
     pub new_pointers: Vec<RawNewPointer>,
     pub pointer_types: Vec<RawPointerType>,

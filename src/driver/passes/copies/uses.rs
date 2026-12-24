@@ -101,6 +101,19 @@ impl<'tcx> PlaceUses<'tcx> {
             .count()
     }
 
+    /// The parameter that `local` is, or that was moved into it.
+    pub fn moved_from(&self, body: &Body<'tcx>, local: Local) -> Option<Local> {
+        let is_param = |local: Local| (1..=body.arg_count).contains(&local.as_usize());
+        if is_param(local) {
+            return Some(local);
+        }
+        (1..=body.arg_count).map(Local::from_usize).find(|&param| {
+            self.of(param)
+                .iter()
+                .any(|site| moved_into(body, site.location) == Some(local))
+        })
+    }
+
     /// Follows the copy in `start` through moves into other locals. `None` when one of them
     /// holds other values too.
     pub fn of_copy(&self, body: &Body<'tcx>, start: Local) -> Option<Uses> {
