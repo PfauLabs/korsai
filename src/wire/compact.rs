@@ -10,9 +10,9 @@ use super::facts::{
     RawEnvGateCall, RawErrorTextCall, RawErrorTextMatch, RawErrorTextParamMatch, RawFieldRead,
     RawFile, RawForcedClone, RawForwarder, RawGenericParam, RawHeldAcrossAwait, RawImportPath,
     RawInstantiation, RawItem, RawJsonAccess, RawLayerFn, RawLayerType, RawLockSection,
-    RawLogSwallow, RawModule, RawNeedlessClone, RawPanicSite, RawReadParam, RawReexport, RawRef,
-    RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo, RawTupleIndex,
-    References, entry,
+    RawLogSwallow, RawModule, RawNeedlessClone, RawNewPointer, RawPanicSite, RawPointerType,
+    RawReadParam, RawReexport, RawRef, RawSourceErasure, RawStubFn, RawSwallowedError,
+    RawTraitImpl, RawTraitInfo, RawTupleIndex, References, entry,
 };
 use super::{
     CanonicalKey, CrateFacts, ItemFlags, RefFlags, Role, TargetKind, WireAccess, WireFieldFacts,
@@ -241,6 +241,8 @@ define_compact_crate_facts!(
     forced_clones: RawForcedClone,
     read_params: RawReadParam,
     fn_values: CanonicalKey,
+    new_pointers: RawNewPointer,
+    pointer_types: RawPointerType,
     faithful_clones: CanonicalKey,
     detached_tasks: RawDetachedTask,
     held_across_await: RawHeldAcrossAwait,

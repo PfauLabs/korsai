@@ -1,11 +1,11 @@
 mod architecture;
 mod blocking;
 mod clocks;
-mod clones;
 mod config_fields;
 mod crate_allow;
 mod duplicates;
 mod errors;
+mod ownership;
 mod panics;
 mod report;
 mod stubs;
@@ -168,10 +168,15 @@ fn collect_tasks(selected: &BTreeSet<Lint>) -> Vec<Task> {
         }));
     }
     if has(Lint::NeedlessClone) {
-        tasks.push(Task::Plain(|ctx| clones::check(ctx.program)));
+        tasks.push(Task::Plain(|ctx| ownership::clones::check(ctx.program)));
+    }
+    if has(Lint::UnsharedPointer) {
+        tasks.push(Task::Plain(|ctx| ownership::pointers::check(ctx.program)));
     }
     if has(Lint::NeedlessOwnedParam) {
-        tasks.push(Task::Plain(|ctx| clones::owned_params(ctx.program)));
+        tasks.push(Task::Plain(|ctx| {
+            ownership::clones::owned_params(ctx.program)
+        }));
     }
     if has(Lint::DetachedFallibleTask) {
         tasks.push(Task::Plain(|ctx| tasks::check(ctx.program)));

@@ -246,6 +246,9 @@ rules! {
     NeedlessOwnedParam => "needless-owned-param", Slop, OWNERSHIP,
         "Parameters that a workspace function takes by value but only reads, so that callers copy heap data to fill them.",
         "take the parameter by reference (`&str`, `&[T]`, `&T`) and drop the copies at the calls";
+    UnsharedPointer => "unshared-pointer", Slop, OWNERSHIP,
+        "`Rc` and `Arc` values that nothing in the workspace, tests included, ever gives a second owner.",
+        "hold the value itself, or a `Box` where it needs a pointer";
 }
 
 impl Lint {

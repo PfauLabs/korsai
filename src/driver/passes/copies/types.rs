@@ -75,9 +75,10 @@ pub struct Differences {
 pub fn differences<'tcx>(tcx: TyCtxt<'tcx>, env: ty::TypingEnv<'tcx>, ty: Ty<'tcx>) -> Differences {
     let mut found = Differences::default();
     let mut seen = HashSet::new();
+    let limit = crate::types::growth_limit(ty);
     let mut stack = vec![ty];
     while let Some(ty) = stack.pop() {
-        if !seen.insert(ty) {
+        if !seen.insert(ty) || crate::types::outgrows(ty, limit) {
             continue;
         }
         match ty.kind() {

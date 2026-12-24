@@ -3,12 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use super::report::{
+use crate::facts::{ForcedClone, ItemFlags, ItemId, NeedlessClone, Program};
+use crate::lints::report::{
     HELD_IN_MIND, counted, handwritten, is_production_site, item_display, item_location, legit,
     listed, push_overflow, subject,
 };
-use super::{Diagnostic, Lint, Location};
-use crate::facts::{ForcedClone, ItemFlags, ItemId, NeedlessClone, Program};
+use crate::lints::{Diagnostic, Lint, Location};
 use crate::wire::CopyUse;
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
@@ -35,7 +35,8 @@ fn report(program: &Program, site: &NeedlessClone) -> Option<Diagnostic> {
             match (&site.borrow, &site.binding) {
                 (Some(borrow), Some(name)) => format!("borrow it: `let {name} = {borrow};`"),
                 (Some(borrow), None) => format!("use `{borrow}` in place of the copy"),
-                (None, _) => "borrow the original instead of copying it".to_owned(),
+                (None, Some(name)) => format!("let `{name}` borrow the original instead"),
+                (None, None) => format!("in `{subject}`, borrow the original instead"),
             },
         ),
         CopyUse::Field { used, wasted } => {

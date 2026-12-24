@@ -6,7 +6,7 @@ use super::Merger;
 use crate::facts::program::{
     BlockingCall, BoolArg, DetachedTask, ErrorTextMatch, FileId, ForcedClone, HeldAcrossAwait,
     Item, ItemId, JsonAccess, LockSection, LogSwallow, NeedlessClone, PanicSite, ReadParam,
-    SourceErasure, StubFn, SwallowedError, TupleIndex,
+    SourceErasure, StubFn, SwallowedError, TupleIndex, UnsharedPointer,
 };
 use crate::wire::{CanonicalKey, CrateFacts, TargetKind, WireLock, WireSection};
 
@@ -24,6 +24,7 @@ impl Merger {
             .collect();
         self.merge_needless_clones(crates, &faithful);
         self.merge_owned_params(crates, &faithful);
+        self.merge_pointers(crates);
         self.merge_tasks_and_stubs(crates);
         self.merge_bool_args(crates);
         self.merge_tuple_indexes(crates);
@@ -513,6 +514,67 @@ impl Merger {
                         copied: raw.copied.clone(),
                         callee,
                         index: raw.index,
+                    });
+                }
+            }
+        }
+    }
+
+    /// The `Rc`s and `Arc`s that no crate, tests included, gives a second owner.
+    fn merge_pointers(&mut self, crates: &[CrateFacts]) {
+        let mut into: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut shared: BTreeSet<&str> = BTreeSet::new();
+        for krate in crates {
+            let package = self.package(&krate.package);
+            let external = self.program.is_external_api_package(package);
+            for pointer in &krate.pointer_types {
+                if pointer.shared || pointer.exposed && external {
+                    shared.insert(&pointer.key);
+                }
+                into.entry(&pointer.key)
+                    .or_default()
+                    .extend(pointer.becomes.iter().map(String::as_str));
+            }
+        }
+        let is_shared = |key: &str| {
+            let mut seen = BTreeSet::new();
+            let mut stack = vec![key];
+            while let Some(key) = stack.pop() {
+                if shared.contains(key) {
+                    return true;
+                }
+                if seen.insert(key) {
+                    stack.extend(into.get(key).into_iter().flatten().copied());
+                }
+            }
+            false
+        };
+        let mut seen: FxHashSet<(FileId, u32, u32)> = FxHashSet::default();
+        for krate in crates {
+            if !krate.is_production_unit() || krate.target_kind == TargetKind::Example {
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.new_pointers {
+                if is_shared(&raw.key) {
+                    continue;
+                }
+                let Some((file, holder)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if seen.insert((file, raw.line, raw.column)) {
+                    self.program.unshared_pointers.push(UnsharedPointer {
+                        file,
+                        line: raw.line,
+                        column: raw.column,
+                        end: raw.end,
+                        holder,
+                        key: raw.key.clone(),
+                        ty: raw.ty.clone(),
+                        pointee: raw.pointee.clone(),
+                        is_unsized: raw.is_unsized,
                     });
                 }
             }

@@ -26,7 +26,7 @@ pub use program::{
     GenericParam, HeldAcrossAwait, ImportPath, InstanceArg, Item, ItemFlags, ItemId, ItemKind,
     JsonAccess, LockSection, LogSwallow, LookupKind, NeedlessClone, PanicKind, PanicSite,
     ParamDecl, Program, Reexport, ReexportKind, RefFlags, Reference, SourceErasure, StubFn,
-    SwallowedError, TestInstance, TupleIndex, TyArg, Visibility, Wrapper,
+    SwallowedError, TestInstance, TupleIndex, TyArg, UnsharedPointer, Visibility, Wrapper,
 };
 pub(crate) use toolchain::rustc_path;
 pub use tree::{NodeId, NodeKind, Tree};

@@ -6,9 +6,9 @@ use crate::wire::{
     RawDetachedTask, RawDispatch, RawEnvGateCall, RawErrorTextMatch, RawFieldRead, RawFile,
     RawForcedClone, RawForwarder, RawGenericParam, RawHeldAcrossAwait, RawImportPath,
     RawInstantiation, RawItem, RawJsonAccess, RawLayerFn, RawLayerType, RawLockSection,
-    RawLogSwallow, RawModule, RawNeedlessClone, RawPanicSite, RawReadParam, RawReexport,
-    RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo, RawTupleIndex,
-    References, WireBoundKind, WireLayer, WireLock, WireSection, WireTyArg,
+    RawLogSwallow, RawModule, RawNeedlessClone, RawNewPointer, RawPanicSite, RawReadParam,
+    RawReexport, RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo,
+    RawTupleIndex, References, WireBoundKind, WireLayer, WireLock, WireSection, WireTyArg,
 };
 
 /// Where an item is defined: file and line.
@@ -443,11 +443,11 @@ impl Rekeyer<'_> {
         }
     }
 
-    fn clones(
+    fn ownership(
         &self,
         needless: &mut [RawNeedlessClone],
         forced: &mut [RawForcedClone],
-        params: &mut [RawReadParam],
+        pointers: &mut [RawNewPointer],
     ) {
         for raw in needless {
             self.site(&mut raw.module, &mut raw.holder);
@@ -458,9 +458,22 @@ impl Rekeyer<'_> {
             self.key(&mut raw.callee);
             self.keys(&mut raw.hand_cloned);
         }
+        for raw in pointers {
+            self.site(&mut raw.module, &mut raw.holder);
+        }
+    }
+
+    fn signatures(
+        &self,
+        params: &mut [RawReadParam],
+        fn_values: &mut [CanonicalKey],
+        faithful_clones: &mut [CanonicalKey],
+    ) {
         for raw in params {
             self.key(&mut raw.function);
         }
+        self.keys(fn_values);
+        self.keys(faithful_clones);
     }
 
     fn misc(
@@ -519,6 +532,8 @@ fn rekey_crate(
         forced_clones,
         read_params,
         fn_values,
+        new_pointers,
+        pointer_types: _,
         faithful_clones,
         detached_tasks,
         held_across_await,
@@ -586,9 +601,8 @@ fn rekey_crate(
         conversions,
     );
     u.misc(derive_used, json_accesses, stub_fns, body_hashes);
-    u.clones(needless_clones, forced_clones, read_params);
-    u.keys(fn_values);
-    u.keys(faithful_clones);
+    u.ownership(needless_clones, forced_clones, new_pointers);
+    u.signatures(read_params, fn_values, faithful_clones);
 }
 
 #[cfg(test)]
