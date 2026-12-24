@@ -1,5 +1,5 @@
 name: korsai
-description: Find cross-crate bugs and AI slop in a Rust workspace, with annotations on the pull request
+description: "Rust linter for whole workspaces: finds cross-crate bugs and AI slop, with annotations on the pull request"
 author: Pfau Labs
 branding:
   icon: scissors
