@@ -538,8 +538,10 @@ fn gpui_released_entities_and_background_executor() {
 /// Every `[workspace.metadata.korsai]` table that the README shows is one that korsai reads.
 #[test]
 fn readme_settings_are_accepted() {
-    let readme =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
+        .unwrap()
+        // A checkout on Windows may have other line ends.
+        .replace("\r\n", "\n");
     let settings: Vec<&str> = readme
         .split("```toml\n")
         .skip(1)
