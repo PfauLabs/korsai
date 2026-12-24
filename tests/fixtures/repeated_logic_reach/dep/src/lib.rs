@@ -10,7 +10,7 @@ pub fn split_items(input: &str) -> Vec<String> {
 }
 
 // only there on some systems
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn compute(x: i32) -> i32 {
     let a = x.wrapping_mul(3).wrapping_add(1);
     if a > 10 { a - 5 } else { a + 5 }
