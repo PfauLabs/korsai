@@ -5,8 +5,8 @@ use rustc_hash::FxHashSet;
 use super::Merger;
 use crate::facts::program::{
     BlockingCall, BoolArg, DetachedTask, ErrorTextMatch, FileId, HeldAcrossAwait, Item, ItemId,
-    JsonAccess, LockSection, LogSwallow, PanicSite, SourceErasure, StubFn, SwallowedError,
-    TupleIndex,
+    JsonAccess, LockSection, LogSwallow, NeedlessClone, PanicSite, SourceErasure, StubFn,
+    SwallowedError, TupleIndex,
 };
 use crate::wire::{CrateFacts, TargetKind, WireLock, WireSection};
 
@@ -18,6 +18,7 @@ impl Merger {
         self.merge_errors_and_blocking(crates);
         self.merge_json_accesses(crates);
         self.merge_swallows(crates);
+        self.merge_needless_clones(crates);
         self.merge_tasks_and_stubs(crates);
         self.merge_bool_args(crates);
         self.merge_tuple_indexes(crates);
@@ -416,6 +417,39 @@ impl Merger {
                         via: raw.via.clone(),
                         holds: raw.holds.clone(),
                         shape: raw.shape.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Copies in production code that a reference could replace, one per place.
+    fn merge_needless_clones(&mut self, crates: &[CrateFacts]) {
+        let mut seen: FxHashSet<(FileId, u32, u32)> = FxHashSet::default();
+        for krate in crates {
+            if !krate.is_production_unit() || krate.target_kind == TargetKind::Example {
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.needless_clones {
+                let Some((file, holder)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if seen.insert((file, raw.line, raw.column)) {
+                    self.program.needless_clones.push(NeedlessClone {
+                        file,
+                        line: raw.line,
+                        column: raw.column,
+                        end: raw.end,
+                        holder,
+                        copied: raw.copied.clone(),
+                        borrow: raw.borrow.clone(),
+                        ty: raw.ty.clone(),
+                        binding: raw.binding.clone(),
+                        usage: raw.usage.clone(),
+                        in_loop: raw.in_loop,
                     });
                 }
             }

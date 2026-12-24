@@ -20,9 +20,17 @@ use crate::collect::swallowed::SwallowedErrors;
 use crate::collect::wrappers::WrapperFns;
 use crate::files::{EditedFiles, FilePathCache, normalize_lexical, relative_path};
 use crate::keys::KeyBuilder;
+use crate::passes::copies::{self, NeedlessClone};
 use crate::walk::Walker;
 use crate::walk::scan::CrateScan;
 use crate::walk::sites::Sites;
+
+/// The compiler run that the facts are about.
+pub struct Unit<'a> {
+    pub target: &'a TargetInfo,
+    pub is_test_harness: bool,
+    pub needless_clones: Vec<NeedlessClone>,
+}
 
 pub fn extract(
     tcx: TyCtxt<'_>,
@@ -30,9 +38,13 @@ pub fn extract(
     plan: &WorkspacePlan,
     models: &ActiveModels,
     edits: EditedFiles,
-    target: &TargetInfo,
-    is_test_harness: bool,
+    unit: Unit<'_>,
 ) -> CrateFacts {
+    let Unit {
+        target,
+        is_test_harness,
+        needless_clones,
+    } = unit;
     let keys = KeyBuilder::new(tcx, plan, target);
     let paths = Rc::new(FilePathCache::new(ws_root, edits));
     let manifest_dir = plan
@@ -93,5 +105,8 @@ pub fn extract(
         target.target_kind,
         &mut facts,
     );
+    if production {
+        facts.needless_clones = copies::to_wire(tcx, &keys, &paths, needless_clones);
+    }
     facts
 }

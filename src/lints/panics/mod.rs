@@ -314,7 +314,7 @@ fn report(
         .map(|&id| item_display(program, id))
         .collect::<Option<Vec<String>>>()?;
     let holder = names.last()?.clone();
-    let root = names.first()?.clone();
+    let root = names.first()?;
     let sites = found
         .iter()
         .map(|site| Site {
@@ -384,9 +384,9 @@ fn report(
         message,
         location: summary.location,
         evidence,
-        fix: fix(&subject, &root, found, analysed.fix.as_deref()),
+        fix: fix(&subject, root, found, analysed.fix.as_deref()),
         legit_if: legit_in_index(
-            legit(Lint::PanicReachableFromPub, &legit_if(&root, found)),
+            legit(Lint::PanicReachableFromPub, &legit_if(root, found)),
             &declarations,
         ),
         declarations,
