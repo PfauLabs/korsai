@@ -65,6 +65,9 @@ pub struct Program {
     pub log_swallows: Vec<LogSwallow>,
     pub source_erasures: Vec<SourceErasure>,
     pub needless_clones: Vec<NeedlessClone>,
+    pub forced_clones: Vec<ForcedClone>,
+    /// By-value parameters that their function only reads, by function and position.
+    pub read_params: BTreeMap<(ItemId, u32), ReadParam>,
     pub detached_tasks: Vec<DetachedTask>,
     pub held_across_await: Vec<HeldAcrossAwait>,
     /// Production reads of `serde_json::Value` by literal string keys or JSON pointers.
@@ -434,6 +437,26 @@ pub struct NeedlessClone {
     pub binding: Option<String>,
     pub usage: CopyUse,
     pub in_loop: bool,
+}
+
+/// A copy that a by-value parameter asks for; fields as in `RawForcedClone`.
+#[derive(Debug, Clone)]
+pub struct ForcedClone {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    pub holder: Option<ItemId>,
+    pub copied: String,
+    pub callee: ItemId,
+    pub index: u32,
+}
+
+/// A by-value parameter that its function only reads; fields as in `RawReadParam`.
+#[derive(Debug, Clone)]
+pub struct ReadParam {
+    pub name: String,
+    pub ty: String,
+    pub borrowed: String,
 }
 
 /// A spawned task or thread with a fallible output whose handle is dropped.

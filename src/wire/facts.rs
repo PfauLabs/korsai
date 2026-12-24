@@ -756,6 +756,36 @@ pub struct RawNeedlessClone {
     pub in_loop: bool,
 }
 
+/// A copy of heap data made only to fill a parameter that takes it by value, where a reference
+/// would do for the caller.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawForcedClone {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    /// The copied expression.
+    pub copied: String,
+    pub callee: CanonicalKey,
+    /// The position of the parameter, `self` included.
+    pub index: u32,
+    /// As in `RawNeedlessClone`.
+    pub hand_cloned: Vec<CanonicalKey>,
+}
+
+/// A parameter that a function takes by value but only reads (`needless-owned-param`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawReadParam {
+    pub function: CanonicalKey,
+    /// The position of the parameter, `self` included.
+    pub index: u32,
+    pub name: String,
+    pub ty: String,
+    /// The type to take instead (`&str`).
+    pub borrowed: String,
+}
+
 /// What a function does with a copy it need not make.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CopyUse {

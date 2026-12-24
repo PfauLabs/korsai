@@ -243,6 +243,9 @@ rules! {
     NeedlessClone => "needless-clone", Slop, OWNERSHIP,
         "Copies of heap data (`clone`, `to_owned`, `to_string`, `to_vec`) that are only read while the original stays in place, and copies of a whole struct for one of its fields.",
         "borrow the original instead of copying it, or copy only the field you use";
+    NeedlessOwnedParam => "needless-owned-param", Slop, OWNERSHIP,
+        "Parameters that a workspace function takes by value but only reads, so that callers copy heap data to fill them.",
+        "take the parameter by reference (`&str`, `&[T]`, `&T`) and drop the copies at the calls";
 }
 
 impl Lint {
@@ -283,6 +286,7 @@ impl Lint {
                 | Self::UntypedJson
                 | Self::UnwrapOnLookup
                 | Self::NeedlessClone
+                | Self::NeedlessOwnedParam
         )
     }
 }

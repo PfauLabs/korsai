@@ -22,6 +22,12 @@ const CONTAINERS: [&str; 6] = ["alloc", "std", "core", "hashbrown", "indexmap", 
 
 const MAX_DEPTH: usize = 8;
 
+/// `ty` as a finding names it.
+pub fn text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
+    // Every `HashMap` has a `RandomState`.
+    crate::types::text(tcx, ty).replace(", RandomState>", ">")
+}
+
 /// Whether copying a value of type `ty` allocates.
 pub fn owns_heap<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     owns(tcx, ty, 0, &mut HashSet::new())
@@ -272,7 +278,7 @@ fn meets_bounds<'tcx>(
         })
 }
 
-fn is_standard(tcx: TyCtxt<'_>, item: DefId) -> bool {
+pub fn is_standard(tcx: TyCtxt<'_>, item: DefId) -> bool {
     matches!(
         tcx.crate_name(item.krate).as_str(),
         "core" | "alloc" | "std"

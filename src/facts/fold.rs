@@ -3,11 +3,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::wire::{
     CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawBlockingCall, RawBodyHash, RawBoolArg,
     RawBoundSite, RawClock, RawClockContext, RawConfigField, RawConfigUse, RawConversion,
-    RawDetachedTask, RawDispatch, RawEnvGateCall, RawErrorTextMatch, RawFieldRead, RawForwarder,
-    RawGenericParam, RawHeldAcrossAwait, RawImportPath, RawInstantiation, RawItem, RawJsonAccess,
-    RawLayerFn, RawLayerType, RawLockSection, RawLogSwallow, RawNeedlessClone, RawPanicSite,
-    RawReexport, RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo,
-    RawTupleIndex, References, WireBoundKind, WireLayer, WireLock, WireSection, WireTyArg,
+    RawDetachedTask, RawDispatch, RawEnvGateCall, RawErrorTextMatch, RawFieldRead, RawFile,
+    RawForcedClone, RawForwarder, RawGenericParam, RawHeldAcrossAwait, RawImportPath,
+    RawInstantiation, RawItem, RawJsonAccess, RawLayerFn, RawLayerType, RawLockSection,
+    RawLogSwallow, RawModule, RawNeedlessClone, RawPanicSite, RawReadParam, RawReexport,
+    RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo, RawTupleIndex,
+    References, WireBoundKind, WireLayer, WireLock, WireSection, WireTyArg,
 };
 
 /// Where an item is defined: file and line.
@@ -164,6 +165,15 @@ impl Rekeyer<'_> {
         self.path(module);
         if let Some(holder) = holder {
             self.key(holder);
+        }
+    }
+
+    fn modules(&self, modules: &mut [RawModule], files: &mut [RawFile]) {
+        for module in modules {
+            self.path(&mut module.path);
+        }
+        for file in files {
+            self.path(&mut file.module);
         }
     }
 
@@ -433,12 +443,24 @@ impl Rekeyer<'_> {
         }
     }
 
-    fn clones(&self, needless: &mut [RawNeedlessClone], faithful: &mut [CanonicalKey]) {
+    fn clones(
+        &self,
+        needless: &mut [RawNeedlessClone],
+        forced: &mut [RawForcedClone],
+        params: &mut [RawReadParam],
+    ) {
         for raw in needless {
             self.site(&mut raw.module, &mut raw.holder);
             self.keys(&mut raw.hand_cloned);
         }
-        self.keys(faithful);
+        for raw in forced {
+            self.site(&mut raw.module, &mut raw.holder);
+            self.key(&mut raw.callee);
+            self.keys(&mut raw.hand_cloned);
+        }
+        for raw in params {
+            self.key(&mut raw.function);
+        }
     }
 
     fn misc(
@@ -494,6 +516,9 @@ fn rekey_crate(
         log_swallows,
         source_erasures,
         needless_clones,
+        forced_clones,
+        read_params,
+        fn_values,
         faithful_clones,
         detached_tasks,
         held_across_await,
@@ -523,12 +548,7 @@ fn rekey_crate(
         target,
     };
 
-    for module in modules {
-        u.path(&mut module.path);
-    }
-    for file in files {
-        u.path(&mut file.module);
-    }
+    u.modules(modules, files);
     u.items(items);
     u.calls(references, dispatches, panic_sites, lock_sections);
     u.generics(generic_params, instantiations, bound_sites);
@@ -566,7 +586,9 @@ fn rekey_crate(
         conversions,
     );
     u.misc(derive_used, json_accesses, stub_fns, body_hashes);
-    u.clones(needless_clones, faithful_clones);
+    u.clones(needless_clones, forced_clones, read_params);
+    u.keys(fn_values);
+    u.keys(faithful_clones);
 }
 
 #[cfg(test)]

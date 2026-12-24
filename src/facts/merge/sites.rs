@@ -4,9 +4,9 @@ use rustc_hash::FxHashSet;
 
 use super::Merger;
 use crate::facts::program::{
-    BlockingCall, BoolArg, DetachedTask, ErrorTextMatch, FileId, HeldAcrossAwait, Item, ItemId,
-    JsonAccess, LockSection, LogSwallow, NeedlessClone, PanicSite, SourceErasure, StubFn,
-    SwallowedError, TupleIndex,
+    BlockingCall, BoolArg, DetachedTask, ErrorTextMatch, FileId, ForcedClone, HeldAcrossAwait,
+    Item, ItemId, JsonAccess, LockSection, LogSwallow, NeedlessClone, PanicSite, ReadParam,
+    SourceErasure, StubFn, SwallowedError, TupleIndex,
 };
 use crate::wire::{CanonicalKey, CrateFacts, TargetKind, WireLock, WireSection};
 
@@ -18,7 +18,12 @@ impl Merger {
         self.merge_errors_and_blocking(crates);
         self.merge_json_accesses(crates);
         self.merge_swallows(crates);
-        self.merge_needless_clones(crates);
+        let faithful: FxHashSet<&CanonicalKey> = crates
+            .iter()
+            .flat_map(|krate| &krate.faithful_clones)
+            .collect();
+        self.merge_needless_clones(crates, &faithful);
+        self.merge_owned_params(crates, &faithful);
         self.merge_tasks_and_stubs(crates);
         self.merge_bool_args(crates);
         self.merge_tuple_indexes(crates);
@@ -424,12 +429,12 @@ impl Merger {
     }
 
     /// Copies in production code that a reference could replace, one per place.
-    fn merge_needless_clones(&mut self, crates: &[CrateFacts]) {
+    fn merge_needless_clones(
+        &mut self,
+        crates: &[CrateFacts],
+        faithful: &FxHashSet<&CanonicalKey>,
+    ) {
         let mut seen: FxHashSet<(FileId, u32, u32)> = FxHashSet::default();
-        let faithful: FxHashSet<&CanonicalKey> = crates
-            .iter()
-            .flat_map(|krate| &krate.faithful_clones)
-            .collect();
         for krate in crates {
             if !krate.is_production_unit() || krate.target_kind == TargetKind::Example {
                 continue;
@@ -457,6 +462,57 @@ impl Merger {
                         binding: raw.binding.clone(),
                         usage: raw.usage.clone(),
                         in_loop: raw.in_loop,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Parameters that functions take by value but only read, and the copies that production
+    /// code makes to fill them.
+    fn merge_owned_params(&mut self, crates: &[CrateFacts], faithful: &FxHashSet<&CanonicalKey>) {
+        // A function that something uses as a value cannot change its signature.
+        let fixed: FxHashSet<&CanonicalKey> =
+            crates.iter().flat_map(|krate| &krate.fn_values).collect();
+        let mut seen: FxHashSet<(FileId, u32, u32)> = FxHashSet::default();
+        for krate in crates {
+            if !krate.is_production_unit() || krate.target_kind == TargetKind::Example {
+                continue;
+            }
+            for raw in &krate.read_params {
+                if !fixed.contains(&raw.function)
+                    && let Some(function) = self.item_id(&raw.function)
+                {
+                    self.program.read_params.insert(
+                        (function, raw.index),
+                        ReadParam {
+                            name: raw.name.clone(),
+                            ty: raw.ty.clone(),
+                            borrowed: raw.borrowed.clone(),
+                        },
+                    );
+                }
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.forced_clones {
+                if !raw.hand_cloned.iter().all(|key| faithful.contains(key)) {
+                    continue;
+                }
+                let (Some(callee), Some((file, holder))) = (
+                    self.item_id(&raw.callee),
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref()),
+                ) else {
+                    continue;
+                };
+                if seen.insert((file, raw.line, raw.column)) {
+                    self.program.forced_clones.push(ForcedClone {
+                        file,
+                        line: raw.line,
+                        column: raw.column,
+                        holder,
+                        copied: raw.copied.clone(),
+                        callee,
+                        index: raw.index,
                     });
                 }
             }

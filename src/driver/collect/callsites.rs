@@ -1,6 +1,6 @@
 //! Facts about the values that calls of workspace functions pass.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use rustc_ast::LitKind;
 use rustc_hir::def::{DefKind, Res};
@@ -26,6 +26,7 @@ pub struct CallSites {
     tuple_indexes: Vec<RawTupleIndex>,
     /// Immutable locals bound to the tuple a workspace function returns, by that function.
     tuple_locals: HashMap<HirId, CanonicalKey>,
+    fn_values: BTreeSet<CanonicalKey>,
 }
 
 impl<'tcx> Collector<'tcx> for CallSites {
@@ -50,6 +51,16 @@ impl<'tcx> Collector<'tcx> for CallSites {
         {
             let callee = callee.clone();
             self.tuple_index(cx, expr, ident, callee);
+        }
+        // The callee of a call is not visited as an expression.
+        if let ExprKind::Path(qpath) = &expr.kind
+            && let Some(typeck) = cx.scope.typeck_of(expr.hir_id)
+            && let Res::Def(DefKind::Fn | DefKind::AssocFn, function) =
+                typeck.qpath_res(qpath, expr.hir_id)
+            && cx.keys.is_workspace_def(function)
+            && let Some(key) = cx.keys.key_for_def(function)
+        {
+            self.fn_values.insert(key);
         }
     }
 
@@ -137,6 +148,7 @@ impl<'tcx> Collector<'tcx> for CallSites {
     fn finish(self: Box<Self>, facts: &mut CrateFacts) {
         facts.bool_args = self.bool_args;
         facts.tuple_indexes = self.tuple_indexes;
+        facts.fn_values = self.fn_values.into_iter().collect();
     }
 }
 
