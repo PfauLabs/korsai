@@ -8,7 +8,7 @@ use rustc_middle::ty::{
 /// The lifetimes of the signature of `owner` in the order they are in: `s` for one that has to be
 /// `'static`, a number for another one, the same for the same lifetime. Equal for two functions
 /// of one signature when a call of one can be a call of the other, whatever the lifetimes are
-/// called and whether they are written at all.
+/// called and whether they are written at all. At the end, which ones have to outlive which.
 pub(super) fn ties(tcx: TyCtxt<'_>, owner: LocalDefId) -> String {
     let signature = tcx
         .fn_sig(owner)
@@ -16,14 +16,18 @@ pub(super) fn ties(tcx: TyCtxt<'_>, owner: LocalDefId) -> String {
         .skip_normalization();
     let signature = tcx.liberate_late_bound_regions(owner.to_def_id(), signature);
     let clauses = tcx.clauses_of(owner).instantiate_identity(tcx).clauses;
+    let bounds: Vec<_> = clauses
+        .into_iter()
+        .filter_map(|clause| clause.skip_normalization().as_region_outlives_clause())
+        .map(ty::Binder::skip_binder)
+        .map(|bound| (bound.0, bound.1))
+        .collect();
     let mut ties = Ties {
         tcx,
-        is_static: clauses
-            .into_iter()
-            .filter_map(|clause| clause.skip_normalization().as_region_outlives_clause())
-            .map(ty::Binder::skip_binder)
-            .filter(|bound| bound.1.is_static())
-            .map(|bound| bound.0)
+        is_static: bounds
+            .iter()
+            .filter(|(_, other)| other.is_static())
+            .map(|&(longer, _)| longer)
             .collect(),
         seen: Vec::new(),
         opened: Vec::new(),
@@ -43,7 +47,13 @@ pub(super) fn ties(tcx: TyCtxt<'_>, owner: LocalDefId) -> String {
         input.visit_with(&mut ties);
     }
     signature.output().visit_with(&mut ties);
-    ties.text
+    let number = |region| ties.seen.iter().position(|&seen| seen == region);
+    let mut outlives: Vec<String> = bounds
+        .iter()
+        .filter_map(|&(longer, other)| Some(format!("{}:{} ", number(longer)?, number(other)?)))
+        .collect();
+    outlives.sort();
+    ties.text + &outlives.concat()
 }
 
 struct Ties<'tcx> {

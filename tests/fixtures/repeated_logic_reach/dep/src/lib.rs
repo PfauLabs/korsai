@@ -52,3 +52,13 @@ pub fn calc(text: &str) -> usize {
     let lines = text.lines().map(str::trim).filter(|line| !line.is_empty()).count();
     words * 7 + lines * 10
 }
+
+// the build script of each package sets this for itself
+#[cfg(not(has_backend))]
+pub fn pack(x: u32, y: u32) -> u32 {
+    let a = x * 3 + y;
+    if a > 9 {
+        println!("big {a}");
+    }
+    a ^ (y << 2)
+}

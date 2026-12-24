@@ -113,8 +113,7 @@ pub fn can_call(program: &Program, from: ItemId, to: ItemId) -> bool {
         texts.filter(|text| text.starts_with("cfg(")).collect()
     };
     let known = gates(from);
-    // A feature of one package says nothing about one of another.
-    let is_there = |gate: &str| known.contains(gate) && (home == away || !gate.contains("feature"));
+    let is_there = |gate: &str| known.contains(gate) && (home == away || is_of_system(gate));
     let is_reached = in_one_target(program, from, to)
         // What a build script depends on is not in the facts.
         || (!is_build_script(program, from)
@@ -122,6 +121,24 @@ pub fn can_call(program: &Program, from: ItemId, to: ItemId) -> bool {
             && program.item(to).is_some_and(|item| item.in_lib)
             && (home == away || program.dependencies(away).contains(&home)));
     is_reached && gates(to).into_iter().all(is_there)
+}
+
+/// Whether the `cfg` asks only for the system that the code is built for, which is one for all
+/// packages. A feature, or a flag that a build script sets, says nothing about another package.
+fn is_of_system(gate: &str) -> bool {
+    // What a name has to be is in quotes.
+    let mut outside = gate.split('"').step_by(2);
+    let is_known = |name: &str| {
+        name.starts_with("target_")
+            || matches!(
+                name,
+                "" | "cfg" | "all" | "any" | "not" | "unix" | "windows"
+            )
+    };
+    outside.all(|part| {
+        part.split(|char: char| !(char == '_' || char.is_alphanumeric()))
+            .all(is_known)
+    })
 }
 
 /// Whether the functions of one package can call one another: a binary can use the library

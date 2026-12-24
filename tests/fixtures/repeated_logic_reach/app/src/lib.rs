@@ -58,3 +58,13 @@ pub fn split_lines(input: &str) -> Vec<String> {
     }
     out
 }
+
+// the build script of each package sets this for itself
+#[cfg(not(has_backend))]
+pub fn pack(x: u32, y: u32) -> u32 {
+    let a = x * 3 + y;
+    if a > 9 {
+        println!("big {a}");
+    }
+    a ^ (y << 2)
+}

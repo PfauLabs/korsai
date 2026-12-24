@@ -530,6 +530,7 @@ impl<'a> Tree<'a> {
             CodeKind::CallValue | CodeKind::Assign => !is_first,
             // A pattern may only borrow its parts.
             CodeKind::Let => (self.kids(above).first())
+                .filter(|&&pattern| !self.text(pattern).starts_with("ref"))
                 .and_then(|&pattern| self.only_kid(pattern))
                 .is_some_and(|name| self.kind(name) == CodeKind::Binding),
             CodeKind::Build

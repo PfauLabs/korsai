@@ -366,3 +366,96 @@ pub mod in_closure {
             .collect()
     }
 }
+
+// `y` does not live as long as the call asks for
+pub mod outlives {
+    pub fn helper<'a, 'b: 'a>(x: &'a str, y: &'b str) -> &'a str {
+        let n = x.len() * 2;
+        println!("{n}");
+        if n > y.len() + 3 {
+            println!("long");
+        }
+        x
+    }
+
+    pub fn host<'a, 'b>(x: &'a str, y: &'b str) -> &'a str {
+        println!("host");
+        let n = x.len() * 2;
+        println!("{n}");
+        if n > y.len() + 3 {
+            println!("long");
+        }
+        x
+    }
+}
+
+// one list cannot be lent twice
+pub mod lent_twice {
+    pub fn helper(a: &mut Vec<u32>, b: &mut Vec<u32>, n: usize) {
+        let k = a.len() * n;
+        if k > 7 {
+            println!("big {k}");
+        }
+        let m = b.len() + k * 2;
+        println!("{m}");
+    }
+
+    pub fn host(a: &mut Vec<u32>, n: usize) -> usize {
+        let k = a.len() * n;
+        if k > 7 {
+            println!("big {k}");
+        }
+        let m = a.len() + k * 2;
+        println!("{m}");
+        n + 1
+    }
+}
+
+// `ref` does not show that a `String` is `Copy`
+pub mod by_ref {
+    pub fn peek(value: &String) -> usize {
+        let ref borrowed = *value;
+        borrowed.len()
+    }
+
+    pub fn helper(s: String) -> usize {
+        let n = s.len() * 3;
+        if n > 10 {
+            println!("long {s}");
+        }
+        n + s.capacity()
+    }
+
+    pub fn host(s: String) -> (usize, String) {
+        let n = s.len() * 3;
+        if n > 10 {
+            println!("long {s}");
+        }
+        let score = n + s.capacity();
+        (score, s)
+    }
+}
+
+pub mod awaited {
+    async fn tick(n: u32) -> u32 {
+        n
+    }
+
+    pub async fn helper(n: u32) -> u32 {
+        let k = tick(n).await * 3;
+        if k > 9 {
+            println!("big {k}");
+        }
+        k + n * 2
+    }
+
+    pub async fn host(n: u32) -> u32 {
+        println!("host");
+        let k = tick(n).await * 3;
+        if k > 9 {
+            println!("big {k}");
+        }
+        let r = k + n * 2;
+        r * r
+    }
+}

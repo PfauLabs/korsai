@@ -228,7 +228,7 @@ pub fn of_family(program: &Program, family: &Family<'_, '_>) -> Option<Diagnosti
     }
     push_overflow(&mut evidence, family.others.len(), "more function");
     let but_for = if family.params.is_empty() {
-        "the order of statements or operands".to_owned()
+        "the order of statements or operands, or the signature".to_owned()
     } else {
         counted(family.params.len(), "place")
     };
@@ -351,14 +351,15 @@ fn call_text(
         }
     }
     let codes = codes.join(", ");
+    let end = if helper.is_async() { ").await" } else { ")" };
     Some(match receiver {
         Some(receiver) if receiver.starts_with(['*', '&']) => {
-            format!("`({receiver}).{}({codes})`", leaf_name(&item.name))
+            format!("`({receiver}).{}({codes}{end}`", leaf_name(&item.name))
         }
-        Some(receiver) => format!("`{receiver}.{}({codes})`", leaf_name(&item.name)),
+        Some(receiver) => format!("`{receiver}.{}({codes}{end}`", leaf_name(&item.name)),
         None => match through {
-            Some(owner) => format!("`{owner}::{}({codes})`", leaf_name(&item.name)),
-            None => format!("`{}({codes})`", item.name),
+            Some(owner) => format!("`{owner}::{}({codes}{end}`", leaf_name(&item.name)),
+            None => format!("`{}({codes}{end}`", item.name),
         },
     })
 }

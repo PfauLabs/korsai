@@ -377,7 +377,9 @@ fn repeated_logic_offers_only_what_compiles() {
             "limits::groups::versions::raw::parse,limits::groups::versions::v1::parse",
             "limits::order::chain::f1,limits::order::chain::f2",
             "limits::order::let_else::f1,limits::order::let_else::f2",
+            "limits::values::awaited::helper<-limits::values::awaited::host",
             "limits::values::each_round::fill_a,limits::values::each_round::fill_b",
+            "limits::values::lent_twice::helper,limits::values::lent_twice::host",
             "limits::values::pushed::alpha,limits::values::pushed::beta",
             "limits::values::stale::run_a,limits::values::stale::run_b",
             "limits::values::two_types::publish,limits::values::two_types::slug_owned",
@@ -406,6 +408,10 @@ fn repeated_logic_offers_only_what_compiles() {
             "a function or closure for `Token(1)`",
         ),
         (
+            "limits::values::awaited::helper<-limits::values::awaited::host",
+            "`helper(n).await`",
+        ),
+        (
             "limits::values::stale::run_a,limits::values::stale::run_b",
             "a function or closure for `p.a`",
         ),
@@ -427,6 +433,7 @@ fn clones_name_only_functions_in_reach() {
             "app::build-script:build_script_build::split_env,dep::split_items",
             "app::compute,dep::compute",
             "app::norm,macros::norm",
+            "app::pack,dep::pack",
         ])
     );
     // None of the copies in `dep` or `macros` can stand in for the one in `app`.

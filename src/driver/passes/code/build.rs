@@ -997,17 +997,20 @@ fn literal_text(lit: &LitKind) -> String {
 
 /// The format string behind the bytes that `format_args!` compiles to, and what is between its
 /// braces: runs of text with their length before them, and a byte with the two high bits set for
-/// each `{}`, whose low bits say which options follow. None when the bytes are something else.
+/// each `{}`, whose low bits say which options follow. None when the bytes are something else, such
+/// as two runs in a row.
 fn template_text(bytes: &[u8]) -> Option<(String, Vec<String>)> {
     let mut text = String::from("\"");
     let mut options = Vec::new();
     let mut rest = bytes;
+    let mut is_after_text = false;
     loop {
         let (&head, after) = rest.split_first()?;
         rest = after;
         match head {
             0 if rest.is_empty() => return Some((text, options)),
-            1..=0x80 => {
+            1..=0x80 if !is_after_text => {
+                is_after_text = true;
                 let len = if head == 0x80 {
                     let (len, after) = rest.split_first_chunk::<2>()?;
                     rest = after;
@@ -1020,6 +1023,7 @@ fn template_text(bytes: &[u8]) -> Option<(String, Vec<String>)> {
                 text.push_str(std::str::from_utf8(piece).ok()?);
             }
             0xc0..=0xff => {
+                is_after_text = false;
                 let option = format_options(head, &mut rest)?;
                 text.extend(["{", &option, "}"]);
                 options.push(option);
@@ -1240,7 +1244,15 @@ impl<'tcx> Visitor<'tcx> for Inside<'_, '_, 'tcx> {
             }
             _ => {}
         }
+        // What a `break` inside can leave.
+        let is_target = matches!(expr.kind, ExprKind::Loop(..) | ExprKind::Block(_, Some(_)));
+        if is_target {
+            self.builder.loops.push(expr.hir_id);
+        }
         intravisit::walk_expr(self, expr);
+        if is_target {
+            self.builder.loops.pop();
+        }
     }
 
     fn visit_stmt(&mut self, stmt: &'tcx hir::Stmt<'tcx>) {

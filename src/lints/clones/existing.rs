@@ -62,13 +62,16 @@ pub fn find<'a>(host: &Tree<'a>, helper: &Tree<'a>) -> Option<Repeat<'a>> {
     // Only async code can await the helper, and a value is no use where it gives none.
     let is_in_closure =
         |at| (host.ancestors(at)).any(|above| host.kind(above) == CodeKind::Closure);
-    let is_usable = !(helper.is_async() && is_in_closure(repeat.first))
+    // How the lifetimes of the signatures are tied matters when the host gives what the helper
+    // gives. One that has to outlive another is written with a `:`.
+    let is_whole = repeat.first == host.body_items().first().copied().unwrap_or(ROOT);
+    let is_tied_otherwise = host.is_end(repeat.value)
+        && host.text(ROOT) != helper.text(ROOT)
+        && (is_whole || helper.text(ROOT).contains(':'));
+    let is_impossible = is_tied_otherwise || (helper.is_async() && is_in_closure(repeat.first));
+    let is_usable = !is_impossible
         && (!gives_nothing || is_discarded(host, repeat.value))
-        && (host.ty_text(repeat.value) != "!" || host.ty(ROOT) == helper.ty(ROOT))
-        // How the lifetimes of the signatures are tied, when the host gives what the helper gives.
-        && !(repeat.first == host.body_items().first().copied().unwrap_or(ROOT)
-            && host.is_end(repeat.value)
-            && host.text(ROOT) != helper.text(ROOT));
+        && (host.ty_text(repeat.value) != "!" || host.ty(ROOT) == helper.ty(ROOT));
     is_usable.then_some(repeat)
 }
 
@@ -254,9 +257,11 @@ fn one_sided(
             && !host.local_type(local).contains("&mut")
             && is_used_after(host, first, end, local)
     };
-    // Nor would two parameters change together.
+    // Nor would two parameters change together, or can two get one value by `&mut`.
     let is_split = |local: u32| {
-        changed.contains(&local) && shared.locals.iter().filter(|&&(x, _)| x == local).count() > 1
+        let params = || shared.locals.iter().filter(|&&(x, _)| x == local);
+        let is_lent = || params().any(|&(_, y)| helper.local_type(y).starts_with("&mut "));
+        params().count() > 1 && (changed.contains(&local) || is_lent())
     };
     let mut arguments: BTreeMap<u32, Argument> = BTreeMap::new();
     for &(x, y) in &shared.locals {
