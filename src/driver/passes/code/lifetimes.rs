@@ -8,8 +8,9 @@ use rustc_middle::ty::{
 /// The lifetimes of the signature of `owner` in the order they are in: `s` for one that has to be
 /// `'static`, a number for another one, the same for the same lifetime. Equal for two functions
 /// of one signature when a call of one can be a call of the other, whatever the lifetimes are
-/// called and whether they are written at all. At the end, which ones have to outlive which.
-pub(super) fn ties(tcx: TyCtxt<'_>, owner: LocalDefId) -> String {
+/// called and whether they are written at all. At the end, which ones have to outlive which, and
+/// `self:` with those that hang together with a lifetime of `Self` that a call cannot shorten.
+pub(super) fn ties<'tcx>(tcx: TyCtxt<'tcx>, owner: LocalDefId) -> String {
     let signature = tcx
         .fn_sig(owner)
         .instantiate_identity()
@@ -35,17 +36,35 @@ pub(super) fn ties(tcx: TyCtxt<'_>, owner: LocalDefId) -> String {
     };
     let mut inputs = signature.inputs().iter();
     // A method that does not touch `self` is a copy of one of any other type.
-    if tcx
+    let of_self = if tcx
         .opt_associated_item(owner.to_def_id())
         .is_some_and(|item| item.is_method())
         && let Some(receiver) = inputs.next()
-        && let ty::Ref(borrow, ..) = receiver.kind()
     {
-        ties.visit_region(borrow);
-    }
+        let owner = if let ty::Ref(borrow, inner, _) = receiver.kind() {
+            ties.visit_region(borrow);
+            inner
+        } else {
+            *receiver
+        };
+        fixed_regions(tcx, *receiver, owner)
+    } else {
+        Vec::new()
+    };
     for input in inputs {
         input.visit_with(&mut ties);
     }
+    let is_of_self = |region: &Region<'tcx>| of_self.contains(region);
+    let tied_to_self: Vec<String> = (ties.seen.iter().enumerate())
+        .filter(|&(_, region)| {
+            is_of_self(region)
+                || bounds.iter().any(|(longer, other)| {
+                    (longer == region && is_of_self(other))
+                        || (other == region && is_of_self(longer))
+                })
+        })
+        .map(|(number, _)| format!("self:{number} "))
+        .collect();
     signature.output().visit_with(&mut ties);
     let number = |region| ties.seen.iter().position(|&seen| seen == region);
     let mut outlives: Vec<String> = bounds
@@ -53,7 +72,31 @@ pub(super) fn ties(tcx: TyCtxt<'_>, owner: LocalDefId) -> String {
         .filter_map(|&(longer, other)| Some(format!("{}:{} ", number(longer)?, number(other)?)))
         .collect();
     outlives.sort();
-    ties.text + &outlives.concat()
+    ties.text + &outlives.concat() + &tied_to_self.concat()
+}
+
+/// The lifetimes in `owner`, the type of `self` behind the `receiver`, that have to be the very ones
+/// the caller has: all of them behind a `&mut`, else those that sit in a `Cell` or the like.
+fn fixed_regions<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    receiver: Ty<'tcx>,
+    owner: Ty<'tcx>,
+) -> Vec<Region<'tcx>> {
+    let is_changed = receiver
+        .walk()
+        .filter_map(ty::GenericArg::as_type)
+        .any(|part| matches!(part.kind(), ty::Ref(_, _, mutability) if mutability.is_mut()));
+    if is_changed {
+        return owner.walk().filter_map(ty::GenericArg::as_region).collect();
+    }
+    let ty::Adt(adt, args) = owner.kind() else {
+        return Vec::new();
+    };
+    args.iter()
+        .zip(tcx.variances_of(adt.did()))
+        .filter(|&(_, &variance)| variance == ty::Invariant)
+        .filter_map(|(arg, _)| arg.as_region())
+        .collect()
 }
 
 struct Ties<'tcx> {

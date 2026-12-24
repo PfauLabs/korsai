@@ -165,8 +165,112 @@ pub mod pointers {
     }
 }
 
-/// `v1_2` and `v1_3` are two versions.
+/// A parameter has to live as long as what `Self` borrows, or the borrow of `self` does, which the
+/// functions beside the methods cannot promise. Behind a `&` any time will do, but for a `Cell`.
+pub mod tied_to_self {
+    use std::cell::Cell;
+
+    pub struct Last<'a> {
+        name: Cell<&'a str>,
+    }
+
+    impl<'a> Last<'a> {
+        pub fn weigh(&self, name: &'a str, by: usize) -> usize {
+            let before = self.name.get();
+            (before.len() + by * 23).max(name.len() / 2) - 1
+        }
+    }
+
+    pub fn weighed(last: &Last<'_>, name: &str, by: usize) -> usize {
+        let before = last.name.get();
+        (before.len() + by * 23).max(name.len() / 2) - 1
+    }
+
+    pub struct View<'a> {
+        names: Vec<&'a str>,
+    }
+
+    impl<'a> View<'a> {
+        pub fn score(&mut self, name: &'a str, by: usize) -> usize {
+            self.names.retain(|known| known.len() > 3);
+            self.names.len() * by + name.len() * 5 + 7
+        }
+
+        pub fn rank(&mut self, name: &'a str, by: usize) -> usize {
+            self.names.dedup();
+            (self.names.capacity() - by).pow(2) + name.trim().len() / 11
+        }
+
+        pub fn longest<'b: 'a>(&mut self, name: &'b str) -> usize {
+            self.names.reverse();
+            let longest = self.names.iter().map(|known| known.len()).max();
+            longest.unwrap_or(1).max(name.len()) + 13
+        }
+
+        pub fn covers(&self, other: &View<'a>, by: usize) -> bool {
+            let most = self.names.iter().map(|name| name.len() + by).max();
+            most > other.names.iter().map(|name| name.len() * 29).max()
+        }
+
+        pub fn shorten(&'a mut self, to: usize) -> usize {
+            self.names.truncate(to);
+            self.names.iter().map(|known| known.len() * 17).sum::<usize>() - to
+        }
+    }
+
+    pub fn covered(view: &View<'_>, other: &View<'_>) -> bool {
+        println!("{}", other.names.len());
+        let most = view.names.iter().map(|name| name.len() + 31).max();
+        most > other.names.iter().map(|name| name.len() * 29).max()
+    }
+
+    pub fn scored(view: &mut View<'_>, name: &str, by: usize) -> usize {
+        view.names.retain(|known| known.len() > 3);
+        view.names.len() * by + name.len() * 5 + 7
+    }
+
+    pub fn ranked(view: &mut View<'_>, name: &str) -> usize {
+        view.names.dedup();
+        (view.names.capacity() - 3).pow(2) + name.trim().len() / 11
+    }
+
+    pub fn ranked_and_shown(view: &mut View<'_>, name: &str) -> usize {
+        view.names.dedup();
+        let rank = (view.names.capacity() - 3).pow(2) + name.trim().len() / 11;
+        println!("{rank}");
+        rank * 19
+    }
+
+    pub fn longest_in(view: &mut View<'_>, name: &str) -> usize {
+        view.names.reverse();
+        let longest = view.names.iter().map(|known| known.len()).max();
+        longest.unwrap_or(1).max(name.len()) + 13
+    }
+
+    pub fn shortened(view: &mut View<'_>, to: usize) -> usize {
+        view.names.truncate(to);
+        view.names.iter().map(|known| known.len() * 17).sum::<usize>() - to
+    }
+}
+
+/// `v1_2` and `v1_3` are two versions, and so are `v1_10` and `v11_0`.
 pub mod versions {
+    pub mod v1_10 {
+        pub fn read(input: &str) -> Option<u64> {
+            let s = input.trim_end().strip_suffix("of 1.10")?;
+            let n: u64 = s.parse().ok()?;
+            Some(n.wrapping_mul(6).rotate_left(3) ^ 0x55)
+        }
+    }
+
+    pub mod v11_0 {
+        pub fn read(input: &str) -> Option<u64> {
+            let s = input.trim_end().strip_suffix("of 11.0")?;
+            let n: u64 = s.parse().ok()?;
+            Some(n.wrapping_mul(6).rotate_left(3) ^ 0x55)
+        }
+    }
+
     pub mod v1_2 {
         pub fn parse(input: &str) -> Option<u64> {
             let s = input.trim().strip_prefix("1.2:")?;

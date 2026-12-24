@@ -454,6 +454,13 @@ fn repeated_logic_words_what_to_write_once() {
             "limits::calls::lifetimes::read_in<-limits::calls::lifetimes::read_here",
             "limits::calls::pointers::<Place as Drop>::drop,limits::calls::pointers::Shared::give_back",
             "limits::calls::tests_of_types::with_int,limits::calls::tests_of_types::with_text",
+            "limits::calls::tied_to_self::View::covers<-limits::calls::tied_to_self::covered",
+            "limits::calls::tied_to_self::View::rank,limits::calls::tied_to_self::ranked",
+            "limits::calls::tied_to_self::longest_in<-limits::calls::tied_to_self::View::longest",
+            "limits::calls::tied_to_self::ranked<-limits::calls::tied_to_self::ranked_and_shown",
+            "limits::calls::tied_to_self::scored<-limits::calls::tied_to_self::View::score",
+            "limits::calls::tied_to_self::shortened<-limits::calls::tied_to_self::View::shorten",
+            "limits::calls::tied_to_self::weighed<-limits::calls::tied_to_self::Last::weigh",
             "limits::calls::unused::Fade::start<-limits::calls::unused::Fade::stop",
         ])
     );

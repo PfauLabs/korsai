@@ -483,14 +483,18 @@ fn are_versions(program: &Program, a: ItemId, b: ItemId) -> bool {
         return false;
     };
     let is_number = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
-    let is_version =
-        |word: &str| (word.rsplit_once('v')).is_some_and(|(_, number)| is_number(number));
+    let is_version = |word: &str| {
+        (word.rsplit_once('v')).is_some_and(|(_, number)| number.split('_').all(is_number))
+    };
     let words = |path: &str| -> Vec<String> {
         let mut words: Vec<String> = Vec::new();
         for word in path.split([':', '_', '<', '>', ' ']) {
             // `v1_20_2` is one.
             match words.last_mut() {
-                Some(known) if is_number(word) && is_version(known) => known.push_str(word),
+                Some(known) if is_number(word) && is_version(known) => {
+                    known.push('_');
+                    known.push_str(word);
+                }
                 _ if word.is_empty() => {}
                 _ => words.push(word.to_ascii_lowercase()),
             }

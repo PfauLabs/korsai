@@ -72,7 +72,10 @@ pub fn find<'a>(host: &Tree<'a>, helper: &Tree<'a>) -> Option<Repeat<'a>> {
         && host.text(ROOT) != helper.text(ROOT)
         && !helper.takes_any_lifetimes()
         && (is_whole || helper.text(ROOT).contains(':'));
-    let is_impossible = is_tied_otherwise || (helper.is_async() && is_in_closure(repeat.first));
+    // The host cannot promise what the helper asks of the lifetimes of its `Self`.
+    let is_tied_to_self = helper.text(ROOT).contains("self:") && !host.text(ROOT).contains("self:");
+    let is_impossible =
+        is_tied_otherwise || is_tied_to_self || (helper.is_async() && is_in_closure(repeat.first));
     let is_usable = !is_impossible
         && (!gives_nothing || is_discarded(host, repeat.value))
         && (host.ty_text(repeat.value) != "!" || host.ty(ROOT) == helper.ty(ROOT));
