@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-24
+
 ### Added
 
 - `repeated-logic` (architecture): code that was copied and then changed. It reports functions that are the same but for a few places and says what differs, code that writes out what an existing function already does, and blocks of statements that several functions share, when one function could replace them.
@@ -651,7 +653,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.19.0...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/PfauLabs/korsai/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/PfauLabs/korsai/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/PfauLabs/korsai/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/PfauLabs/korsai/compare/v0.17.0...v0.18.0
