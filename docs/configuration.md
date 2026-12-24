@@ -201,7 +201,7 @@ Exit codes:
 
 Pin a release version with the shell or PowerShell installers by setting `KORSAI_VERSION=<version>`.
 
-**Nix (binary cache via Cachix):**
+**Nix (binary cache for Linux via Cachix):**
 
 ```bash
 nix run github:PfauLabs/korsai -- check .

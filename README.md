@@ -226,7 +226,7 @@ brew install PfauLabs/tap/korsai
 # macOS / Linux (shell)
 curl -LsSf https://github.com/PfauLabs/korsai/releases/latest/download/install.sh | sh
 
-# Nix (binary cache via Cachix)
+# Nix (binary cache for Linux via Cachix)
 nix run github:PfauLabs/korsai -- check .
 ```
 
