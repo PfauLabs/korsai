@@ -40,6 +40,7 @@ const MAKERS: [&str; 7] = [
     "collect",
 ];
 
+/// How far a chain of trait implementations is followed.
 const MAX_DEPTH: usize = 10;
 
 pub fn extract<'tcx>(
@@ -203,6 +204,8 @@ impl<'tcx> Pointers<'_, 'tcx> {
                     && let ty::Adt(adt, args) = ty.kind()
                     && !adt.is_union()
                 {
+                    // `impl<T: Clone> Drop for Holder<T>` may use the bound without a call.
+                    self.clone_bounds(owner, adt.did(), args);
                     let variant = adt.variant_of_res(typeck.qpath_res(qpath, expr.hir_id));
                     let origin = self.origin(adt.did());
                     for field in &variant.fields {
@@ -376,7 +379,7 @@ impl<'tcx> Pointers<'_, 'tcx> {
         if !self.mentions_pointer(declared) {
             return;
         }
-        for part in crate::types::parts(declared) {
+        for part in parts(self.tcx, declared) {
             if pointee(self.tcx, part).is_some()
                 && (origin != Origin::Workspace || part.has_param())
             {
@@ -389,7 +392,7 @@ impl<'tcx> Pointers<'_, 'tcx> {
     }
 
     fn mentions_pointer(&self, ty: Ty<'tcx>) -> bool {
-        crate::types::parts(ty)
+        parts(self.tcx, ty)
             .into_iter()
             .any(|part| pointee(self.tcx, part).is_some())
     }
@@ -558,7 +561,7 @@ impl<'tcx> Pointers<'_, 'tcx> {
 
     /// Whether a `ty` holds pointers, or refers to something that does.
     fn reaches(&mut self, ty: Ty<'tcx>) -> bool {
-        crate::types::parts(ty)
+        parts(self.tcx, ty)
             .into_iter()
             .any(|part| !self.held(part).is_empty())
     }
@@ -601,7 +604,7 @@ impl<'tcx> Pointers<'_, 'tcx> {
                 self.share_mentioned(ty);
             }
             if reachable {
-                for part in crate::types::parts(ty) {
+                for part in parts(self.tcx, ty) {
                     if let Some(key) = self.key(part) {
                         self.exposed.insert(key);
                     }
@@ -611,7 +614,7 @@ impl<'tcx> Pointers<'_, 'tcx> {
     }
 
     fn share_mentioned(&mut self, ty: Ty<'tcx>) {
-        for part in crate::types::parts(ty) {
+        for part in parts(self.tcx, ty) {
             if let Some(key) = self.key(part) {
                 self.shared.insert(key);
             }
@@ -624,46 +627,37 @@ impl<'tcx> Pointers<'_, 'tcx> {
             return Rc::clone(held);
         }
         let mut found = BTreeSet::new();
-        self.collect_held(ty, 0, &mut HashSet::new(), &mut found);
+        let mut seen = HashSet::new();
+        let limit = crate::types::growth_limit(ty);
+        let mut stack = vec![ty];
+        while let Some(part) = stack.pop() {
+            if !seen.insert(part) || crate::types::outgrows(part, limit) {
+                continue;
+            }
+            if pointee(self.tcx, part).is_some() {
+                found.extend(self.key(part));
+                continue;
+            }
+            match part.kind() {
+                ty::Adt(adt, args) => {
+                    stack.extend(args.types());
+                    if self.origin(adt.did()) != Origin::Standard && !adt.is_union() {
+                        stack.extend(
+                            adt.all_fields()
+                                .map(|field| field.ty(self.tcx, args).skip_normalization()),
+                        );
+                    }
+                }
+                ty::Tuple(elements) => stack.extend(elements.iter()),
+                ty::Array(element, _) | ty::Slice(element) => stack.push(element),
+                ty::Closure(_, args) => stack.push(args.as_closure().tupled_upvars_ty()),
+                ty::Coroutine(_, args) => stack.push(args.as_coroutine().tupled_upvars_ty()),
+                _ => {}
+            }
+        }
         let found = Rc::new(found);
         self.held.insert(ty, Rc::clone(&found));
         found
-    }
-
-    fn collect_held(
-        &self,
-        ty: Ty<'tcx>,
-        depth: usize,
-        seen: &mut HashSet<Ty<'tcx>>,
-        found: &mut BTreeSet<String>,
-    ) {
-        if depth > MAX_DEPTH || !seen.insert(ty) {
-            return;
-        }
-        if pointee(self.tcx, ty).is_some() {
-            found.extend(self.key(ty));
-            return;
-        }
-        let mut parts: Vec<Ty<'tcx>> = Vec::new();
-        match ty.kind() {
-            ty::Adt(adt, args) => {
-                parts.extend(args.types());
-                if self.origin(adt.did()) != Origin::Standard && !adt.is_union() {
-                    parts.extend(
-                        adt.all_fields()
-                            .map(|field| field.ty(self.tcx, args).skip_normalization()),
-                    );
-                }
-            }
-            ty::Tuple(elements) => parts.extend(elements.iter()),
-            ty::Array(element, _) | ty::Slice(element) => parts.push(element),
-            ty::Closure(_, args) => parts.push(args.as_closure().tupled_upvars_ty()),
-            ty::Coroutine(_, args) => parts.push(args.as_coroutine().tupled_upvars_ty()),
-            _ => {}
-        }
-        for part in parts {
-            self.collect_held(part, depth + 1, seen, found);
-        }
     }
 
     /// The name of a pointer type, the same in every crate. The arguments of a workspace type
@@ -684,6 +678,45 @@ impl<'tcx> Pointers<'_, 'tcx> {
             with_no_trimmed_paths!(format!("{which}<{pointee}>"))
         )))
     }
+}
+
+/// The types that `ty` is made of, with what an `impl Iterator<Item = T>` in it stands for.
+fn parts<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Vec<Ty<'tcx>> {
+    let mut found = crate::types::parts(ty);
+    let mut seen = HashSet::new();
+    let mut next = 0;
+    while let Some(&part) = found.get(next) {
+        next += 1;
+        if let ty::Alias(_, alias) = part.kind()
+            && let ty::Opaque { def_id } = alias.kind
+            && seen.insert(def_id)
+        {
+            let bounds = tcx
+                .explicit_item_bounds(def_id)
+                .iter_instantiated_copied(tcx, alias.args)
+                .map(ty::Unnormalized::skip_normalization);
+            for (bound, _) in bounds {
+                match bound.kind().skip_binder() {
+                    ty::ClauseKind::Projection(bound) => {
+                        found.extend(
+                            bound
+                                .term
+                                .as_type()
+                                .into_iter()
+                                .flat_map(crate::types::parts),
+                        );
+                    }
+                    ty::ClauseKind::Trait(bound) => {
+                        // The first argument is the `impl Trait` itself.
+                        let args = bound.trait_ref.args.types().skip(1);
+                        found.extend(args.flat_map(crate::types::parts));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    found
 }
 
 /// What a reference, or a smart pointer such as `Box`, points to.

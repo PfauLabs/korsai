@@ -2450,6 +2450,41 @@ fn unshared_pointer_reports_reference_counts_that_stay_at_one() {
     );
 }
 
+/// rustc rejects a type that holds ever larger ones of its kind. korsai looks at the code before
+/// rustc does, and has to come to an end to say so.
+#[test]
+fn type_that_grows_without_end_is_an_error() {
+    let root = scratch("endless-type");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"endless\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        "use std::sync::Arc;
+
+pub struct Tree<T>(pub T, pub Option<Box<Tree<(T, T)>>>);
+
+impl<T: Clone> Clone for Tree<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), None)
+    }
+}
+
+pub fn read(tree: &Tree<Arc<String>>) -> usize {
+    let copy = tree.clone();
+    copy.0.len()
+}
+",
+    )
+    .unwrap();
+    let (_, configuration) = korsai::parse([root.display().to_string()]).unwrap();
+    let error = korsai::check(&configuration).unwrap_err().to_string();
+    assert!(error.contains("E0320"), "{error}");
+}
+
 /// rustc does not look again at a function that did not change, but its findings stay.
 #[test]
 fn needless_clone_survives_an_incremental_build() {

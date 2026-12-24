@@ -180,6 +180,16 @@ pub fn lends<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Mutability> {
         .map(|&(_, mutability)| mutability)
 }
 
+/// How large a type in a field of `ty`, or in a field of that, may be. A type such as
+/// `struct Tree<T>(T, Option<Box<Tree<(T, T)>>>)` holds ever larger ones and has no end.
+pub fn growth_limit(ty: Ty<'_>) -> usize {
+    ty.walk().count() + 100
+}
+
+pub fn outgrows(ty: Ty<'_>, limit: usize) -> bool {
+    ty.walk().nth(limit).is_some()
+}
+
 pub fn parts(ty: Ty<'_>) -> Vec<Ty<'_>> {
     let mut collected = Vec::new();
     for arg in ty.walk() {

@@ -120,6 +120,26 @@ mod hidden {
 
     struct FineByAnImplForArc(u32);
 
+    struct FineByADestructor(u32);
+
+    struct FineDeepInside(u32);
+
+    struct ClonesInDrop<T: Clone> {
+        value: T,
+    }
+
+    impl<T: Clone> Drop for ClonesInDrop<T> {
+        fn drop(&mut self) {
+            drop(self.value.clone());
+        }
+    }
+
+    type Nested<T> = Option<Option<Option<Option<Option<Option<T>>>>>>;
+
+    fn both<T: Clone>(value: T) -> (T, T) {
+        (value.clone(), value)
+    }
+
     trait Source {
         type Out;
         fn get(&self) -> Self::Out;
@@ -197,6 +217,14 @@ mod hidden {
         total += [&items[..], &items[..]].concat()[1].0;
         let twice = Arc::new(FineByAnImplForArc(1));
         total += twice.again().0 + twice.0;
+        let holder = ClonesInDrop {
+            value: Rc::new(FineByADestructor(1)),
+        };
+        total += holder.value.0;
+        let deep: Nested<Nested<Rc<FineDeepInside>>> = Some(Some(Some(Some(Some(Some(Some(
+            Some(Some(Some(Some(Some(Rc::new(FineDeepInside(1))))))),
+        )))))));
+        total += u32::from(both(deep).0.is_some());
         total += Slot(Rc::new(FoundBehindATrait(1))).read(&1);
         let captured = Rc::new(FoundInAnyClosure(1));
         total + (move |by: &u32| captured.0 + by).read(&1)
