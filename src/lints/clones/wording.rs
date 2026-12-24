@@ -344,7 +344,8 @@ pub fn of_repeats(program: &Program, repeats: &Repeats<'_, '_>) -> Option<Diagno
 }
 
 /// The call that replaces the code: `` `list.first_free(limit)` ``. None when a parameter is a
-/// pattern or the facts do not have the code of an argument. A method that another one hides goes `through` its trait.
+/// pattern or the facts do not have the code of an argument. A method that another one hides goes
+/// `through` its trait.
 fn call_text(
     item: &Item,
     helper: &Tree<'_>,
