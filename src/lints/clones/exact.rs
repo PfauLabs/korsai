@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
 
-use super::tree::Tree;
+use super::tree::{Tree, has_type_of_parts};
 use crate::facts::{CodeBase, ItemId};
 use crate::wire::{CodeFlags, CodeKind, StableHash};
 
@@ -124,17 +124,7 @@ fn fingerprint(tree: &Tree<'_>) -> u64 {
             hash = hash
                 .bytes(&tree.label(index).to_le_bytes())
                 .bytes(&below.to_le_bytes());
-            // These have the type of what is in them, or that of a jump.
-            if matches!(
-                kind,
-                CodeKind::Pattern
-                    | CodeKind::Block
-                    | CodeKind::If
-                    | CodeKind::Match
-                    | CodeKind::Loop
-                    | CodeKind::Unsafe
-                    | CodeKind::Return
-            ) {
+            if has_type_of_parts(kind) {
                 continue;
             }
         }

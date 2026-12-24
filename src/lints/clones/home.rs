@@ -32,27 +32,20 @@ pub fn closest_for(program: &Program, items: &[ItemId], needed: &BTreeSet<NodeId
     {
         return Some(Home::Type(parent));
     }
-    let owners: Vec<NodeId> = items
-        .iter()
-        .filter_map(|&item| program.item(item).map(|item| item.owner))
-        .collect();
-    let packages: BTreeSet<NodeId> = owners
-        .iter()
-        .filter_map(|&owner| program.tree.package_of(owner))
-        .collect();
+    let packages = packages(program, items);
     if packages.len() == 1 {
         if !one_target(program, items) {
             return None;
         }
-        let common = owners
+        let common = items
             .iter()
-            .copied()
+            .filter_map(|&item| program.item(item).map(|item| item.owner))
             .reduce(|a, b| program.tree.common_ancestor(a, b))?;
         return Some(Home::Module(common));
     }
     // Every package that a member's package can use, itself included.
     let mut usable = packages.iter().map(|&package| {
-        let mut all = dependencies(program, package);
+        let mut all = program.dependencies(package);
         all.insert(package);
         all
     });
@@ -67,7 +60,7 @@ pub fn closest_for(program: &Program, items: &[ItemId], needed: &BTreeSet<NodeId
         .find(|package| shared.contains(package))
         .or_else(|| {
             let can_name = |&package: &NodeId| {
-                let known = dependencies(program, package);
+                let known = program.dependencies(package);
                 exports_code(program, package)
                     && needed
                         .iter()
@@ -82,6 +75,17 @@ pub fn closest_for(program: &Program, items: &[ItemId], needed: &BTreeSet<NodeId
                 .or_else(|| fitting.first().copied())
         })
         .map(Home::Package)
+}
+
+pub fn package(program: &Program, item: ItemId) -> Option<NodeId> {
+    program.tree.package_of(program.item(item)?.owner)
+}
+
+pub fn packages(program: &Program, items: &[ItemId]) -> BTreeSet<NodeId> {
+    items
+        .iter()
+        .filter_map(|&item| package(program, item))
+        .collect()
 }
 
 /// Whether other packages can use a function of the package; the ones with procedural macros
@@ -120,18 +124,4 @@ fn one_target(program: &Program, items: &[ItemId]) -> bool {
                     .node(target)
                     .is_some_and(|node| node.name.starts_with("build-script:"))
             }))
-}
-
-/// The workspace packages that `package` depends on, directly or through others.
-pub fn dependencies(program: &Program, package: NodeId) -> BTreeSet<NodeId> {
-    let mut seen = BTreeSet::new();
-    let mut stack = vec![package];
-    while let Some(node) = stack.pop() {
-        for &dep in program.workspace_deps.get(&node).into_iter().flatten() {
-            if dep != package && seen.insert(dep) {
-                stack.push(dep);
-            }
-        }
-    }
-    seen
 }

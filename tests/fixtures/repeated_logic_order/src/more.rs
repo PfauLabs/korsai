@@ -245,7 +245,7 @@ fn d12_y(n: u32) -> u32 {
         _ => k ^ 9,
     }
 }
-// 13 `count` of a `Peekable` handed in, and a take from it
+// 13 `len` of an iterator handed in, and a take from it
 fn d13_x(it: &mut std::vec::IntoIter<u32>, n: usize) -> usize {
     let left = it.len();
     it.next();
@@ -281,4 +281,57 @@ fn d14_y(xs: &[u32], by: u32) -> u32 {
         println!("{u}");
     }
     u ^ 3
+}
+// 15 the block sets a local that has no value before it, and lends it to its result
+fn d15_x(raw: &Raw, limit: usize) -> Option<String> {
+    println!("{limit}");
+    let parsed;
+    let list = if let Raw::Text(text) = raw {
+        let text = text.trim().to_owned();
+        let (value, end) = split(&text)?;
+        if !text[end..].trim().is_empty() || value.len() > 40 {
+            return None;
+        }
+        parsed = Raw::List(value);
+        &parsed
+    } else {
+        raw
+    };
+    Some(format!("{}", list.count() + limit))
+}
+fn d15_y(raws: &[Raw]) -> Option<usize> {
+    let mut sum = 0;
+    for raw in raws {
+        let parsed;
+        let found = if let Raw::Text(text) = raw {
+            let text = text.trim().to_owned();
+            let (value, end) = split(&text)?;
+            if !text[end..].trim().is_empty() || value.len() > 40 {
+                return None;
+            }
+            parsed = Raw::List(value);
+            &parsed
+        } else {
+            raw
+        };
+        sum += found.count() * 3;
+    }
+    Some(sum)
+}
+enum Raw {
+    Text(String),
+    List(Vec<u32>),
+}
+impl Raw {
+    fn count(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::List(list) => list.len() + 1,
+        }
+    }
+}
+fn split(text: &str) -> Option<(Vec<u32>, usize)> {
+    let end = text.find(';')?;
+    let list = text[..end].split(',').map(str::parse).collect::<Result<_, _>>();
+    Some((list.ok()?, end + 1))
 }

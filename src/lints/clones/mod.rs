@@ -21,15 +21,15 @@ mod wording;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use super::Diagnostic;
 use super::report::{bare_name, handwritten, item_display, leaf_name};
-use crate::facts::{FileId, ItemFlags, ItemId, NodeId, Program};
+use super::{Diagnostic, Lint};
+use crate::facts::{FileId, ItemFlags, ItemId, Program};
 use crate::wire::{CodeFlags, CodeKind};
 use blocks::Cluster;
 use dispatch::Reach;
 use existing::Repeat;
 use families::Family;
-use home::Home;
+use home::{Home, packages};
 use tree::{ROOT, Tree};
 
 /// Places that repeat the body of a function.
@@ -54,12 +54,11 @@ fn trees(program: &Program) -> Vec<Tree<'_>> {
         .iter()
         .map(|code| Tree::new(&program.code, code))
         .collect();
-    let (defaults, sure): (Vec<_>, Vec<_>) = trees
-        .into_iter()
-        .partition(|tree| is_default(program, tree.item));
+    let sure: Vec<&Tree<'_>> = trees
+        .iter()
+        .filter(|tree| !is_default(program, tree.item))
+        .collect();
     let habits = Rc::new(order::habits(&sure));
-    trees = defaults;
-    trees.extend(sure);
     trees.retain(|tree| {
         program
             .item(tree.item)
@@ -93,20 +92,48 @@ pub fn place(program: &Program, item: ItemId) -> Option<(Option<FileId>, u32, u3
     Some((item.file, item.line, item.column))
 }
 
-/// `repeated-logic`: functions that are the same but for a few places, code that repeats the
-/// body of an existing function, and blocks that several functions share.
-pub fn repeated(program: &Program) -> Vec<Diagnostic> {
+/// `duplicate-body` and `repeated-logic`, those of them that are `selected`.
+pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
     let mut trees = trees(program);
-    // One function speaks for all its exact copies, which `duplicate-body` reports: the one that
-    // the others are told to call.
-    let (mut kept, mut copies) = (BTreeMap::new(), BTreeSet::new());
-    for class in exact::classes(&program.code, &mut trees, |item| is_default(program, item)) {
-        let original = duplicates::original(program, &class);
-        copies.extend(class.iter().copied().filter(|&item| Some(item) != original));
-        kept.extend(original.map(|original| (original, class)));
+    let classes = exact::classes(&program.code, &mut trees, |item| is_default(program, item));
+    let by_item: BTreeMap<ItemId, &Tree<'_>> = trees.iter().map(|tree| (tree.item, tree)).collect();
+    let mut diagnostics = Vec::new();
+    if selected.contains(&Lint::DuplicateBody) {
+        diagnostics.extend(
+            copies(program, &by_item, &classes)
+                .iter()
+                .filter_map(|copies| duplicates::body_diagnostic(program, copies)),
+        );
     }
-    trees.retain(|tree| !copies.contains(&tree.item));
-    let found = search(program, &trees, &kept);
+    if selected.contains(&Lint::RepeatedLogic) {
+        // One function speaks for all its exact copies, which `duplicate-body` reports: the one
+        // that the others are told to call.
+        let mut kept = BTreeMap::new();
+        for class in classes {
+            let class = Copies::new(class, &by_item);
+            if let Some(original) = duplicates::original(program, &class) {
+                kept.insert(original, class.items);
+            }
+        }
+        let copies: BTreeSet<ItemId> = kept
+            .iter()
+            .flat_map(|(original, class)| class.iter().filter(move |&item| item != original))
+            .copied()
+            .collect();
+        trees.retain(|tree| !copies.contains(&tree.item));
+        diagnostics.extend(repeated(program, &trees, &kept));
+    }
+    diagnostics
+}
+
+/// Functions that are the same but for a few places, code that repeats the body of an existing
+/// function, and blocks that several functions share.
+fn repeated(
+    program: &Program,
+    trees: &[Tree<'_>],
+    kept: &BTreeMap<ItemId, Vec<ItemId>>,
+) -> Vec<Diagnostic> {
+    let found = search(program, trees, kept);
     let repeats = found
         .repeats
         .iter()
@@ -143,20 +170,28 @@ struct Copies {
     widest: Vec<ItemId>,
 }
 
+impl Copies {
+    fn new(items: Vec<ItemId>, by_item: &BTreeMap<ItemId, &Tree<'_>>) -> Self {
+        let bounds = |item: &ItemId| {
+            by_item
+                .get(item)
+                .map_or_else(BTreeSet::new, |tree| tree.bounds())
+        };
+        let is_widest = |item: &&ItemId| {
+            let own = bounds(item);
+            items.iter().all(|other| own.is_subset(&bounds(other)))
+        };
+        let widest = items.iter().filter(is_widest).copied().collect();
+        Self { items, widest }
+    }
+}
+
 /// What `duplicate-body` reports.
-fn copies(program: &Program) -> Vec<Copies> {
-    let mut trees = trees(program);
-    let classes = exact::classes(&program.code, &mut trees, |item| is_default(program, item));
-    let states_a_value: BTreeSet<ItemId> = trees
-        .iter()
-        .filter(|tree| {
-            tree.size(ROOT) < CERTAIN_COPY
-                && tree.ty_text(ROOT) == "bool"
-                && (tree.has_setting() || !tree.has(ROOT, CodeKind::Call))
-        })
-        .map(|tree| tree.item)
-        .collect();
-    let by_item: BTreeMap<ItemId, &Tree<'_>> = trees.iter().map(|tree| (tree.item, tree)).collect();
+fn copies(
+    program: &Program,
+    by_item: &BTreeMap<ItemId, &Tree<'_>>,
+    classes: &[Vec<ItemId>],
+) -> Vec<Copies> {
     let name = |item: ItemId| program.item(item).map_or("", |item| leaf_name(&item.name));
     // An entry point goes by its name.
     let is_entry = |item: ItemId| {
@@ -164,19 +199,18 @@ fn copies(program: &Program) -> Vec<Copies> {
             .item(item)
             .is_some_and(|item| item.flags.contains(ItemFlags::ENTRY_OR_FFI))
     };
+    let tree_of = |class: &[ItemId]| by_item.get(class.first()?).copied();
     classes
-        .into_iter()
+        .iter()
         .filter(|class| {
             let is_far = packages(program, class).len() > 1;
-            class
-                .first()
-                .and_then(|item| by_item.get(item))
-                .is_some_and(|tree| is_copy_worth_it(tree, is_far))
+            tree_of(class).is_some_and(|tree| is_copy_worth_it(tree, is_far))
         })
-        .map(|mut class| {
+        .map(|class| {
+            let mut class = class.clone();
             class.retain(|&item| !is_entry(item));
             if let Some(&first) = class.first()
-                && states_a_value.contains(&first)
+                && tree_of(&class).is_some_and(states_a_value)
             {
                 class.retain(|&item| share_a_word(name(first), name(item)));
             }
@@ -186,20 +220,15 @@ fn copies(program: &Program) -> Vec<Copies> {
             class.len() > 1
                 && (packages(program, class).len() > 1 || home::closest(program, class).is_some())
         })
-        .map(|items| {
-            let bounds = |item: &ItemId| {
-                by_item
-                    .get(item)
-                    .map_or_else(BTreeSet::new, |tree| tree.bounds())
-            };
-            let is_widest = |item: &&ItemId| {
-                let own = bounds(item);
-                items.iter().all(|other| own.is_subset(&bounds(other)))
-            };
-            let widest = items.iter().filter(is_widest).copied().collect();
-            Copies { items, widest }
-        })
+        .map(|items| Copies::new(items, by_item))
         .collect()
+}
+
+/// Whether the function is short and answers with a `bool` that may be right by chance.
+fn states_a_value(tree: &Tree<'_>) -> bool {
+    tree.size(ROOT) < CERTAIN_COPY
+        && tree.ty_text(ROOT) == "bool"
+        && (tree.has_setting() || !tree.has(ROOT, CodeKind::Call))
 }
 
 fn is_copy_worth_it(tree: &Tree<'_>, is_far: bool) -> bool {
@@ -211,13 +240,6 @@ fn is_copy_worth_it(tree: &Tree<'_>, is_far: bool) -> bool {
         (MIN_COPY, MIN_COPY_LOGIC)
     };
     tree.size(ROOT) >= size && tree.logic(ROOT) >= logic
-}
-
-fn packages(program: &Program, items: &[ItemId]) -> BTreeSet<NodeId> {
-    items
-        .iter()
-        .filter_map(|&item| program.tree.package_of(program.item(item)?.owner))
-        .collect()
 }
 
 fn share_a_word(a: &str, b: &str) -> bool {
@@ -350,7 +372,7 @@ fn are_versions(program: &Program, a: ItemId, b: ItemId) -> bool {
 }
 
 fn can_call(program: &Program, host: &Tree<'_>, helper: &Tree<'_>) -> bool {
-    let package = |tree: &Tree<'_>| program.tree.package_of(program.item(tree.item)?.owner);
+    let package = |tree: &Tree<'_>| home::package(program, tree.item);
     let (Some(from), Some(to)) = (package(host), package(helper)) else {
         return false;
     };
@@ -359,7 +381,7 @@ fn can_call(program: &Program, host: &Tree<'_>, helper: &Tree<'_>) -> bool {
         host.is_async() == helper.is_async() || (host.is_async() && !helper.awaits(helper.body()));
     same_kind
         && !helper.flags.contains(CodeFlags::FOREIGN_TRAIT)
-        && (from == to || home::dependencies(program, from).contains(&to))
+        && (from == to || program.dependencies(from).contains(&to))
 }
 
 /// A short helper is only worth a call when it, or a copy of it, is close by.

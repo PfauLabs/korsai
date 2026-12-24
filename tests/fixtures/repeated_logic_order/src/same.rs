@@ -1,4 +1,4 @@
-// Every pair here does the same thing: these are to be found.
+// Every pair here does the same thing: these are to be found, but for `p05`.
 use std::collections::HashMap;
 fn p01_x(xs: &[u32], by: u32) -> u32 {
     let n = xs.len() as u32;
@@ -71,6 +71,7 @@ fn p04_y(xs: &mut Vec<u32>, w: usize, h: usize) -> usize {
     }
     xs.len() * 2
 }
+// Not found: two `let`s of one shape that changed places are paired in the order they stand.
 fn p05_x(a: &str, b: &str) -> usize {
     let left = a.trim().len();
     let right = b.trim().len();

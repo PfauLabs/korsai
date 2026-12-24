@@ -142,11 +142,8 @@ fn collect_tasks(selected: &BTreeSet<Lint>) -> Vec<Task> {
     if has(Lint::SynonymFunction) {
         tasks.push(Task::Plain(|ctx| clones::duplicates::check(ctx.program)));
     }
-    if has(Lint::DuplicateBody) {
-        tasks.push(Task::Plain(|ctx| clones::duplicates::bodies(ctx.program)));
-    }
-    if has(Lint::RepeatedLogic) {
-        tasks.push(Task::Plain(|ctx| clones::repeated(ctx.program)));
+    if has(Lint::DuplicateBody) || has(Lint::RepeatedLogic) {
+        tasks.push(Task::Plain(|ctx| clones::check(ctx.program, ctx.selected)));
     }
     if has(Lint::TestOnlyApi) {
         tasks.push(Task::Plain(|ctx| test_api::check(ctx.program)));

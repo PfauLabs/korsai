@@ -220,7 +220,7 @@ rules! {
         "`bool` parameters of workspace functions that calls fill with `true`, `false` or a local or constant bound to one.",
         "replace the parameter with an enum whose variants name both cases, or split the function into two named functions";
     DuplicateBody => "duplicate-body", Slop, STATE,
-        "Functions with the same signature and body, up to local names; across packages also up to literal values and operand order.",
+        "Functions with the same signature and body, up to local names.",
         "keep one copy and call it: in the closest module that all callers can use, or in a crate that their packages depend on";
     RepeatedLogic => "repeated-logic", Architecture, STATE,
         "Functions that are the same code but for a few places, code that repeats the body of an existing function, and blocks of statements that several functions share.",

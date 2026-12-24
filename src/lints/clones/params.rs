@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::names::{
     distinct_paths, is_number, plain_type, short_path, short_type, type_parts, without_length,
 };
-use super::order::{can_run_at, only_reads};
+use super::order::{can_run_at, is_used_after, only_reads};
 use super::render::render;
 use super::tree::{NodeIndex, Tree};
 use super::unify::{Difference, Hole, Shared, Unifier};
@@ -139,19 +139,17 @@ fn params(
             let takes_closure = signature
                 .iter()
                 .any(|&ty| trees.0.label_text(ty).contains("{closure}"));
-            if let Some(param) = params.iter_mut().find(|param| param.a == a && param.b == b)
-                && param.need < Need::Function
-                && !(hole.a.is_none_or(|at| only_reads(trees.0, at))
-                    && hole.b.is_none_or(|at| only_reads(trees.1, at)))
-            {
-                // It does something each time.
-                param.need = Need::Function;
-            }
-            if (*first != signature || takes_closure)
-                && let Some(param) = params.iter_mut().find(|param| param.a == a && param.b == b)
-                && param.need == Need::Function
-            {
-                param.need = Need::Impossible;
+            if let Some(param) = params.iter_mut().find(|param| param.a == a && param.b == b) {
+                if param.need < Need::Function
+                    && !(hole.a.is_none_or(|at| only_reads(trees.0, at))
+                        && hole.b.is_none_or(|at| only_reads(trees.1, at)))
+                {
+                    // It does something each time.
+                    param.need = Need::Function;
+                }
+                if param.need == Need::Function && (*first != signature || takes_closure) {
+                    param.need = Need::Impossible;
+                }
             }
         } else {
             seen.insert((a.clone(), b.clone()), signature);
@@ -301,13 +299,8 @@ fn need(
 
 /// Whether the code after a `let` uses what it binds.
 fn names_for_others(tree: &Tree<'_>, at: NodeIndex) -> bool {
-    let bound: Vec<u32> = tree.binds(at).collect();
-    (tree.end(at)..tree.all().end)
-        .filter(|&other| tree.kind(other) == CodeKind::Local)
-        .any(|other| {
-            tree.local(other)
-                .is_some_and(|local| bound.contains(&local))
-        })
+    tree.binds(at)
+        .any(|local| is_used_after(tree, at, tree.end(at), local))
 }
 
 fn has_parts(tree: &Tree<'_>, at: NodeIndex) -> bool {

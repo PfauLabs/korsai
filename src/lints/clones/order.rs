@@ -78,7 +78,7 @@ const PREPARING: [&str; 9] = [
 ];
 
 /// Reads what calls do off `trees`, the functions of the workspace that a call surely runs.
-pub fn habits<'a>(trees: &[Tree<'a>]) -> Habits<'a> {
+pub fn habits<'a>(trees: &[&Tree<'a>]) -> Habits<'a> {
     let labels: FxHashSet<u32> = trees.iter().map(|tree| tree.token).collect();
     let mut callers: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
     let (mut acting, mut timing, mut panicking) = (Vec::new(), Vec::new(), Vec::new());

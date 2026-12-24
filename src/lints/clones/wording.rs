@@ -7,7 +7,7 @@ use super::blocks::{Cluster, Place};
 use super::dispatch::{Reach, value_for_self};
 use super::existing::Repeat;
 use super::families::Family;
-use super::home::{Home, closest_for};
+use super::home::{Home, closest_for, packages};
 use super::names::type_parts;
 use super::params::{Need, Param};
 use super::tree::{NodeIndex, ROOT, Tree};
@@ -105,7 +105,7 @@ fn home_text(program: &Program, places: &[Place<'_, '_>]) -> Option<String> {
     Some(match closest_for(program, &items, &needed)? {
         Home::Type(owner) => format!("`{}`", bare_name(program, owner)?),
         Home::Module(module) => format!("`{}`", program.tree.display(module)),
-        Home::Package(package) if holds_one(program, package, &items) => {
+        Home::Package(package) if packages(program, &items).contains(&package) => {
             format!("the crate `{}`", program.tree.display(package))
         }
         Home::Package(package) if needed.contains(&package) => format!(
@@ -113,13 +113,6 @@ fn home_text(program: &Program, places: &[Place<'_, '_>]) -> Option<String> {
             program.tree.display(package)
         ),
         Home::Package(_) => "a crate that all of their packages depend on".to_owned(),
-    })
-}
-
-fn holds_one(program: &Program, package: NodeId, items: &[ItemId]) -> bool {
-    items.iter().any(|&item| {
-        let owner = program.item(item).map(|item| item.owner);
-        owner.and_then(|owner| program.tree.package_of(owner)) == Some(package)
     })
 }
 

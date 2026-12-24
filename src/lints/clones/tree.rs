@@ -85,6 +85,21 @@ impl Ord for Tree<'_> {
     }
 }
 
+/// Whether the node has the type of what is in it, or that of a jump, so that its own type
+/// says nothing new.
+pub fn has_type_of_parts(kind: CodeKind) -> bool {
+    matches!(
+        kind,
+        CodeKind::Pattern
+            | CodeKind::Block
+            | CodeKind::If
+            | CodeKind::Match
+            | CodeKind::Loop
+            | CodeKind::Unsafe
+            | CodeKind::Return
+    )
+}
+
 /// Whether the node counts as an expression.
 fn is_expression(kind: CodeKind) -> bool {
     !matches!(

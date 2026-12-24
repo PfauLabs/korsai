@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 use super::names::is_number;
 use super::order::{can_stand_at, can_swap, is_fixed, only_names, only_reads};
 use super::render::render;
-use super::tree::{NodeIndex, ROOT, Tree};
+use super::tree::{NodeIndex, ROOT, Tree, has_type_of_parts};
 use crate::wire::CodeKind;
 
 /// What differs at a place that both copies have.
@@ -501,14 +501,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
 
     fn types(&mut self, a: NodeIndex, b: NodeIndex) {
         let follows = match self.a.kind(a) {
-            // They have the type of what is in them.
-            CodeKind::Pattern
-            | CodeKind::Block
-            | CodeKind::If
-            | CodeKind::Match
-            | CodeKind::Loop
-            | CodeKind::Unsafe
-            | CodeKind::Return => true,
+            kind if has_type_of_parts(kind) => true,
             // `None` and `Err(..)` have the type of the place they are for.
             CodeKind::Build => ["core::option::Option::", "core::result::Result::"]
                 .iter()
@@ -621,7 +614,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
                     .iter()
                     .find(|pair| pair.at_b == at)
                     .map_or(at < at_b, |pair| (at < at_b) != (pair.at_a < at_a));
-                !passes || at == at_b || can_swap(self.b, y, other)
+                !passes || can_swap(self.b, y, other)
             });
             if fits_a && fits_b {
                 moved.push((x, y));

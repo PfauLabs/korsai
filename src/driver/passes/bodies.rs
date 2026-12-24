@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::LocalDefId;
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{BodyId, Expr, FnRetTy};
+use rustc_hir::{BodyId, Expr};
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::TyCtxt;
 use rustc_span::Span;
@@ -32,20 +32,11 @@ pub fn collect<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>) -> Vec<RawB
         let Some(item) = keys.key_for_def(owner.to_def_id()) else {
             continue;
         };
-        let Some(decl) = tcx.hir_node_by_def_id(owner).fn_decl() else {
-            continue;
-        };
         let mut count = Count {
             tcx,
             macro_sites: HashSet::new(),
             size: 0,
         };
-        for input in decl.inputs {
-            count.visit_ty_unambig(input);
-        }
-        if let FnRetTy::Return(output) = decl.output {
-            count.visit_ty_unambig(output);
-        }
         count.visit_body(tcx.hir_body_owned_by(owner));
         sizes.push(RawBodySize {
             item,

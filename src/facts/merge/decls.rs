@@ -196,7 +196,7 @@ impl Merger {
         }
     }
 
-    /// Collects the body fingerprints of production units, one per function.
+    /// Collects the code and the body sizes of production units, one per function.
     pub(super) fn merge_bodies(&mut self, crates: &[CrateFacts]) {
         let mut seen: FxHashSet<ItemId> = FxHashSet::default();
         let mut seen_codes: FxHashSet<ItemId> = FxHashSet::default();

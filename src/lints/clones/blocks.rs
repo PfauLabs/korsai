@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 
 use super::families::Orders;
 use super::names::may_borrow;
-use super::order::changed;
+use super::order::{changed, is_used_after};
 use super::params::{MAX_PARAMS, Param, compare, total_cost, with_params};
 use super::tree::{NodeIndex, Tree};
 use super::unify::{Pair, Shared, Unifier};
@@ -319,7 +319,11 @@ fn judge<'t, 'a>(
             .iter()
             .any(|&local| borrows_inside(tree, part, local))
     };
-    if borrows(a, &part_a, &outputs_a) || borrows(b, &part_b, &outputs_b) {
+    if borrows(a, &part_a, &outputs_a)
+        || borrows(b, &part_b, &outputs_b)
+        || ends_in_unset(a, &part_a)
+        || ends_in_unset(b, &part_b)
+    {
         return None;
     }
     let names = |tree: &Tree<'a>, outputs: BTreeSet<u32>| -> Vec<&'a str> {
@@ -342,11 +346,14 @@ fn judge<'t, 'a>(
         })
     };
     let (place_a, place_b) = (place(a, &part_a)?, place(b, &part_b)?);
-    let (shared, params) = compare(a, b, (place_a.first, place_b.first), |unifier| {
+    let (mut shared, params) = compare(a, b, (place_a.first, place_b.first), |unifier| {
         for pair in pairs {
             unifier.unify(pair.a, pair.b);
         }
     });
+    shared
+        .locals
+        .retain(|&(x, y)| !is_unset_at(a, place_a.first, x) && !is_unset_at(b, place_b.first, y));
     let inputs: Vec<u32> = shared.locals.iter().map(|&(local, _)| local).collect();
     if lends_twice(a, &part_a, &inputs) || splits_changed((a, &part_a), (b, &part_b), &shared) {
         return None;
@@ -395,35 +402,42 @@ fn has_one_error(a: &Tree<'_>, b: &Tree<'_>, part: &[NodeIndex], returns: bool) 
     a.error() == b.error() || (!returns && tried.len() <= 1)
 }
 
+/// The locals that a function with the statements has to give back.
 fn outputs(tree: &Tree<'_>, part: &[NodeIndex]) -> BTreeSet<u32> {
-    let after = part.last().map_or(0, |&last| tree.end(last));
-    let later: BTreeSet<u32> = (after..tree.all().end)
-        .filter(|&at| tree.kind(at) == CodeKind::Local)
-        .filter_map(|at| tree.local(at))
-        .collect();
-    let bound: BTreeSet<u32> = part.iter().flat_map(|&at| tree.binds(at)).collect();
-    // A local from outside that the statements assign has to come back too, if anything reads it
-    // after them or in the next round of a loop.
-    let repeats = part.first().is_some_and(|&first| {
-        tree.ancestors(first).any(|above| {
-            matches!(
-                tree.kind(above),
-                CodeKind::Loop | CodeKind::While | CodeKind::For | CodeKind::Closure
-            )
-        })
-    });
-    let assigned = part
-        .iter()
+    let (Some(&first), Some(&last)) = (part.first(), part.last()) else {
+        return BTreeSet::new();
+    };
+    part.iter()
+        .flat_map(|&at| tree.binds(at))
+        .chain(assigned(tree, part).map(|(local, _)| local))
+        .filter(|&local| is_used_after(tree, first, tree.end(last), local))
+        .collect()
+}
+
+/// The locals that the statements assign, each with the assignment.
+fn assigned<'t>(
+    tree: &'t Tree<'_>,
+    part: &'t [NodeIndex],
+) -> impl Iterator<Item = (u32, NodeIndex)> + 't {
+    part.iter()
         .flat_map(|&at| tree.within(at))
         .filter(|&at| matches!(tree.kind(at), CodeKind::Assign | CodeKind::AssignOp))
-        .filter_map(|at| tree.kids(at).first().copied())
-        .filter_map(|target| tree.local(target))
-        .filter(|local| !bound.contains(local) && (repeats || later.contains(local)));
-    bound
-        .intersection(&later)
-        .copied()
-        .chain(assigned)
-        .collect()
+        .filter_map(|at| Some((tree.local(*tree.kids(at).first()?)?, at)))
+}
+
+/// Whether the local is declared before `first` as `let x;` and nothing gives it a value until
+/// there, so that nobody can hand it to a function.
+fn is_unset_at(tree: &Tree<'_>, first: NodeIndex, local: u32) -> bool {
+    tree.binder(local).is_some_and(|binder| {
+        let declaration = tree
+            .ancestors(binder)
+            .find(|&above| !matches!(tree.kind(above), CodeKind::Binding | CodeKind::Pattern));
+        binder < first
+            && declaration
+                .is_some_and(|at| tree.kind(at) == CodeKind::Let && tree.kids(at).len() == 1)
+            && !(binder..first)
+                .any(|at| tree.kind(at) == CodeKind::Local && tree.local(at) == Some(local))
+    })
 }
 
 /// Whether the statements write to a field of a value that an input, or the loop around them,
@@ -455,50 +469,74 @@ pub fn lends_twice(tree: &Tree<'_>, part: &[NodeIndex], inputs: &[u32]) -> bool 
         })
 }
 
+/// Whether the value that the statements end in borrows from a local that they give its value.
+fn ends_in_unset(tree: &Tree<'_>, part: &[NodeIndex]) -> bool {
+    let (Some(&first), Some(&last)) = (part.first(), part.last()) else {
+        return false;
+    };
+    may_borrow(tree.ty_text(last))
+        && tree.within(last).any(|at| {
+            tree.is_lent(at)
+                && tree
+                    .local(at)
+                    .is_some_and(|local| is_unset_at(tree, first, local))
+        })
+}
+
 /// Whether the value of a local borrows from another one that the statements own, so that a
 /// function with the statements could not return it.
 fn borrows_inside(tree: &Tree<'_>, part: &[NodeIndex], local: u32) -> bool {
-    let may_borrow = |local: u32| may_borrow(tree.local_type(local));
-    // The statement of `part` that binds it.
-    let statement = |local: u32| {
-        part.iter()
-            .copied()
-            .find(|&at| tree.binds(at).any(|bound| bound == local))
+    let binds = |at: NodeIndex, local: u32| tree.binds(at).any(|bound| bound == local);
+    let is_own = |local: u32| {
+        part.iter().any(|&at| binds(at, local))
+            || part
+                .first()
+                .is_some_and(|&first| is_unset_at(tree, first, local))
     };
     let mut seen = BTreeSet::new();
     let mut stack = vec![local];
     while let Some(local) = stack.pop() {
-        let Some(binder) = statement(local).filter(|_| may_borrow(local)) else {
-            continue;
-        };
-        if !seen.insert(local) {
+        if !may_borrow(tree.local_type(local)) || !seen.insert(local) {
             continue;
         }
-        for at in tree.within(binder) {
-            let Some(used) = tree
-                .local(at)
-                .filter(|&used| statement(used) != Some(binder))
-            else {
-                continue;
+        let is_closure = tree.local_type(local).contains("{closure");
+        for &statement in part {
+            // The code that gives the local a value.
+            let sources: Vec<NodeIndex> = if binds(statement, local) {
+                vec![statement]
+            } else {
+                assigned(tree, &[statement])
+                    .filter(|&(target, _)| target == local)
+                    .map(|(_, at)| at)
+                    .collect()
             };
-            // A closure borrows what it uses, unless it moves.
-            let is_captured = tree.local_type(local).contains("{closure")
-                && !may_borrow(used)
-                && tree
-                    .ancestors(at)
-                    .take_while(|&above| above != binder)
-                    .any(|above| {
-                        tree.kind(above) == CodeKind::Closure
-                            && !tree.text(above).starts_with("move")
-                    });
-            if is_captured {
-                return true;
-            }
-            if statement(used).is_some() {
-                if tree.is_lent(at) {
+            for at in sources.iter().flat_map(|&source| tree.within(source)) {
+                // Nothing that outlives the statement borrows from what it binds itself.
+                let Some(used) = tree
+                    .local(at)
+                    .filter(|&used| used != local && !binds(statement, used))
+                else {
+                    continue;
+                };
+                // A closure borrows what it uses, unless it moves.
+                let is_captured = is_closure
+                    && !may_borrow(tree.local_type(used))
+                    && tree
+                        .ancestors(at)
+                        .take_while(|&above| above != statement)
+                        .any(|above| {
+                            tree.kind(above) == CodeKind::Closure
+                                && !tree.text(above).starts_with("move")
+                        });
+                if is_captured {
                     return true;
                 }
-                stack.push(used);
+                if is_own(used) {
+                    if tree.is_lent(at) {
+                        return true;
+                    }
+                    stack.push(used);
+                }
             }
         }
     }

@@ -226,6 +226,7 @@ fn repeated_logic_knows_when_the_order_counts() {
             "order::more::d08_x,order::more::d08_y",
             "order::more::d09_x,order::more::d09_y",
             "order::more::d11_x,order::more::d11_y",
+            "order::more::d15_x,order::more::d15_y",
             "order::reach::<First as Goal>::goes_on,order::reach::<Second as Goal>::goes_on",
             "order::reach::<First as Goal>::ready<-order::reach::<First as Goal>::goes_on",
             "order::reach::Area::area,order::reach::Wrap::again",
@@ -251,6 +252,11 @@ fn repeated_logic_knows_when_the_order_counts() {
     assert_eq!(
         fix("order::dispatch::Pack::full<-order::dispatch::Plain::title"),
         "call `self.full()`"
+    );
+    // `parsed` has no value before the block, and a function cannot return a borrow of it.
+    assert_eq!(
+        fix("order::more::d15_x,order::more::d15_y"),
+        "extract the block into a function in `order::more` that takes `text`, returns `parsed` and passes the early return on as an `Option` or a `Result`, and call it from both"
     );
     // `Raw` has two traits with an `area`.
     assert_eq!(

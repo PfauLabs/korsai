@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::Copies;
-use super::home::dependencies;
+use super::home::package;
 use crate::diagnostic::{Change, Edit};
 use crate::facts::{Callee, ItemFlags, ItemId, NodeId, Program, RefFlags, Reference, Wrapper};
 use crate::lints::report::{
@@ -335,33 +335,17 @@ fn diagnostic(program: &Program, shared: &Shared, members: Vec<ItemId>) -> Optio
     })
 }
 
-/// Functions whose signature and body are the same, up to local names.
-pub fn bodies(program: &Program) -> Vec<Diagnostic> {
-    super::copies(program)
-        .iter()
-        .filter_map(|copies| body_diagnostic(program, copies))
-        .collect()
-}
-
-fn package(program: &Program, item: ItemId) -> Option<NodeId> {
-    program.tree.package_of(program.item(item)?.owner)
-}
-
 fn is_exported(program: &Program, item: ItemId) -> bool {
     program
         .item(item)
         .is_some_and(|item| item.flags.contains(ItemFlags::EXPORTED))
 }
 
-/// The copy to keep: the one that the most others can call, or the first.
-pub fn original(program: &Program, copies: &[ItemId]) -> Option<ItemId> {
-    let all = Copies {
-        items: copies.to_vec(),
-        widest: Vec::new(),
-    };
-    original_and_callers(program, &all)
+/// The copy to keep: the one that the most others can call, or the first of the widest.
+pub(super) fn original(program: &Program, copies: &Copies) -> Option<ItemId> {
+    original_and_callers(program, copies)
         .map(|(original, _)| original)
-        .or_else(|| copies.first().copied())
+        .or_else(|| copies.widest.iter().chain(&copies.items).next().copied())
 }
 
 /// The copy that others can call, with the copies in the packages that depend on its own. It
@@ -372,7 +356,7 @@ fn original_and_callers(program: &Program, copies: &Copies) -> Option<(ItemId, V
         if let Some(pkg) = package(program, copy) {
             deps_by_pkg
                 .entry(pkg)
-                .or_insert_with(|| dependencies(program, pkg));
+                .or_insert_with(|| program.dependencies(pkg));
         }
     }
     // Code under a feature is not there for every caller, and only libraries can be called.
@@ -434,7 +418,8 @@ fn depends_directly(program: &Program, from: NodeId, on: NodeId) -> bool {
         .is_some_and(|deps| deps.contains(&on))
 }
 
-fn body_diagnostic(program: &Program, copies: &Copies) -> Option<Diagnostic> {
+/// Functions whose signature and body are the same, up to local names.
+pub(super) fn body_diagnostic(program: &Program, copies: &Copies) -> Option<Diagnostic> {
     let mut placed: Vec<(Option<Location>, ItemId)> = copies
         .items
         .iter()

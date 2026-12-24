@@ -687,6 +687,20 @@ pub enum BoundKind {
 }
 
 impl Program {
+    /// The workspace packages that `package` depends on, directly or through others.
+    pub fn dependencies(&self, package: NodeId) -> BTreeSet<NodeId> {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![package];
+        while let Some(node) = stack.pop() {
+            for &dep in self.workspace_deps.get(&node).into_iter().flatten() {
+                if dep != package && seen.insert(dep) {
+                    stack.push(dep);
+                }
+            }
+        }
+        seen
+    }
+
     /// A type parameter of an item that a call through a trait fills: a trait, a trait
     /// method, an impl of a trait or one of its methods. Korsai records the trait's
     /// arguments at such a call, not the implementation's.

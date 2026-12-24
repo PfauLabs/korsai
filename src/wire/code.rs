@@ -87,7 +87,7 @@ pub const DROPS_VALUE: &str = "drops";
 pub struct RawCodeLabel(pub CodeKind, pub String);
 
 /// One node of a tree; a tree is written with each node before its children.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodeNode {
     /// The index of its label.
     pub label: u32,

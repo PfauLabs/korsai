@@ -1,5 +1,5 @@
 // Calls whose arguments, receivers or types would not do.
-use std::fmt::{Debug, Display};
+use std::fmt::Display;
 use std::hash::Hash;
 use std::ops::Deref;
 pub trait Area {
@@ -11,7 +11,6 @@ pub trait Area {
         t.max(1.0)
     }
 }
-// a blanket impl: every `T: Debug`
 pub struct Raw(f64);
 impl Area for Raw {
     fn side(&self) -> f64 {
