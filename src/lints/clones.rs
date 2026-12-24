@@ -1,8 +1,14 @@
-//! `needless-clone`: copies of heap data that a reference could replace.
+//! `needless-clone` and `needless-owned-param`: copies of heap data that a reference could
+//! replace, where they are made or where a parameter asks for them.
 
-use super::report::{is_production_site, legit, listed, subject};
+use std::collections::BTreeMap;
+
+use super::report::{
+    HELD_IN_MIND, counted, handwritten, is_production_site, item_display, item_location, legit,
+    listed, push_overflow, subject,
+};
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{NeedlessClone, Program};
+use crate::facts::{ForcedClone, ItemFlags, ItemId, NeedlessClone, Program};
 use crate::wire::CopyUse;
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
@@ -65,5 +71,74 @@ fn report(program: &Program, site: &NeedlessClone) -> Option<Diagnostic> {
             column: site.column,
             end: Some(site.end),
         }),
+    })
+}
+
+/// By-value parameters that their function only reads and for which production calls copy.
+pub fn owned_params(program: &Program) -> Vec<Diagnostic> {
+    let mut by_param: BTreeMap<(ItemId, u32), Vec<&ForcedClone>> = BTreeMap::new();
+    for site in &program.forced_clones {
+        if is_production_site(program, site.file, site.holder) {
+            by_param
+                .entry((site.callee, site.index))
+                .or_default()
+                .push(site);
+        }
+    }
+    by_param
+        .into_iter()
+        .filter_map(|(param, sites)| report_param(program, param, &sites))
+        .collect()
+}
+
+fn report_param(
+    program: &Program,
+    param: (ItemId, u32),
+    sites: &[&ForcedClone],
+) -> Option<Diagnostic> {
+    let read = program.read_params.get(&param)?;
+    let (function, _) = param;
+    let item = program.item(function)?;
+    if !handwritten(program, item)
+        || item.flags.contains(ItemFlags::ENTRY_OR_FFI)
+        || program.used_outside(function)
+    {
+        return None;
+    }
+    let name = item_display(program, function)?;
+    let mut copies: Vec<(&str, u32, u32, &str)> = sites
+        .iter()
+        .filter_map(|site| {
+            let path = program.file(site.file)?.path.as_str();
+            Some((path, site.line, site.column, site.copied.as_str()))
+        })
+        .collect();
+    copies.sort_unstable();
+    let mut evidence: Vec<String> = copies
+        .iter()
+        .take(HELD_IN_MIND)
+        .map(|(path, line, column, copied)| {
+            format!("{path}:{line}:{column}: copies `{copied}` for this call")
+        })
+        .collect();
+    push_overflow(&mut evidence, copies.len(), "more call");
+    let (param, ty, borrowed) = (&read.name, &read.ty, &read.borrowed);
+    let calls = counted(copies.len(), "call");
+    let verb = if copies.len() == 1 { "copies" } else { "copy" };
+    Some(Diagnostic {
+        edits: Vec::new(),
+        declarations: Vec::new(),
+        lint: Lint::NeedlessOwnedParam,
+        key: format!("{name}({param})"),
+        message: format!(
+            "`{name}` takes `{param}: {ty}` but only reads it, and {calls} {verb} a value for it"
+        ),
+        evidence,
+        fix: format!("take `{param}: {borrowed}` and drop the copies at the calls"),
+        legit_if: legit(
+            Lint::NeedlessOwnedParam,
+            "the function must own the value, such as to wipe a secret when it is done",
+        ),
+        location: item_location(program, function),
     })
 }

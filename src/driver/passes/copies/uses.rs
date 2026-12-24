@@ -25,9 +25,13 @@ pub struct Uses {
     pub locals: BTreeSet<Local>,
     /// Where the whole copy is borrowed.
     pub borrows: Vec<Location>,
+    /// Calls that take the whole copy by value.
+    pub passed: Vec<Location>,
     read: bool,
-    /// Something keeps the copy, or a part of it, or changes it.
-    owned: bool,
+    /// Something changes the copy.
+    changed: bool,
+    /// How many times something takes the copy, or a part of it, by value.
+    moves: usize,
     /// Something uses the copy as a whole.
     whole: bool,
     fields: BTreeSet<FieldIdx>,
@@ -43,7 +47,15 @@ impl PlaceUse<'_> {
 
 impl Uses {
     pub fn only_read(&self) -> bool {
-        self.read && !self.owned
+        self.read && !self.changed && self.moves == 0
+    }
+
+    /// The call that takes the copy by value, when that is all that happens to it.
+    pub fn only_passed(&self) -> Option<Location> {
+        match self.passed.as_slice() {
+            &[call] if !self.read && !self.changed && self.moves == 1 => Some(call),
+            _ => None,
+        }
     }
 
     /// The field that everything done with the copy goes through.
@@ -68,6 +80,10 @@ impl<'tcx> PlaceUses<'tcx> {
     }
 
     fn assigned_once(&self, local: Local) -> bool {
+        self.assignments(local) == 1
+    }
+
+    fn assignments(&self, local: Local) -> usize {
         self.of(local)
             .iter()
             .filter(|site| {
@@ -83,17 +99,23 @@ impl<'tcx> PlaceUses<'tcx> {
                     )
             })
             .count()
-            == 1
     }
 
     /// Follows the copy in `start` through moves into other locals. `None` when one of them
     /// holds other values too.
     pub fn of_copy(&self, body: &Body<'tcx>, start: Local) -> Option<Uses> {
+        // A parameter gets its value from the caller.
+        let is_param = start.as_usize() <= body.arg_count;
+        if !is_param && !self.assigned_once(start) || is_param && self.assignments(start) > 0 {
+            return None;
+        }
         let mut uses = Uses {
             locals: BTreeSet::new(),
             borrows: Vec::new(),
+            passed: Vec::new(),
             read: false,
-            owned: false,
+            changed: false,
+            moves: 0,
             whole: false,
             fields: BTreeSet::new(),
         };
@@ -103,7 +125,7 @@ impl<'tcx> PlaceUses<'tcx> {
             if !uses.locals.insert(local) {
                 continue;
             }
-            if !self.assigned_once(local) {
+            if local != start && !self.assigned_once(local) {
                 return None;
             }
             for site in self.of(local) {
@@ -143,7 +165,7 @@ impl Uses {
                         MutatingUseContext::Borrow | MutatingUseContext::RawBorrow
                     )
                 ) {
-                    self.owned = true;
+                    self.changed = true;
                 } else {
                     return;
                 }
@@ -159,7 +181,10 @@ impl Uses {
                     }
                     return;
                 }
-                self.owned = true;
+                self.moves += 1;
+                if part.is_none() && site.place.projection.is_empty() {
+                    self.passed.push(site.location);
+                }
             }
             PlaceContext::NonMutatingUse(
                 NonMutatingUseContext::SharedBorrow
@@ -174,7 +199,9 @@ impl Uses {
                 }
             }
             PlaceContext::NonMutatingUse(NonMutatingUseContext::RawBorrow)
-            | PlaceContext::MutatingUse(_) => self.owned = true,
+            | PlaceContext::MutatingUse(_) => {
+                self.changed = true;
+            }
         }
         match field {
             Some(field) => {

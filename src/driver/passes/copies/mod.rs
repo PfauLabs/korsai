@@ -7,6 +7,7 @@
 mod candidates;
 pub mod faithful;
 mod loans;
+mod params;
 mod types;
 mod uses;
 
@@ -17,13 +18,16 @@ use rustc_middle::mir::{Body, Location, TerminatorKind};
 use rustc_middle::ty::{self, Ty, TyCtxt};
 use rustc_span::Span;
 
-use korsai::wire::{CopyUse, RawNeedlessClone};
+use korsai::wire::{
+    CanonicalKey, CopyUse, CrateFacts, RawForcedClone, RawNeedlessClone, RawReadParam,
+};
 
 use crate::files::{FilePathCache, span_end};
 use crate::keys::KeyBuilder;
 
 use self::candidates::{Bodies, Candidate, Role};
 use self::loans::Loans;
+use self::params::{Argument, ReadParam};
 use self::uses::{PlaceUses, Uses};
 
 /// A copy that need not be made.
@@ -40,34 +44,48 @@ pub struct NeedlessClone {
     in_loop: bool,
 }
 
-/// Every needless copy of the crate, in source order of the functions.
-pub fn find(tcx: TyCtxt<'_>) -> Vec<NeedlessClone> {
-    let mut found = Vec::new();
+/// A copy made for a parameter that a function takes by value.
+struct ForcedClone {
+    body: LocalDefId,
+    span: Span,
+    copied: String,
+    argument: Argument,
+    hand_cloned: Vec<DefId>,
+}
+
+/// What the crate copies without need, in source order of the functions.
+#[derive(Default)]
+pub struct Copies {
+    needless: Vec<NeedlessClone>,
+    forced: Vec<ForcedClone>,
+    params: Vec<ReadParam>,
+}
+
+pub fn find(tcx: TyCtxt<'_>) -> Copies {
+    let mut found = Copies {
+        params: params::collect(tcx),
+        ..Copies::default()
+    };
     for (root, bodies) in candidates::collect(tcx) {
         check_root(tcx, root, &bodies, &mut found);
     }
     found
 }
 
-pub fn to_wire(
+/// Adds the findings to `facts`.
+pub fn finish(
     tcx: TyCtxt<'_>,
     keys: &KeyBuilder<'_, '_>,
     paths: &FilePathCache,
-    clones: Vec<NeedlessClone>,
-) -> Vec<RawNeedlessClone> {
-    let mut raw: Vec<RawNeedlessClone> = clones
+    copies: Copies,
+    facts: &mut CrateFacts,
+) {
+    facts.needless_clones = copies
+        .needless
         .into_iter()
         .filter_map(|clone| {
             let (file, line, column) = paths.span_location(tcx, clone.span);
             let owner = clone.body.to_def_id();
-            // A `Clone` of the workspace may do more than copy, such as start with an empty
-            // cache; whether it does is known where it is written.
-            let hand_cloned = clone
-                .hand_cloned
-                .iter()
-                .filter(|&&did| keys.is_workspace_def(did))
-                .map(|&did| keys.key_for_def(did))
-                .collect::<Option<Vec<_>>>()?;
             Some(RawNeedlessClone {
                 file: file?,
                 line,
@@ -80,13 +98,60 @@ pub fn to_wire(
                 ty: clone.ty,
                 binding: clone.binding,
                 usage: clone.usage,
-                hand_cloned,
+                hand_cloned: own_types(keys, &clone.hand_cloned)?,
                 in_loop: clone.in_loop,
             })
         })
         .collect();
-    raw.sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));
-    raw
+    facts
+        .needless_clones
+        .sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));
+    facts.forced_clones = copies
+        .forced
+        .into_iter()
+        .filter_map(|clone| {
+            let (file, line, column) = paths.span_location(tcx, clone.span);
+            let owner = clone.body.to_def_id();
+            Some(RawForcedClone {
+                file: file?,
+                line,
+                column,
+                module: keys.module_path(owner),
+                holder: keys.holder(owner),
+                copied: clone.copied,
+                callee: keys.key_for_def(clone.argument.function)?,
+                index: u32::try_from(clone.argument.index).ok()?,
+                hand_cloned: own_types(keys, &clone.hand_cloned)?,
+            })
+        })
+        .collect();
+    facts
+        .forced_clones
+        .sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));
+    facts.read_params = copies
+        .params
+        .into_iter()
+        .filter_map(|param| {
+            Some(RawReadParam {
+                function: keys.key_for_def(param.function.to_def_id())?,
+                index: u32::try_from(param.index).ok()?,
+                name: param.name,
+                ty: param.ty,
+                borrowed: param.borrowed,
+            })
+        })
+        .collect();
+}
+
+/// The types of the workspace among `types`. A `Clone` of theirs may do more than copy, such
+/// as start with an empty cache; whether it does is known where it is written. `None` when one
+/// of them has no name outside its function.
+fn own_types(keys: &KeyBuilder<'_, '_>, types: &[DefId]) -> Option<Vec<CanonicalKey>> {
+    types
+        .iter()
+        .filter(|&&did| keys.is_workspace_def(did))
+        .map(|&did| keys.key_for_def(did))
+        .collect()
 }
 
 /// A copy whose uses would allow a reference, if the borrow checker does too.
@@ -96,13 +161,14 @@ struct Pending<'a, 'tcx> {
     call: Location,
     ty: Ty<'tcx>,
     uses: Uses,
+    argument: Option<Argument>,
     hand_cloned: Vec<DefId>,
     in_loop: bool,
 }
 
 /// `bodies` maps the bodies of `root` (closures and `async` blocks included) to their
 /// candidates.
-fn check_root(tcx: TyCtxt<'_>, root: LocalDefId, bodies: &Bodies, found: &mut Vec<NeedlessClone>) {
+fn check_root(tcx: TyCtxt<'_>, root: LocalDefId, bodies: &Bodies, found: &mut Copies) {
     let mut nested = tcx.nested_bodies_within(root).iter().chain([root]);
     // Evaluating a constant may have used up a body already.
     if nested.any(|body| tcx.mir_promoted(body).0.is_stolen()) {
@@ -125,7 +191,9 @@ fn check_root(tcx: TyCtxt<'_>, root: LocalDefId, bodies: &Bodies, found: &mut Ve
     {
         return;
     }
-    let borrowed = pending.iter().any(|copy| copy.uses.only_read());
+    let borrowed = pending
+        .iter()
+        .any(|copy| copy.uses.only_read() || copy.argument.is_some());
     let facts = if borrowed {
         get_bodies_with_borrowck_facts(tcx, root, ConsumerOptions::PoloniusInputFacts)
     } else {
@@ -136,10 +204,22 @@ fn check_root(tcx: TyCtxt<'_>, root: LocalDefId, bodies: &Bodies, found: &mut Ve
         .filter_map(|&def| Some((def, Loans::new(tcx, def, facts.get(&def)?)?)))
         .collect();
     for copy in pending {
-        let could_borrow = copy.uses.only_read()
+        let could_borrow = (copy.uses.only_read() || copy.argument.is_some())
             && loans
                 .get(&copy.body)
                 .is_some_and(|loans| loans.allow_reference(copy.call, copy.ty, &copy.uses.locals));
+        if let Some(argument) = copy.argument {
+            if could_borrow {
+                found.forced.push(ForcedClone {
+                    body: copy.body,
+                    span: copy.candidate.span,
+                    copied: copy.candidate.copied.clone(),
+                    argument,
+                    hand_cloned: copy.hand_cloned,
+                });
+            }
+            continue;
+        }
         let usage = if could_borrow {
             CopyUse::Read
         } else if let Some(usage) = one_field(tcx, &copy) {
@@ -147,13 +227,12 @@ fn check_root(tcx: TyCtxt<'_>, root: LocalDefId, bodies: &Bodies, found: &mut Ve
         } else {
             continue;
         };
-        found.push(NeedlessClone {
+        found.needless.push(NeedlessClone {
             body: copy.body,
             span: copy.candidate.span,
             copied: copy.candidate.copied.clone(),
             borrow: copy.candidate.borrow.clone(),
-            // Every `HashMap` has it.
-            ty: crate::types::text(tcx, copy.ty).replace(", RandomState>", ">"),
+            ty: types::text(tcx, copy.ty),
             binding: copy.candidate.binding().map(str::to_owned),
             usage,
             hand_cloned: copy.hand_cloned,
@@ -203,7 +282,13 @@ fn readable<'a, 'tcx>(
         let Some(uses) = place_uses.of_copy(body, local) else {
             continue;
         };
-        if source_ty != ty && !types::takes_unsized(tcx, body, source_ty, place_uses, &uses) {
+        let argument = uses.only_passed().and_then(|call| {
+            params::argument(tcx, body, call, |local| uses.locals.contains(&local))
+        });
+        if argument.is_none()
+            && source_ty != ty
+            && !types::takes_unsized(tcx, body, source_ty, place_uses, &uses)
+        {
             continue;
         }
         pending.push(Pending {
@@ -212,6 +297,7 @@ fn readable<'a, 'tcx>(
             call,
             ty,
             uses,
+            argument,
             hand_cloned: differences.hand_cloned,
             in_loop: repeats(body, call),
         });

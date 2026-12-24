@@ -2357,6 +2357,48 @@ fn needless_clone_reports_copies_that_a_reference_could_replace() {
     );
 }
 
+#[test]
+fn needless_owned_param_reports_values_copied_only_to_be_read() {
+    let root = workspace("needless_owned_param", None);
+    let source = fs::read_to_string(root.join("src/main.rs")).unwrap();
+    let rule = korsai::Lint::NeedlessOwnedParam;
+    let found = only_found("needless_owned_param", None, rule);
+    let expected = functions(&source, "found_");
+    let reported: BTreeSet<String> = found
+        .iter()
+        .filter_map(|d| d.key.split('(').next()?.rsplit("::").next())
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(reported, expected);
+
+    let text = report(&found, "needless_owned_param::found_text(name)");
+    assert_eq!(
+        text.message,
+        "`needless_owned_param::found_text` takes `name: String` but only reads it, and 2 calls copy a value for it"
+    );
+    assert_eq!(
+        text.fix,
+        "take `name: &str` and drop the copies at the calls"
+    );
+    assert!(
+        text.evidence[1].ends_with("copies `\"b\"` for this call"),
+        "{text:?}"
+    );
+    let fix = |key: &str| {
+        report(&found, &format!("needless_owned_param::{key}"))
+            .fix
+            .split('`')
+            .nth(1)
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(fix("found_list(names)"), "names: &[String]");
+    assert_eq!(fix("found_needs_the_vector(names)"), "names: &Vec<String>");
+    assert_eq!(fix("found_option(name)"), "name: Option<&str>");
+    assert_eq!(fix("found_path(path)"), "path: &Path");
+    assert_eq!(fix("found_struct(settings)"), "settings: &Settings");
+}
+
 /// rustc does not look again at a function that did not change, but its findings stay.
 #[test]
 fn needless_clone_survives_an_incremental_build() {

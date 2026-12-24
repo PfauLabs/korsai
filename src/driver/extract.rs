@@ -20,7 +20,7 @@ use crate::collect::swallowed::SwallowedErrors;
 use crate::collect::wrappers::WrapperFns;
 use crate::files::{EditedFiles, FilePathCache, normalize_lexical, relative_path};
 use crate::keys::KeyBuilder;
-use crate::passes::copies::{self, NeedlessClone};
+use crate::passes::copies::{self, Copies};
 use crate::walk::Walker;
 use crate::walk::scan::CrateScan;
 use crate::walk::sites::Sites;
@@ -29,7 +29,7 @@ use crate::walk::sites::Sites;
 pub struct Unit<'a> {
     pub target: &'a TargetInfo,
     pub is_test_harness: bool,
-    pub needless_clones: Vec<NeedlessClone>,
+    pub copies: Copies,
 }
 
 pub fn extract(
@@ -43,7 +43,7 @@ pub fn extract(
     let Unit {
         target,
         is_test_harness,
-        needless_clones,
+        copies,
     } = unit;
     let keys = KeyBuilder::new(tcx, plan, target);
     let paths = Rc::new(FilePathCache::new(ws_root, edits));
@@ -106,7 +106,7 @@ pub fn extract(
         &mut facts,
     );
     if production {
-        facts.needless_clones = copies::to_wire(tcx, &keys, &paths, needless_clones);
+        copies::finish(tcx, &keys, &paths, copies, &mut facts);
     }
     if !is_test_harness {
         facts.faithful_clones = copies::faithful::collect(tcx, &keys);

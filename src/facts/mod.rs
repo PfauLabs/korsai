@@ -22,7 +22,7 @@ pub use cargo::BuildFailure;
 pub use load::{TARGET_DIR, WorkspaceMember};
 pub use program::{
     BlockingCall, BodyHash, BoolArg, BoolArgVia, BoundKind, BoundSite, Callee, ClockContextKind,
-    ClockUse, CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, Forwarder, Gate,
+    ClockUse, CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, ForcedClone, Forwarder, Gate,
     GenericParam, HeldAcrossAwait, ImportPath, InstanceArg, Item, ItemFlags, ItemId, ItemKind,
     JsonAccess, LockSection, LogSwallow, LookupKind, NeedlessClone, PanicKind, PanicSite,
     ParamDecl, Program, Reexport, ReexportKind, RefFlags, Reference, SourceErasure, StubFn,

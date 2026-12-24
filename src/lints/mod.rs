@@ -170,6 +170,9 @@ fn collect_tasks(selected: &BTreeSet<Lint>) -> Vec<Task> {
     if has(Lint::NeedlessClone) {
         tasks.push(Task::Plain(|ctx| clones::check(ctx.program)));
     }
+    if has(Lint::NeedlessOwnedParam) {
+        tasks.push(Task::Plain(|ctx| clones::owned_params(ctx.program)));
+    }
     if has(Lint::DetachedFallibleTask) {
         tasks.push(Task::Plain(|ctx| tasks::check(ctx.program)));
     }

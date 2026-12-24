@@ -51,7 +51,7 @@ use korsai::wire::{EditedSources, Role, TargetInfo, TargetKind, WIRE_VERSION, Wo
 use crate::discover::Discovery;
 use crate::extract::Unit;
 use crate::files::{EditedFiles, FilePathCache, normalize_lexical};
-use crate::passes::copies::{self, NeedlessClone};
+use crate::passes::copies::{self, Copies};
 
 const BUILD_SYSROOT: &str = env!("KORSAI_BUILD_SYSROOT");
 
@@ -90,7 +90,7 @@ struct ExtractCallbacks {
     is_test_harness: bool,
     facts_file: PathBuf,
     /// Found before the analysis, which uses up what they are read from.
-    needless_clones: Vec<NeedlessClone>,
+    copies: Copies,
 }
 
 impl Callbacks for ExtractCallbacks {
@@ -112,7 +112,7 @@ impl Callbacks for ExtractCallbacks {
             PlanSource::Discover(_) => true,
         };
         if production && !self.is_test_harness {
-            self.needless_clones = copies::find(tcx);
+            self.copies = copies::find(tcx);
         }
         Compilation::Continue
     }
@@ -138,7 +138,7 @@ impl Callbacks for ExtractCallbacks {
             Unit {
                 target,
                 is_test_harness: self.is_test_harness,
-                needless_clones: std::mem::take(&mut self.needless_clones),
+                copies: std::mem::take(&mut self.copies),
             },
         );
         facts.wire_version = WIRE_VERSION;
@@ -351,7 +351,7 @@ fn load_context(
         plan: PlanSource::File { plan, target },
         models,
         is_test_harness,
-        needless_clones: Vec::new(),
+        copies: Copies::default(),
     }))
 }
 
@@ -366,7 +366,7 @@ fn discover_context(args: &[String], third_party: Vec<String>) -> Result<Extract
         models: load_models()?,
         edits: EditedFiles::default(),
         is_test_harness: is_test_build(args),
-        needless_clones: Vec::new(),
+        copies: Copies::default(),
     })
 }
 
