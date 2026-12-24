@@ -2347,7 +2347,7 @@ fn needless_clone_reports_copies_that_a_reference_could_replace() {
         .iter()
         .find(|d| d.key.contains("found_long_expression"))
         .unwrap();
-    assert_eq!(long.fix, "borrow the original instead of copying it");
+    assert_eq!(long.fix, "let `copy` borrow the original instead");
     let behind_mut = report(&found, "needless_clone::found_behind_mut names");
     assert_eq!(behind_mut.fix, "borrow it: `let snapshot = &*names;`");
     let looped = report(&found, "needless_clone::found_in_a_loop prefix");
@@ -2397,6 +2397,57 @@ fn needless_owned_param_reports_values_copied_only_to_be_read() {
     assert_eq!(fix("found_option(name)"), "name: Option<&str>");
     assert_eq!(fix("found_path(path)"), "path: &Path");
     assert_eq!(fix("found_struct(settings)"), "settings: &Settings");
+}
+
+#[test]
+fn unshared_pointer_reports_reference_counts_that_stay_at_one() {
+    let rule = korsai::Lint::UnsharedPointer;
+    let found = only_found("unshared_pointer", None, rule);
+    let types: BTreeSet<&str> = found
+        .iter()
+        .filter_map(|d| d.key.strip_prefix("app::main "))
+        .collect();
+    // Not reported: pointers that are cloned here, in another crate, in a test, by a derived
+    // `Clone`, with a closure, through `T: Clone` or under the name `Arc<G>`, and those with a
+    // `Weak`, compared by address, unwrapped, given to the standard library or used as `self`.
+    assert_eq!(
+        types,
+        BTreeSet::from([
+            "Arc<Disk>",
+            "Arc<FoundByAClosure>",
+            "Arc<FoundInAGenericSlot>",
+            "Arc<FoundInAThread>",
+            "Arc<Mutex<FoundRegistry>>",
+            "Rc<FoundSettings>",
+            "Rc<RefCell<FoundNode>>",
+            "Rc<closure>",
+        ])
+    );
+    // The clones of the others are in the implementations that a trait leads to.
+    let hidden: BTreeSet<&str> = found
+        .iter()
+        .filter_map(|d| d.key.strip_prefix("app::hidden::total "))
+        .collect();
+    assert_eq!(
+        hidden,
+        BTreeSet::from(["Rc<FoundBehindATrait>", "Rc<FoundInAnyClosure>"])
+    );
+    assert_eq!(found.len(), types.len() + hidden.len());
+    let settings = report(&found, "app::main Rc<FoundSettings>");
+    assert_eq!(
+        settings.message,
+        "`app::main` makes an `Rc<FoundSettings>` that never gets a second owner"
+    );
+    assert_eq!(
+        settings.evidence,
+        [
+            "no code of the workspace, tests included, clones an `Rc<FoundSettings>`, takes a `Weak` to it or hands it to code that may"
+        ]
+    );
+    assert_eq!(
+        settings.fix,
+        "hold the `FoundSettings` itself, or a `Box` of it where it needs a pointer"
+    );
 }
 
 /// rustc does not look again at a function that did not change, but its findings stay.
@@ -2904,6 +2955,9 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "panic_reach_pos",
         "single_instantiation_pos",
         "single_impl_bounds_pos",
+        "needless_clone",
+        "needless_owned_param",
+        "unshared_pointer",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2915,7 +2969,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             assert_finding_quality(&diagnostic);
         }
     }
-    assert_eq!(rules.len(), 30, "{rules:?}");
+    assert_eq!(rules.len(), 34, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found

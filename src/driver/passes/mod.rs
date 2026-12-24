@@ -8,6 +8,7 @@ mod config_fields;
 pub mod copies;
 mod log_swallow;
 mod passthrough;
+mod pointers;
 mod source_erasure;
 mod stubs;
 mod tasks;
@@ -41,4 +42,11 @@ pub fn run<'tcx>(
         facts.body_hashes = bodies::collect(tcx, keys);
     }
     config_fields::extract(tcx, keys, models, paths, production, facts);
+    pointers::extract(
+        tcx,
+        keys,
+        paths,
+        production && target_kind != TargetKind::Example,
+        facts,
+    );
 }

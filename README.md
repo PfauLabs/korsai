@@ -204,7 +204,7 @@ All rules run by default (`slop` as errors, `architecture` as warnings). Use `--
 - **Workspace hygiene** — [`duplicate-body`](docs/rules/duplicate-body.md) (copy-pasted functions across crates), [`single-impl-trait`](docs/rules/single-impl-trait.md), [`time-in-test`](docs/rules/time-in-test.md), [`pub-without-workspace-user`](docs/rules/pub-without-workspace-user.md) *(autofix)*, [`shim-reexport`](docs/rules/shim-reexport.md) *(autofix)*, [`module-cycle`](docs/rules/module-cycle.md), [`tangle`](docs/rules/tangle.md).
 
 <details>
-<summary><b>Full rule catalog (16 <code>slop</code> + 20 <code>architecture</code> rules)</b></summary>
+<summary><b>Full rule catalog (17 <code>slop</code> + 20 <code>architecture</code> rules)</b></summary>
 
 | Rule (`slop`) | Autofix | Catches |
 |---|:---:|---|
@@ -224,6 +224,7 @@ All rules run by default (`slop` as errors, `architecture` as warnings). Use `--
 | [`duplicate-body`](docs/rules/duplicate-body.md) | — | Identical normalized function bodies copy-pasted across crates |
 | [`needless-clone`](docs/rules/needless-clone.md) | — | `clone()` / `to_owned()` of heap data that is only read, or of a whole struct for one field |
 | [`needless-owned-param`](docs/rules/needless-owned-param.md) | — | `fn f(name: String)` that only reads `name`, so callers `.clone()` for it |
+| [`unshared-pointer`](docs/rules/unshared-pointer.md) | — | `Rc` / `Arc` that nothing in the workspace ever clones |
 
 | Group | Rules (`architecture`) |
 |---|---|

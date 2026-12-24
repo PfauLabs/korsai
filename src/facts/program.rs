@@ -66,6 +66,8 @@ pub struct Program {
     pub source_erasures: Vec<SourceErasure>,
     pub needless_clones: Vec<NeedlessClone>,
     pub forced_clones: Vec<ForcedClone>,
+    /// Production calls that make an `Rc` or `Arc` which nothing shares.
+    pub unshared_pointers: Vec<UnsharedPointer>,
     /// By-value parameters that their function only reads, by function and position.
     pub read_params: BTreeMap<(ItemId, u32), ReadParam>,
     pub detached_tasks: Vec<DetachedTask>,
@@ -449,6 +451,21 @@ pub struct ForcedClone {
     pub copied: String,
     pub callee: ItemId,
     pub index: u32,
+}
+
+/// An `Rc` or `Arc` that never gets a second owner; fields as in `RawNewPointer`.
+#[derive(Debug, Clone)]
+pub struct UnsharedPointer {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    /// The last line and the column after the code the fact is about.
+    pub end: (u32, u32),
+    pub holder: Option<ItemId>,
+    pub key: String,
+    pub ty: String,
+    pub pointee: String,
+    pub is_unsized: bool,
 }
 
 /// A by-value parameter that its function only reads; fields as in `RawReadParam`.

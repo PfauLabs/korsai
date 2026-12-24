@@ -786,6 +786,39 @@ pub struct RawReadParam {
     pub borrowed: String,
 }
 
+/// A call that makes an `Rc` or `Arc` (`unshared-pointer`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawNewPointer {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    /// The last line of the call and the 1-based column after it.
+    pub end: (u32, u32),
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    /// The type by full paths, the same in every crate.
+    pub key: String,
+    /// The type as a finding names it (`Arc<Config>`).
+    pub ty: String,
+    /// The type behind the pointer.
+    pub pointee: String,
+    /// `str`, a slice or a `dyn Trait`, which needs some pointer.
+    pub is_unsized: bool,
+}
+
+/// What a crate does with one `Rc` or `Arc` type.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawPointerType {
+    /// As in `RawNewPointer`.
+    pub key: String,
+    /// It gets a second owner, or into the hands of code that may add one.
+    pub shared: bool,
+    /// The crate exports it.
+    pub exposed: bool,
+    /// The types it turns into, such as `Arc<dyn Storage>` for an `Arc<Disk>`.
+    pub becomes: Vec<String>,
+}
+
 /// What a function does with a copy it need not make.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CopyUse {
