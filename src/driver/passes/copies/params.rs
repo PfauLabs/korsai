@@ -108,6 +108,7 @@ fn async_params(
                 && let Some(&Some(param)) = captures.get(field.as_usize())
                 && let Some(index) = param.as_usize().checked_sub(1)
                 && owned.contains(&index)
+                && !is_pattern(tcx, function, index)
                 // The future must stay `Send` with a reference in it.
                 && types::is_sync(tcx, function, body.local_decls[local].ty)
             {
@@ -116,6 +117,12 @@ fn async_params(
         }
     }
     found
+}
+
+/// Whether the parameter of an `async fn` is a pattern, which the compiler names `__arg0`.
+fn is_pattern(tcx: TyCtxt<'_>, function: LocalDefId, index: usize) -> bool {
+    let name = tcx.fn_arg_idents(function).get(index).copied().flatten();
+    name.is_some_and(|name| name.as_str() == format!("__arg{index}"))
 }
 
 /// The coroutine that the body of an `async fn` makes, and the parameter in each capture.
@@ -158,10 +165,6 @@ fn read_param<'tcx>(
     }
     let ty = body.local_decls[local].ty;
     let name = tcx.fn_arg_idents(function).get(index).copied()??;
-    // What the compiler calls a pattern in an `async fn`.
-    if name.as_str().starts_with("__arg") {
-        return None;
-    }
     let borrowed = if let Some(part) = option_part(tcx, ty) {
         // `as_deref()` and `as_ref()` turn an `Option<String>` into these.
         let part = unsized_form(tcx, part).unwrap_or(part);

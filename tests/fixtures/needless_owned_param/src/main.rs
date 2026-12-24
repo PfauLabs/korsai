@@ -90,6 +90,15 @@ fn spawn(future: impl Future<Output = usize> + 'static) {
     drop(future);
 }
 
+/// Awaited in one place, but another needs a future that borrows nothing.
+async fn fine_async_spawned_elsewhere(name: String) -> usize {
+    name.len()
+}
+
+async fn fine_async_converted(name: String) -> usize {
+    name.len()
+}
+
 /// The original changes between the call and its `.await`.
 async fn fine_async_original_changes(name: String) -> usize {
     pause().await;
@@ -136,6 +145,9 @@ async fn wait_for_all(mut settings: Settings, names: Vec<String>) -> usize {
         .fine_async_changes_self(settings.names[0].clone())
         .await;
     spawn(fine_async_spawned(first.clone()));
+    total += fine_async_spawned_elsewhere(first.clone()).await;
+    spawn(fine_async_spawned_elsewhere(String::from("a")));
+    spawn(IntoFuture::into_future(fine_async_converted(first.clone())));
     let later = fine_async_original_changes(first.clone());
     first.push('!');
     total += later.await;

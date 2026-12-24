@@ -65,6 +65,13 @@ impl<'tcx> Collector<'tcx> for CallSites {
     }
 
     fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
+        // `spawn(read(name))` may need a future that borrows nothing.
+        if cx.keys.is_workspace_def(call.def_id)
+            && cx.tcx.asyncness(call.def_id).is_async()
+            && !matches!(unwrap_layer(cx.tcx, call.expr), Some((_, Layer::Await)))
+        {
+            self.fn_values.extend(cx.keys.key_for_def(call.def_id));
+        }
         if !cx.keys.is_workspace_def(call.def_id) || cx.sites.written_by_another_package(call.span)
         {
             return;
