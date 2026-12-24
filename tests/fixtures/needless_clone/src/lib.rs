@@ -294,6 +294,34 @@ pub fn fine_snapshot_of_a_cell(counter: &Counter) -> u32 {
     before.hits.get()
 }
 
+pub fn fine_snapshot_of_cells(cells: &Vec<Cell<u32>>) -> u32 {
+    let before = cells.clone();
+    cells[0].set(7);
+    before[0].get()
+}
+
+pub fn fine_snapshot_of_a_map(map: &HashMap<u32, RefCell<String>>) -> usize {
+    let before = map.clone();
+    map[&0].borrow_mut().push('x');
+    before[&0].borrow().len()
+}
+
+pub fn fine_snapshot_of_a_box(cell: &Box<Cell<u32>>) -> u32 {
+    let before = cell.clone();
+    cell.set(1);
+    before.get()
+}
+
+pub fn found_shared_elements(locks: &Vec<Arc<Mutex<u32>>>) -> usize {
+    let copy = locks.clone();
+    copy.len()
+}
+
+pub fn found_long_expression(names: &HashMap<String, Vec<String>>, first: &str) -> usize {
+    let copy = names.get(first).or_else(|| names.get("default")).unwrap_or(&names["none"]).clone();
+    copy.len()
+}
+
 /// Its copies start empty.
 #[derive(Default)]
 pub struct Scratch {
@@ -309,6 +337,82 @@ impl Clone for Scratch {
 pub fn fine_own_clone(scratch: &Scratch) -> usize {
     let empty = scratch.clone();
     empty.lines.len()
+}
+
+#[derive(Clone, Default)]
+pub struct Page {
+    pub scratch: Scratch,
+    pub title: String,
+}
+
+pub fn fine_own_clone_inside(page: &Page) -> usize {
+    let copy = page.clone();
+    copy.scratch.lines.len() + copy.title.len()
+}
+
+/// Its `Clone` is written by hand, but copies everything.
+pub enum Shape {
+    Named { name: String, sides: u32 },
+    Points(Vec<u32>),
+    Empty,
+}
+
+impl Clone for Shape {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Named { name, sides } => Self::Named {
+                name: name.clone(),
+                sides: *sides,
+            },
+            Self::Points(points) => Self::Points(points.clone()),
+            Self::Empty => Self::Empty,
+        }
+    }
+}
+
+pub struct Drawing {
+    pub shapes: Vec<Shape>,
+    pub title: String,
+}
+
+impl Clone for Drawing {
+    fn clone(&self) -> Self {
+        Self {
+            shapes: self.shapes.clone(),
+            title: self.title.clone(),
+        }
+    }
+}
+
+pub fn found_faithful_clone(drawing: &Drawing) -> usize {
+    let copy = drawing.clone();
+    copy.shapes.len() + copy.title.len()
+}
+
+/// Its copies forget the hits.
+#[derive(Default)]
+pub struct Cache {
+    pub lines: Vec<String>,
+    pub hits: u32,
+}
+
+impl Clone for Cache {
+    fn clone(&self) -> Self {
+        Self {
+            lines: self.lines.clone(),
+            hits: 0,
+        }
+    }
+}
+
+pub fn fine_clone_resets_a_field(cache: &Cache) -> u32 {
+    let copy = cache.clone();
+    copy.hits
+}
+
+pub fn fine_own_clone_in_a_list(all: &Vec<Scratch>) -> usize {
+    let copy = all.clone();
+    copy[0].lines.len()
 }
 
 pub fn fine_raw_pointer(names: *const Vec<String>) -> usize {

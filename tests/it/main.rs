@@ -2343,6 +2343,11 @@ fn needless_clone_reports_copies_that_a_reference_could_replace() {
     assert_eq!(array.fix, "borrow it: `let numbers = &numbers[..];`");
     let base = report(&found, "needless_clone::found_struct_base effect");
     assert_eq!(base.fix, "use `*effect` in place of the copy");
+    let long = found
+        .iter()
+        .find(|d| d.key.contains("found_long_expression"))
+        .unwrap();
+    assert_eq!(long.fix, "borrow the original instead of copying it");
     let behind_mut = report(&found, "needless_clone::found_behind_mut names");
     assert_eq!(behind_mut.fix, "borrow it: `let snapshot = &*names;`");
     let looped = report(&found, "needless_clone::found_in_a_loop prefix");

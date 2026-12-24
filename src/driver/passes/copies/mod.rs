@@ -5,13 +5,14 @@
 //! change since the last incremental build.
 
 mod candidates;
+pub mod faithful;
 mod loans;
 mod types;
 mod uses;
 
 use rustc_borrowck::consumers::{ConsumerOptions, get_bodies_with_borrowck_facts};
 use rustc_data_structures::fx::{FxHashMap, FxHashSet};
-use rustc_hir::def_id::LocalDefId;
+use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_middle::mir::{Body, Location, TerminatorKind};
 use rustc_middle::ty::{self, Ty, TyCtxt};
 use rustc_span::Span;
@@ -30,10 +31,12 @@ pub struct NeedlessClone {
     body: LocalDefId,
     span: Span,
     copied: String,
-    borrow: String,
+    borrow: Option<String>,
     ty: String,
     binding: Option<String>,
     usage: CopyUse,
+    /// Types in the copy whose `Clone` somebody wrote by hand.
+    hand_cloned: Vec<DefId>,
     in_loop: bool,
 }
 
@@ -57,6 +60,14 @@ pub fn to_wire(
         .filter_map(|clone| {
             let (file, line, column) = paths.span_location(tcx, clone.span);
             let owner = clone.body.to_def_id();
+            // A `Clone` of the workspace may do more than copy, such as start with an empty
+            // cache; whether it does is known where it is written.
+            let hand_cloned = clone
+                .hand_cloned
+                .iter()
+                .filter(|&&did| keys.is_workspace_def(did))
+                .map(|&did| keys.key_for_def(did))
+                .collect::<Option<Vec<_>>>()?;
             Some(RawNeedlessClone {
                 file: file?,
                 line,
@@ -69,6 +80,7 @@ pub fn to_wire(
                 ty: clone.ty,
                 binding: clone.binding,
                 usage: clone.usage,
+                hand_cloned,
                 in_loop: clone.in_loop,
             })
         })
@@ -84,6 +96,7 @@ struct Pending<'a, 'tcx> {
     call: Location,
     ty: Ty<'tcx>,
     uses: Uses,
+    hand_cloned: Vec<DefId>,
     in_loop: bool,
 }
 
@@ -143,6 +156,7 @@ fn check_root(tcx: TyCtxt<'_>, root: LocalDefId, bodies: &Bodies, found: &mut Ve
             ty: crate::types::text(tcx, copy.ty).replace(", RandomState>", ">"),
             binding: copy.candidate.binding().map(str::to_owned),
             usage,
+            hand_cloned: copy.hand_cloned,
             in_loop: copy.in_loop,
         });
     }
@@ -174,11 +188,11 @@ fn readable<'a, 'tcx>(
         };
         let ty = body.local_decls[local].ty;
         let source_ty = source.node.ty(body, tcx).peel_refs();
-        if data.is_cleanup
-            || !types::owns_heap(tcx, ty)
-            || types::own_clone(tcx, ty)
-            || !source_ty.is_freeze(tcx, env)
-        {
+        if data.is_cleanup || !types::owns_heap(tcx, ty) {
+            continue;
+        }
+        let differences = types::differences(tcx, env, ty);
+        if differences.interior_mutability {
             continue;
         }
         let place_uses = place_uses.get_or_insert_with(|| PlaceUses::new(body));
@@ -198,6 +212,7 @@ fn readable<'a, 'tcx>(
             call,
             ty,
             uses,
+            hand_cloned: differences.hand_cloned,
             in_loop: repeats(body, call),
         });
     }

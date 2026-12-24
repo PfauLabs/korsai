@@ -14,7 +14,7 @@ pub use hash::{StableHash, canonicalize, facts_file_name};
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 72;
+pub const WIRE_VERSION: u32 = 73;
 
 macro_rules! define_flags {
     (
@@ -362,6 +362,8 @@ pub struct CrateFacts {
     pub log_swallows: Vec<RawLogSwallow>,
     pub source_erasures: Vec<RawSourceErasure>,
     pub needless_clones: Vec<RawNeedlessClone>,
+    /// Types whose hand-written `Clone` copies everything.
+    pub faithful_clones: Vec<CanonicalKey>,
     pub detached_tasks: Vec<RawDetachedTask>,
     pub held_across_await: Vec<RawHeldAcrossAwait>,
     pub stub_fns: Vec<RawStubFn>,

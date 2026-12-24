@@ -237,6 +237,7 @@ define_compact_crate_facts!(
     log_swallows: RawLogSwallow,
     source_erasures: RawSourceErasure,
     needless_clones: RawNeedlessClone,
+    faithful_clones: CanonicalKey,
     detached_tasks: RawDetachedTask,
     held_across_await: RawHeldAcrossAwait,
     stub_fns: RawStubFn,

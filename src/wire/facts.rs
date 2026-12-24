@@ -743,13 +743,15 @@ pub struct RawNeedlessClone {
     pub holder: Option<CanonicalKey>,
     /// The copied expression (`self.tables`).
     pub copied: String,
-    /// The code that lends it (`&self.tables`).
-    pub borrow: String,
+    /// The code that lends it (`&self.tables`), unless it is too long to quote.
+    pub borrow: Option<String>,
     /// The type of the copy (`HashMap<String, Table>`).
     pub ty: String,
     /// The variable that the copy initializes.
     pub binding: Option<String>,
     pub usage: CopyUse,
+    /// Workspace types in the copy whose `Clone` is written by hand.
+    pub hand_cloned: Vec<CanonicalKey>,
     /// The function makes the copy again and again in a loop.
     pub in_loop: bool,
 }

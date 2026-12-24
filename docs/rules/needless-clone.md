@@ -42,7 +42,7 @@ error[needless-clone]: `needless_clone::Database::found_other_field_changes` cop
 ## Exemptions & limitations
 
 - **Cheap copies:** `Rc`, `Arc`, `Bytes`, channel senders and types without heap memory are never reported.
-- **Snapshots:** a copy stays silent when the original has interior mutability (`Cell`, atomics), when it is read through a raw pointer, and when the crate wrote `Clone` for the type by hand.
+- **Snapshots:** a copy stays silent when the original, or anything inside it, has interior mutability (`Cell`, `RefCell`, locks, atomics), when it is read through a raw pointer, and when its type, or a type inside it, has a hand-written `Clone` in the workspace that does not hand every field on, such as one that starts with an empty cache.
 - **Text and slices:** a `String` made from a `&str` is reported only if everything that takes it takes `&str` too; `names.contains(&name.to_string())` on a `Vec<String>` needs the `String`.
 - **Locks:** a copy that lets a lock guard go early is needed, and is not reported.
 - **Scope:** production code only; tests, examples, `const fn`, macro expansions and generated files are skipped.

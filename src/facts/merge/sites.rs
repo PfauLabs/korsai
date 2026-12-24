@@ -8,7 +8,7 @@ use crate::facts::program::{
     JsonAccess, LockSection, LogSwallow, NeedlessClone, PanicSite, SourceErasure, StubFn,
     SwallowedError, TupleIndex,
 };
-use crate::wire::{CrateFacts, TargetKind, WireLock, WireSection};
+use crate::wire::{CanonicalKey, CrateFacts, TargetKind, WireLock, WireSection};
 
 type JsonSeen<'a> = (FileId, u32, u32, Option<ItemId>, &'a [String]);
 type LockSeen<'a> = (FileId, u32, u32, (u32, u32), Option<ItemId>, &'a WireLock);
@@ -426,12 +426,19 @@ impl Merger {
     /// Copies in production code that a reference could replace, one per place.
     fn merge_needless_clones(&mut self, crates: &[CrateFacts]) {
         let mut seen: FxHashSet<(FileId, u32, u32)> = FxHashSet::default();
+        let faithful: FxHashSet<&CanonicalKey> = crates
+            .iter()
+            .flat_map(|krate| &krate.faithful_clones)
+            .collect();
         for krate in crates {
             if !krate.is_production_unit() || krate.target_kind == TargetKind::Example {
                 continue;
             }
             let package = self.package(&krate.package);
             for raw in &krate.needless_clones {
+                if !raw.hand_cloned.iter().all(|key| faithful.contains(key)) {
+                    continue;
+                }
                 let Some((file, holder)) =
                     self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
                 else {

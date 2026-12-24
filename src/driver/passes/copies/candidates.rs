@@ -41,8 +41,8 @@ pub struct Candidate {
     pub span: Span,
     /// The copied expression.
     pub copied: String,
-    /// The code that lends it instead.
-    pub borrow: String,
+    /// The code that lends it instead, unless it is too long to quote.
+    pub borrow: Option<String>,
     pub role: Role,
 }
 
@@ -135,8 +135,8 @@ impl<'tcx> Finder<'tcx> {
         };
         Some(Candidate {
             span: expr.span,
+            borrow: (!copied.ends_with('…')).then_some(borrow),
             copied,
-            borrow,
             role,
         })
     }

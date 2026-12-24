@@ -108,5 +108,8 @@ pub fn extract(
     if production {
         facts.needless_clones = copies::to_wire(tcx, &keys, &paths, needless_clones);
     }
+    if !is_test_harness {
+        facts.faithful_clones = copies::faithful::collect(tcx, &keys);
+    }
     facts
 }
