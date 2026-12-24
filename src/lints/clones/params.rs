@@ -258,6 +258,9 @@ fn taken_type(
     if theirs.starts_with('&') && !tree.ty_text(at).starts_with('&') {
         return short_type(theirs);
     }
+    if at_other.is_some_and(|theirs| are_behind_pointers((tree, at), (other, theirs))) {
+        return format!("&{}", behind(&short_type(tree.ty_text(at))));
+    }
     let mut ty = short_type(tree.ty_text(at));
     // Byte strings, and arrays of two lengths, go in as slices.
     let differs = at_other.is_some_and(|at| short_type(other.ty_text(at)) != ty);
@@ -345,14 +348,14 @@ fn need(
                             CodeKind::Loop | CodeKind::While | CodeKind::For
                         )
                     });
-            is_used_up || (!tree.is_written(at) && !can_run_at(tree, from, at))
+            is_used_up || (!tree.is_written(at) && !can_run_at(tree, from, at, &[]))
         });
     let is_item = any(&|tree, at| tree.kind(at) == CodeKind::Item && !tree.is_value(at));
     match hole.what {
         Difference::Local | Difference::Pattern => Need::Impossible,
         Difference::Extra | Difference::Value if is_item => Need::Impossible,
         Difference::Extra | Difference::Value if jumps => Need::Impossible,
-        Difference::Extra if any(&names_for_others) => Need::Impossible,
+        Difference::Extra | Difference::Value if any(&names_for_others) => Need::Impossible,
         Difference::Extra => Need::Step,
         // `Kind::Fast` without fields is a constant.
         Difference::Variant if !any(&has_parts) && !has_two_types((a, b), hole) => Need::Value,
@@ -387,12 +390,30 @@ fn is_one_type((a, b): (&Tree<'_>, &Tree<'_>), shared: &Shared<'_>, hole: &Hole)
     let (Some(x), Some(y)) = (hole.a, hole.b) else {
         return true;
     };
+    let are_lent = are_behind_pointers((a, x), (b, y));
     let (x, y) = (a.ty_text(x), b.ty_text(y));
     let known = type_differences(&shared.types);
-    without_length(x) == without_length(y)
+    are_lent
+        || without_length(x) == without_length(y)
         || fits(x, y)
         || fits(y, x)
         || type_differences(&BTreeSet::from([(x, y)])).is_subset(&known)
+}
+
+/// Whether the code only looks at a `T` in both copies, which one of them keeps in an `Arc` or the
+/// like: a `&T` serves both.
+fn are_behind_pointers((a, x): (&Tree<'_>, NodeIndex), (b, y): (&Tree<'_>, NodeIndex)) -> bool {
+    let is_lent = |tree: &Tree<'_>, at| !tree.is_moved(at) && !tree.is_written(at);
+    let (ours, theirs) = (short_type(a.ty_text(x)), short_type(b.ty_text(y)));
+    ours != theirs && behind(&ours) == behind(&theirs) && is_lent(a, x) && is_lent(b, y)
+}
+
+/// The type of the value that pointers to it lead to.
+fn behind(ty: &str) -> &str {
+    let inner = ["Arc<", "Rc<", "Box<"]
+        .iter()
+        .find_map(|start| ty.strip_prefix(start)?.strip_suffix('>'));
+    inner.map_or(ty, behind)
 }
 
 /// Whether a value of the type `ours` can go in where `theirs` is wanted: a `&String` can be a

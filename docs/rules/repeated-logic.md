@@ -7,7 +7,7 @@ Finds code that was copied and then changed: functions that are the same but for
 ## What it catches
 
 - **Functions that differ in a few places.** korsai lines up the two bodies and looks at what is left over: a literal, a field, an operator, a type, the function that is called. It reports them only when one function with a few parameters could replace them, and names each difference. Three or more look-alikes are one finding.
-- **Code that repeats an existing function.** The body of a function is written out inside another one that could call it. The fix names the call.
+- **Code that repeats an existing function.** The body of a function is written out inside another one that could call it. The fix names the call, or asks for a new function when the existing one takes something that the code has no use for.
 - **Blocks that functions share.** The same statements in functions that otherwise do different things, when a function could hold them: it would take few inputs and give back at most one value, or return early with an error or `None`.
 
 ```rust
@@ -45,7 +45,7 @@ warning[repeated-logic]: `app::shared::minutes`, `app::shared::hours`, `app::sha
 ## How to fix
 
 - For functions that differ in a few places, write one function that takes what differs, and call it from the others or put it in their place.
-- For code that repeats a function, call the function. If it is private in another module, make it visible there first.
+- For code that repeats a function, call the function. If it is private in another module, make it visible there first. A function that asks for more than the code needs, such as a `reason` that it never reads or a `self` of another type, is not the one to call: move its code into a function that both call.
 - For a shared block, extract it into a function in the place that the fix names, which is the closest one that all the functions can use.
 
 ## Exemptions & limitations

@@ -244,7 +244,7 @@ fn repeated_logic_knows_when_the_order_counts() {
             "order::more::d11_x,order::more::d11_y",
             "order::more::d15_x,order::more::d15_y",
             "order::reach::<First as Goal>::goes_on,order::reach::<Second as Goal>::goes_on",
-            "order::reach::<First as Goal>::ready<-order::reach::<First as Goal>::goes_on",
+            "order::reach::<First as Goal>::ready<-order::reach::<First as Goal>::goes_on,order::reach::<Second as Goal>::goes_on",
             "order::reach::Area::area,order::reach::Wrap::again",
             "order::reach::Mail::send,order::reach::Mail::send_again",
             "order::reach::Area::area<-order::reach::<Rough as LoudArea>::area,order::reach::Raw::twice",
@@ -293,6 +293,13 @@ fn repeated_logic_knows_when_the_order_counts() {
     assert_eq!(
         fix("order::dispatch::Pack::full<-order::dispatch::<Again as Pack>::full"),
         "delete `order::dispatch::<Again as Pack>::full`: the default method of the trait does the same"
+    );
+    // `Second` has no `First` to call `ready` on.
+    assert_eq!(
+        fix(
+            "order::reach::<First as Goal>::ready<-order::reach::<First as Goal>::goes_on,order::reach::<Second as Goal>::goes_on"
+        ),
+        "write the code once, as a function in `order::reach`, and call it from each: `ready` asks for more than the code needs"
     );
 }
 
@@ -355,11 +362,13 @@ fn repeated_logic_offers_only_what_compiles() {
     assert_eq!(
         keys_of(&copies),
         BTreeSet::from([
+            "limits::calls::lifetimes::View::shows_much,limits::calls::lifetimes::has_much",
             "limits::groups::two_cfgs::a1,limits::groups::two_cfgs::a2",
             "limits::groups::two_cfgs::b1,limits::groups::two_cfgs::b2",
         ])
     );
-    let found = reports(root, "repeated-logic");
+    let mut found = reports(root, "repeated-logic");
+    found.retain(|diagnostic| !is_of_calls(diagnostic));
     assert_eq!(
         keys_of(&found),
         BTreeSet::from([
@@ -382,6 +391,7 @@ fn repeated_logic_offers_only_what_compiles() {
             "limits::values::lent_twice::helper,limits::values::lent_twice::host",
             "limits::values::pushed::alpha,limits::values::pushed::beta",
             "limits::values::stale::run_a,limits::values::stale::run_b",
+            "limits::values::token::helper<-limits::values::in_closure::helper,limits::values::in_closure::host,limits::values::token::host",
             "limits::values::two_types::publish,limits::values::two_types::slug_owned",
         ])
     );
@@ -414,6 +424,48 @@ fn repeated_logic_offers_only_what_compiles() {
         (
             "limits::values::stale::run_a,limits::values::stale::run_b",
             "a function or closure for `p.a`",
+        ),
+    ] {
+        assert!(fix(key).contains(part), "{}", fix(key));
+    }
+}
+
+fn is_of_calls(diagnostic: &korsai::Diagnostic) -> bool {
+    diagnostic.key.starts_with("limits::calls")
+}
+
+/// Functions that are there already, and code that has to become a new one.
+#[test]
+fn repeated_logic_words_what_to_write_once() {
+    let mut found = reports(workspace("repeated_logic_limits", None), "repeated-logic");
+    found.retain(is_of_calls);
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            "limits::calls::in_order::tag<-limits::calls::in_order::same_order",
+            "limits::calls::lifetimes::read_in<-limits::calls::lifetimes::read_here",
+            "limits::calls::pointers::<Place as Drop>::drop,limits::calls::pointers::Shared::give_back",
+            "limits::calls::tests_of_types::with_int,limits::calls::tests_of_types::with_text",
+            "limits::calls::unused::Fade::start<-limits::calls::unused::Fade::stop",
+        ])
+    );
+    let fix = |key: &str| report(&found, key).fix.as_str();
+    assert_eq!(
+        fix("limits::calls::unused::Fade::start<-limits::calls::unused::Fade::stop"),
+        "write the code once, as a function in `Fade`, and call it from both: `start` asks for more than the code needs"
+    );
+    assert_eq!(
+        fix("limits::calls::lifetimes::read_in<-limits::calls::lifetimes::read_here"),
+        r#"call `read_in("here/", names)`"#
+    );
+    for (key, part) in [
+        (
+            "limits::calls::pointers::<Place as Drop>::drop,limits::calls::pointers::Shared::give_back",
+            "takes `key` with a `&Mutex<HashMap<u32, u32, RandomState>>` for `self.places`",
+        ),
+        (
+            "limits::calls::tests_of_types::with_int,limits::calls::tests_of_types::with_text",
+            "a function or closure for `*value.text == *text` / `value.int == Option::Some(int)`",
         ),
     ] {
         assert!(fix(key).contains(part), "{}", fix(key));

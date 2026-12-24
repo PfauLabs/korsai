@@ -11,7 +11,7 @@ use super::names::may_borrow;
 use super::order::{changed, ends_guard, is_used_after};
 use super::params::{MAX_PARAMS, Param, compare, total_cost, with_params};
 use super::tree::{NodeIndex, Tree};
-use super::unify::{Pair, Shared, Unifier};
+use super::unify::{Difference, Pair, Shared, Unifier};
 use crate::wire::CodeKind;
 
 /// The same statements in two functions.
@@ -367,7 +367,16 @@ fn judge<'t, 'a>(
     shared
         .locals
         .retain(|&(x, y)| !is_unset_at(a, place_a.first, x) && !is_unset_at(b, place_b.first, y));
-    let (inputs_a, inputs_b): (Vec<u32>, Vec<u32>) = shared.locals.iter().copied().unzip();
+    let (mut inputs_a, mut inputs_b): (Vec<u32>, Vec<u32>) = shared.locals.iter().copied().unzip();
+    // Of these only a field goes in.
+    for hole in shared
+        .holes
+        .iter()
+        .filter(|hole| hole.what == Difference::Field)
+    {
+        inputs_a.extend(hole.a.and_then(|at| a.base_local(at)));
+        inputs_b.extend(hole.b.and_then(|at| b.base_local(at)));
+    }
     if lends_twice(&place_a, &inputs_a, &outputs_a)
         || lends_twice(&place_b, &inputs_b, &outputs_b)
         // What the function gives back can be the guard.

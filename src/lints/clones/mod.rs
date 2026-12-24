@@ -290,7 +290,10 @@ fn search<'t, 'a>(
     let copies_of = |tree: &Tree<'_>| kept.get(&tree.item).map_or(&[][..], Vec::as_slice);
     // Functions that would be nothing but a call of the helper.
     let mut emptied: BTreeSet<&Tree<'_>> = BTreeSet::new();
-    let mut hosts: BTreeMap<(&Tree<'_>, Reach), Vec<(&Tree<'_>, Repeat<'_>)>> = BTreeMap::new();
+    let mut hosts: Hosts<'_, '_> = BTreeMap::new();
+    // Only what the two have in common can become a function, if they are not alike as a whole.
+    let mut apart: BTreeMap<(&Tree<'_>, &Tree<'_>), (&Tree<'_>, &Tree<'_>, Repeat<'_>)> =
+        BTreeMap::new();
     pairs.retain(|&(a, b)| {
         let ways = if kept.contains_key(&a.item) && !kept.contains_key(&b.item) {
             [(b, a), (a, b)]
@@ -306,6 +309,10 @@ fn search<'t, 'a>(
                 && !lends_twice(host, &repeat)
                 && let Some(reach) = dispatch::reach(program, host, helper, &repeat)
             {
+                if reach == Reach::Apart {
+                    apart.entry((a, b)).or_insert((host, helper, repeat));
+                    continue;
+                }
                 if repeat.shared.size * 5 >= host.size(ROOT) * 4 {
                     emptied.insert(host);
                 }
@@ -339,23 +346,48 @@ fn search<'t, 'a>(
         .iter()
         .flat_map(|family| family.others.iter().map(|member| member.tree))
         .collect();
-    let runs = pairs
-        .into_iter()
-        .filter(|(a, b)| !represented.contains(a) && !represented.contains(b))
-        .flat_map(|(a, b)| blocks::find(a, b))
-        .collect();
+    pairs.retain(|(a, b)| !represented.contains(a) && !represented.contains(b));
+    let mut runs = Vec::new();
+    for (a, b) in pairs {
+        if let Some((host, helper, repeat)) = apart.remove(&(a, b)) {
+            let hosts = hosts.entry((helper, Reach::Apart)).or_default();
+            hosts.push((host, repeat));
+        } else {
+            runs.extend(blocks::find(a, b));
+        }
+    }
     Found {
-        repeats: hosts
-            .into_iter()
-            .map(|((helper, reach), hosts)| Repeats {
-                helper,
-                reach,
-                hosts,
-            })
-            .collect(),
+        repeats: by_helper(hosts),
         families,
         blocks: blocks::cluster(runs, &together),
     }
+}
+
+type Hosts<'t, 'a> = BTreeMap<(&'t Tree<'a>, Reach), Vec<(&'t Tree<'a>, Repeat<'a>)>>;
+
+/// One finding for each way to reach a helper, but one for all where some of the hosts need a new
+/// function: the others can call that one too.
+fn by_helper<'t, 'a>(hosts: Hosts<'t, 'a>) -> Vec<Repeats<'t, 'a>> {
+    let mut repeats: Vec<Repeats<'_, '_>> = Vec::new();
+    for ((helper, reach), hosts) in hosts {
+        match repeats.last_mut() {
+            Some(known)
+                if reach == Reach::Apart
+                    && known.helper == helper
+                    && known.reach != Reach::Default =>
+            {
+                known.reach = reach;
+                known.hosts.extend(hosts);
+                known.hosts.sort_by_key(|&(host, _)| host);
+            }
+            _ => repeats.push(Repeats {
+                helper,
+                reach,
+                hosts,
+            }),
+        }
+    }
+    repeats
 }
 
 /// Whether one piece of code can serve both functions.

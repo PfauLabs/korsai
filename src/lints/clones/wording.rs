@@ -274,29 +274,51 @@ pub fn of_repeats(program: &Program, repeats: &Repeats<'_, '_>) -> Option<Diagno
         "{}: {callee}",
         clickable(&item_location(program, helper.item)?)
     ));
-    let fix = if repeats.reach == Reach::Default {
-        let quoted: Vec<String> = functions
-            .iter()
-            .filter_map(|tree| name(program, tree))
-            .collect();
-        format!(
-            "delete {}: the default method of the trait does the same",
-            listed(&quoted)
-        )
-    } else {
-        let through = match repeats.reach {
-            Reach::Through(owner) => Some(bare_name(program, owner)?),
-            _ => None,
-        };
-        let unused_self = program
-            .item(host.item)
-            .and_then(|host| value_for_self(program, host, item));
-        let call =
-            call_text(item, helper, repeat, through, unused_self).unwrap_or_else(|| callee.clone());
-        format!(
-            "call {call}{}",
-            first_steps(program, helper, item, &functions)
-        )
+    let fix = match repeats.reach {
+        Reach::Default => {
+            let quoted: Vec<String> = functions
+                .iter()
+                .filter_map(|tree| name(program, tree))
+                .collect();
+            format!(
+                "delete {}: the default method of the trait does the same",
+                listed(&quoted)
+            )
+        }
+        Reach::Apart => {
+            let hosts = (repeats.hosts.iter()).map(|&(tree, ref repeat)| Place {
+                tree,
+                first: repeat.first,
+                last: repeat.last,
+            });
+            let body = Place {
+                tree: helper,
+                first: helper.body(),
+                last: helper.body(),
+            };
+            let places: Vec<Place<'_, '_>> = hosts.chain([body]).collect();
+            format!(
+                "write the code once, as a function in {}, and call it from {}: `{}` asks for more than the code needs",
+                home_text(program, &places)?,
+                both_or_each(places.len()),
+                leaf_name(&item.name)
+            )
+        }
+        reach => {
+            let through = match reach {
+                Reach::Through(owner) => Some(bare_name(program, owner)?),
+                _ => None,
+            };
+            let unused_self = program
+                .item(host.item)
+                .and_then(|host| value_for_self(program, host, item));
+            let call = call_text(item, helper, repeat, through, unused_self)
+                .unwrap_or_else(|| callee.clone());
+            format!(
+                "call {call}{}",
+                first_steps(program, helper, item, &functions)
+            )
+        }
     };
     let write = if functions.len() == 1 {
         "writes"
@@ -322,8 +344,7 @@ pub fn of_repeats(program: &Program, repeats: &Repeats<'_, '_>) -> Option<Diagno
 }
 
 /// The call that replaces the code: `` `list.first_free(limit)` ``. None when a parameter is a
-/// pattern, or the helper does not use it, so that the call would need more, or when the facts do
-/// not have the code of an argument. A method that another one hides goes `through` its trait.
+/// pattern or the facts do not have the code of an argument. A method that another one hides goes `through` its trait.
 fn call_text(
     item: &Item,
     helper: &Tree<'_>,
