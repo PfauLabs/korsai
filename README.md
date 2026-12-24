@@ -282,8 +282,8 @@ Put shared rule settings in `Cargo.toml` or `korsai.toml` to keep local runs and
 On an existing codebase, record current findings once to fail CI only on new ones. Baseline entries key on resolved symbols instead of line numbers, which prevents diff churn when lines shift above a finding:
 
 ```bash
-korsai check . --profile slop --write-baseline korsai-baseline.json
-korsai check . --profile slop --baseline korsai-baseline.json
+korsai check . --write-baseline korsai-baseline.json
+korsai check . --baseline korsai-baseline.json
 ```
 
 ## On real Rust repositories
