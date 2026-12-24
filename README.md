@@ -50,10 +50,10 @@ curl -LsSf https://github.com/PfauLabs/korsai/releases/latest/download/install.s
 irm https://github.com/PfauLabs/korsai/releases/latest/download/install.ps1 | iex
 ```
 
-[`cargo binstall`](https://github.com/cargo-bins/cargo-binstall) installs the executables only, so `korsai setup` gets the compiler they need through `rustup` (korsai 0.18.0 or newer):
+[`cargo binstall`](https://github.com/cargo-bins/cargo-binstall) installs the executables only, so `korsai setup` gets the compiler they need through `rustup`:
 
 ```bash
-cargo binstall --git https://github.com/PfauLabs/korsai korsai
+cargo binstall korsai
 korsai setup   # the pinned nightly, minimal profile; your default toolchain stays as it is
 ```
 
@@ -273,13 +273,17 @@ allow = ["expect", "poisoned"]                # "expect" also covers unwrap-on-l
 
 # Extend or override built-in Crate Models (see models/)
 [workspace.metadata.korsai.models]
-files = ["korsai-models/*.toml"]
-blocking_calls = ["my_ffi::blocking_read"]
-benign_error_types = ["my_crate::AlreadyInitialized"]
+files = ["korsai-models/my-ffi.toml"]
+
+[workspace.metadata.korsai.models.blocking]
+calls = ["my_ffi::blocking_read"]
+
+[workspace.metadata.korsai.models.silent_error]
+normal_err_types = ["my_crate::AlreadyInitialized"]
 strict_errors = ["redis::RedisError"]
 ```
 
-Disable a built-in model pack with `disable_models = ["hmac"]`.
+Disable a built-in model pack with `disable_models = ["hmac"]` under `[workspace.metadata.korsai]`.
 
 </details>
 

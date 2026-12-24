@@ -534,3 +534,33 @@ fn gpui_released_entities_and_background_executor() {
         ])
     );
 }
+
+/// Every `[workspace.metadata.korsai]` table that the README shows is one that korsai reads.
+#[test]
+fn readme_settings_are_accepted() {
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
+        .unwrap()
+        // A checkout on Windows may have other line ends.
+        .replace("\r\n", "\n");
+    let settings: Vec<&str> = readme
+        .split("```toml\n")
+        .skip(1)
+        .filter_map(|block| block.split("```").next())
+        .filter(|block| block.contains("[workspace.metadata.korsai"))
+        .collect();
+    assert_eq!(settings.len(), 2);
+    let root = super::scratch("readme-settings");
+    write_file(
+        &root.join("Cargo.toml"),
+        &format!(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n{}",
+            settings.concat()
+        ),
+    );
+    write_file(&root.join("src/lib.rs"), EXTERNAL_DEMO_SRC);
+    write_file(
+        &root.join("korsai-models/my-ffi.toml"),
+        "[blocking]\ncalls = [\"my_ffi::read\"]\n",
+    );
+    run_check(&root, &[]).unwrap();
+}

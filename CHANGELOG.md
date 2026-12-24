@@ -10,6 +10,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 - `needless-clone` (slop): copies of heap data (`clone`, `to_owned`, `to_string`, `to_vec`, `to_path_buf`, `to_os_string`) that production code only reads while the original stays in place, and copies of a whole struct of which only one field is used. Whether a reference could stand in for the copy comes from the facts of rustc's own borrow checker.
 
+### Fixed
+
+- The Crate Models example in the README, and the `silent-error` and `blocking-in-async` pages, name settings that korsai accepts.
+
 ## [0.18.1] - 2026-12-23
 
 ### Fixed
