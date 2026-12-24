@@ -6,7 +6,7 @@ Flags functions that share the same signature and body, in one package or in sev
 
 ## What it catches
 
-- **Copies in several packages (≥ 6 expressions):** Functions in different workspace packages with the same resolved signature and body: locals are compared by binding order, paths by resolved definition, and generics by position (so renames and different `use` imports still match).
+- **Copies in several packages (≥ 6 expressions):** Functions in different workspace packages with the same resolved signature and body: locals are compared by binding order, paths by resolved definition, and generics by position (so renames and different `use` imports still match). Names of lifetimes do not count, but `'static` for `'a`, or one lifetime for two, is another signature.
 - **Copies within one package:** Functions of one package with the same code, when it does something: at least 8 expressions, three of which call, compute or branch. Copies that call copies of each other's helpers count too. For methods of trait impls the bar is 20 expressions, in several packages too. A function of fewer than 12 expressions that gives a `bool` and has a number in it, or calls nothing, needs a word in common in the names too: `has_extras` and `sorts_groups` may both be `version >= 2` today. This holds across packages as well.
 
 Copies that were changed afterwards, in a literal or the order of operands too, are for [`repeated-logic`](repeated-logic.md), which says what differs.

@@ -87,7 +87,7 @@ fn fingerprint(tree: &Tree<'_>) -> u64 {
     let mut flags = tree.flags;
     flags.set(CodeFlags::TRAIT_IMPL, false);
     flags.set(CodeFlags::FOREIGN_TRAIT, false);
-    let mut hash = StableHash::new().bytes(&[flags.bits()]);
+    let mut hash = StableHash::new().bytes(&flags.bits().to_le_bytes());
     if let Some(gate) = tree.inner_gate() {
         hash = hash.field(gate.as_bytes());
     }
@@ -113,7 +113,10 @@ fn fingerprint(tree: &Tree<'_>) -> u64 {
             hash = hash
                 .bytes(&tree.label(index).to_le_bytes())
                 .bytes(&below.to_le_bytes());
-            if has_type_of_parts(kind) {
+            // `_` has nothing but its type, and `self` is judged below.
+            let names_a_type = kind == CodeKind::Pattern
+                && !(tree.kind(index + 1) == CodeKind::Binding && tree.text(index + 1) == "self");
+            if has_type_of_parts(kind) && !names_a_type {
                 continue;
             }
         }

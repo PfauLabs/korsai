@@ -1,9 +1,10 @@
 //! Builds the tree of a function from its HIR.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::iter::zip;
 use std::mem::discriminant;
 
-use rustc_ast::LitKind;
+use rustc_ast::{InlineAsmTemplatePiece, LitKind};
 use rustc_hir as hir;
 use rustc_hir::def::{CtorKind, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
@@ -16,9 +17,9 @@ use rustc_span::{ExpnKind, Span};
 
 use korsai::wire::{CodeKind, DROPS_TEMPORARY, DROPS_VALUE, SILENT_BORROW, StableHash};
 
-use super::normalize;
 use super::tree::{LabelId, Labels, NO_TYPE, Tree};
 use super::{Hir, from_macro};
+use super::{items, lifetimes, normalize};
 use crate::hir_util;
 use crate::keys::feed;
 
@@ -60,25 +61,27 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             .map(|param| self.pat(param.pat))
             .collect();
         let written = self.async_body(body.value, &mut kids);
-        let code = self.expr(written.unwrap_or(body.value));
         let sig = self
             .tcx
             .fn_sig(self.owner)
             .instantiate_identity()
             .skip_normalization();
-        let ty = if written.is_some() {
-            code.ty
-        } else {
-            self.labels.ty(sig.skip_binder().output())
-        };
-        kids.push(code);
-        let label = self.labels.id(CodeKind::Function, "");
+        let (code, output) = written.unwrap_or_else(|| (body.value, sig.skip_binder().output()));
+        kids.push(self.expr(code));
+        let ty = self.labels.ty(output);
+        let ties = lifetimes::ties(self.tcx, self.owner);
+        let label = self.labels.id(CodeKind::Function, &ties);
         (Tree::new(label, ty, span, kids), written.is_some())
     }
 
-    /// The code that the author of an async function wrote. The compiler moves the parameters
-    /// of an `async fn` into a future first, and so does `#[async_trait]`, into a boxed one.
-    fn async_body(&mut self, value: Hir<'tcx>, params: &mut [Tree]) -> Option<Hir<'tcx>> {
+    /// The code that the author of an async function wrote, and the type it gives. The compiler
+    /// moves the parameters of an `async fn` into a future first, and so does `#[async_trait]`,
+    /// into a boxed one.
+    fn async_body(
+        &mut self,
+        value: Hir<'tcx>,
+        params: &mut [Tree],
+    ) -> Option<(Hir<'tcx>, Ty<'tcx>)> {
         let future = match value.kind {
             ExprKind::Block(
                 hir::Block {
@@ -103,6 +106,10 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         else {
             return None;
         };
+        let ty::Coroutine(_, args) = self.typeck.expr_ty(future).kind() else {
+            return None;
+        };
+        let output = args.as_coroutine().return_ty();
         let from_attribute = source != hir::CoroutineSource::Fn;
         let ExprKind::Block(block, _) = self.tcx.hir_body(closure.body).value.kind else {
             return None;
@@ -134,7 +141,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 self.moved_param(pat, from, params);
             }
         }
-        written
+        written.map(|written| (written, output))
     }
 
     /// `pat` takes the value of the parameter `from`.
@@ -189,7 +196,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 let mut kids = vec![self.receiver(receiver)];
                 kids.extend(self.exprs(args));
                 if let Some(did) = self.typeck.type_dependent_def_id(expr.hir_id) {
-                    self.written_types(segment, expr.hir_id, &mut kids);
+                    kids.extend(self.type_arguments(did, expr.hir_id, segment, None));
                     let text = self.token(did);
                     self.node(CodeKind::Call, &text, expr, kids)
                 } else {
@@ -203,15 +210,15 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     ty::Adt(adt, _) => format!("{}.{name}", self.token(adt.did())),
                     _ => format!(".{name}"),
                 };
-                let kids = vec![self.expr(base)];
+                let kids = vec![self.operand(base)];
                 self.node(CodeKind::Field, &text, expr, kids)
             }
             ExprKind::Index(base, index, _) => {
-                let kids = vec![self.expr(base), self.expr(index)];
+                let kids = vec![self.operand(base), self.operand(index)];
                 self.node(CodeKind::Index, "", expr, kids)
             }
             ExprKind::Unary(op, operand) => {
-                let kids = vec![self.expr(operand)];
+                let kids = vec![self.operand(operand)];
                 self.node(CodeKind::Unary, op.as_str(), expr, kids)
             }
             ExprKind::Binary(op, left, right) => {
@@ -219,15 +226,15 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 self.node(CodeKind::Binary, op.node.as_str(), expr, kids)
             }
             ExprKind::Assign(target, value, _) => {
-                let kids = vec![self.expr(target), self.expr(value)];
+                let kids = vec![self.operand(target), self.operand(value)];
                 self.node(CodeKind::Assign, "", expr, kids)
             }
             ExprKind::AssignOp(op, target, value) => {
-                let kids = vec![self.expr(target), self.expr(value)];
+                let kids = vec![self.operand(target), self.operand(value)];
                 self.node(CodeKind::AssignOp, op.node.as_str(), expr, kids)
             }
             ExprKind::AddrOf(kind, mutability, inner) => {
-                let kids = vec![self.expr(inner)];
+                let kids = vec![self.operand(inner)];
                 let raw = if matches!(kind, BorrowKind::Ref) {
                     ""
                 } else {
@@ -237,7 +244,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 self.node(CodeKind::Borrow, text.trim_end(), expr, kids)
             }
             ExprKind::Cast(inner, _) => {
-                let kids = vec![self.expr(inner)];
+                let kids = vec![self.operand(inner)];
                 self.node(CodeKind::Cast, "", expr, kids)
             }
             ExprKind::Tup(parts) => {
@@ -249,7 +256,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 self.node(CodeKind::Sequence, "[]", expr, kids)
             }
             ExprKind::Repeat(value, _) => {
-                let kids = vec![self.expr(value)];
+                let kids = vec![self.operand(value)];
                 self.node(CodeKind::Sequence, "[;]", expr, kids)
             }
             ExprKind::Closure(closure) => self.closure(expr, closure),
@@ -274,7 +281,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 normalize::conditional(self.labels, tree)
             }
             ExprKind::Let(condition) => {
-                let value = self.expr(condition.init);
+                let value = self.operand(condition.init);
                 let kids = vec![self.pat(condition.pat), value];
                 self.node(CodeKind::LetCondition, "", expr, kids)
             }
@@ -348,6 +355,16 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         if did == self.owner.to_def_id() {
             return "~itself".to_owned();
         }
+        // Copies can call their generic parameters what they like.
+        if matches!(
+            self.tcx.def_kind(did),
+            DefKind::TyParam | DefKind::ConstParam
+        ) {
+            let generics = self.tcx.generics_of(self.tcx.parent(did));
+            if let Some(index) = generics.param_def_id_to_index(self.tcx, did) {
+                return format!("${index}");
+            }
+        }
         let token = self.labels.token(did).to_owned();
         // An item inside the function is another one in each copy.
         if did.is_local() && self.tcx.is_descendant_of(did, self.owner.to_def_id()) {
@@ -375,21 +392,13 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             }
             Res::Def(DefKind::Ctor(..), did) => (CodeKind::Build, self.token(self.tcx.parent(did))),
             Res::SelfCtor(alias) => (CodeKind::Build, self.self_type(alias)),
-            Res::Def(DefKind::ConstParam, did) => {
-                let index = self.tcx.opt_parent(did).and_then(|owner| {
-                    self.tcx
-                        .generics_of(owner)
-                        .param_def_id_to_index(self.tcx, did)
-                });
-                (CodeKind::Constant, format!("${index:?}"))
-            }
             Res::Def(_, did) => (CodeKind::Constant, self.token(did)),
             _ => (CodeKind::Other, format!("{:?}", discriminant(&res))),
         };
-        let mut kids = Vec::new();
-        if !matches!(kind, CodeKind::Build) {
-            self.path_types(qpath, res, expr.hir_id, &mut kids);
-        }
+        let kids = match res.opt_def_id() {
+            Some(did) if kind != CodeKind::Build => self.path_types(qpath, did, expr.hir_id),
+            _ => Vec::new(),
+        };
         self.node(kind, &text, expr, kids)
     }
 
@@ -405,58 +414,115 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         }
     }
 
-    /// The types that a path fixes and that the types of the code around it need not show: a
-    /// turbofish, and the `Self` type of a trait's item.
-    fn path_types(&mut self, qpath: &'tcx QPath<'tcx>, res: Res, id: HirId, kids: &mut Vec<Tree>) {
-        let segment = match qpath {
-            QPath::Resolved(_, path) => path.segments.last(),
-            QPath::TypeRelative(_, segment) => Some(*segment),
+    fn path_types(&mut self, qpath: &'tcx QPath<'tcx>, did: DefId, id: HirId) -> Vec<Tree> {
+        let (before, last) = match qpath {
+            QPath::Resolved(_, path) => match path.segments {
+                [.., before, last] => (Some(before), last),
+                [last] => (None, last),
+                [] => return Vec::new(),
+            },
+            QPath::TypeRelative(ty, last) => match ty.kind {
+                hir::TyKind::Path(QPath::Resolved(_, path)) => (path.segments.last(), *last),
+                _ => (None, *last),
+            },
         };
-        if let Some(did) = res.opt_def_id()
-            && self.tcx.trait_of_assoc(did).is_some()
-            && let Some(self_ty) = self.typeck.node_args(id).types().next()
-        {
-            let kid = self.type_argument(self_ty, qpath.span());
-            kids.push(kid);
-        }
-        if let Some(segment) = segment {
-            self.written_types(segment, id, kids);
-        }
+        let is_written = before.is_some_and(|segment| {
+            let mut args = segment.args().args.iter();
+            args.any(|arg| !matches!(arg, hir::GenericArg::Lifetime(_)))
+        });
+        self.type_arguments(did, id, last, Some(is_written))
     }
 
-    fn type_argument(&mut self, ty: Ty<'tcx>, span: Span) -> Tree {
-        let label = self.labels.id(CodeKind::TypeArgument, "");
-        let ty = self.labels.ty(ty);
-        Tree::new(label, ty, span, Vec::new())
-    }
-
-    fn written_types(&mut self, segment: &hir::PathSegment<'tcx>, id: HirId, kids: &mut Vec<Tree>) {
-        let Some(args) = segment.args else {
-            return;
-        };
-        let written = args
+    /// The generic arguments of `did` that the types of the code around it need not show: those
+    /// that are written, those that its signature does not have, and for a path the `Self` type of
+    /// a trait's item. `last` is the segment with its name, and `path` says of a path whether the
+    /// arguments of its impl or trait are written.
+    fn type_arguments(
+        &mut self,
+        did: DefId,
+        id: HirId,
+        last: &hir::PathSegment<'tcx>,
+        path: Option<bool>,
+    ) -> Vec<Tree> {
+        let args = self.typeck.node_args(id);
+        if args.iter().all(|arg| arg.as_region().is_some()) {
+            return Vec::new();
+        }
+        let generics = self.tcx.generics_of(did);
+        let (parents, own) = args.as_slice().split_at(generics.parent_count);
+        let shown = self.signature_params(did);
+        // An item of the impl that this function is in, for the same type.
+        let is_same_impl = zip(0_u32.., parents)
+            .all(|(at, arg)| arg.as_region().is_some() || param_index(*arg) == Some(at));
+        let is_of_trait = path.is_some() && self.tcx.trait_of_assoc(did).is_some();
+        let mut written = last
+            .args()
             .args
             .iter()
-            .filter(|arg| matches!(arg, hir::GenericArg::Type(_) | hir::GenericArg::Const(_)))
-            .count();
-        if written == 0 {
-            return;
-        }
-        let all = self.typeck.node_args(id);
-        let own: Vec<ty::GenericArg<'tcx>> =
-            all.iter().filter(|arg| arg.as_region().is_none()).collect();
-        for arg in &own[own.len().saturating_sub(written)..] {
-            if let Some(ty) = arg.as_type() {
-                let kid = self.type_argument(ty, args.span_ext);
-                kids.push(kid);
-            } else if let Some(constant) = arg.as_const() {
-                let label = self
-                    .labels
-                    .id(CodeKind::TypeArgument, &constant.to_string());
-                let kid = Tree::new(label, NO_TYPE, args.span_ext, Vec::new());
-                kids.push(kid);
+            .filter(|arg| !matches!(arg, hir::GenericArg::Lifetime(_)));
+        let mut hidden = Vec::new();
+        for (at, &arg) in zip(0_u32.., parents) {
+            let is_shown = is_same_impl || shown.contains(&at);
+            if (at == 0 && is_of_trait) || path == Some(true) || !is_shown {
+                hidden.push(arg);
             }
         }
+        for (param, &arg) in zip(&generics.own_params, own) {
+            if arg.as_region().is_some() {
+                continue;
+            }
+            let is_written = written
+                .next()
+                .is_some_and(|arg| !matches!(arg, hir::GenericArg::Infer(_)));
+            if is_written || !shown.contains(&param.index) {
+                hidden.push(arg);
+            }
+        }
+        hidden
+            .into_iter()
+            .filter_map(|arg| self.type_argument(arg, last.ident.span))
+            .collect()
+    }
+
+    /// The generic parameters that the types of a function's parameters and result, or the type
+    /// of a constant, determine.
+    fn signature_params(&self, did: DefId) -> HashSet<u32> {
+        let types = if self.tcx.def_kind(did).is_fn_like() {
+            let signature = self.tcx.fn_sig(did).instantiate_identity();
+            signature
+                .skip_normalization()
+                .skip_binder()
+                .inputs_and_output
+                .to_vec()
+        } else {
+            let ty = self.tcx.type_of(did).instantiate_identity();
+            vec![ty.skip_normalization()]
+        };
+        let mut found = HashSet::new();
+        for ty in types {
+            let mut parts = ty.walk();
+            while let Some(part) = parts.next() {
+                // `T::Item` can be the same for two types.
+                if part
+                    .as_type()
+                    .is_some_and(|ty| matches!(ty.kind(), ty::Alias(..)))
+                {
+                    parts.skip_current_subtree();
+                }
+                found.extend(param_index(part));
+            }
+        }
+        found
+    }
+
+    fn type_argument(&mut self, arg: ty::GenericArg<'tcx>, span: Span) -> Option<Tree> {
+        let (text, ty) = if let Some(ty) = arg.as_type() {
+            (String::new(), self.labels.ty(ty))
+        } else {
+            (self.labels.const_text(arg.as_const()?), NO_TYPE)
+        };
+        let label = self.labels.id(CodeKind::TypeArgument, &text);
+        Some(Tree::new(label, ty, span, Vec::new()))
     }
 
     fn call(&mut self, expr: Hir<'tcx>, callee: Hir<'tcx>, args: &'tcx [hir::Expr<'tcx>]) -> Tree {
@@ -572,7 +638,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         let mut kids: Vec<Tree> = fields
             .iter()
             .map(|field| {
-                let value = self.expr(field.expr);
+                let value = self.operand(field.expr);
                 let label = self.labels.id(CodeKind::FieldInit, field.ident.as_str());
                 Tree::new(label, NO_TYPE, field.span, vec![value])
             })
@@ -661,9 +727,13 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 if matches!(item.kind, hir::ItemKind::Use(..)) {
                     return None;
                 }
-                let hash = self.written_hash(item.span);
+                let hash = self.item_hash(item, item.span);
                 // A copy of the function would have a state of its own here.
-                let state = if self.is_state(item) { "state " } else { "" };
+                let state = if items::is_state(self.tcx, item) {
+                    "state "
+                } else {
+                    ""
+                };
                 let name = item
                     .kind
                     .ident()
@@ -678,31 +748,15 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         }
     }
 
-    /// A hash of the code as written.
-    fn written_hash(&self, span: Span) -> u64 {
-        let source = self.tcx.sess.source_map().span_to_snippet(span);
-        let text = source.unwrap_or_else(|error| format!("{span:?}: {error:?}"));
-        StableHash::new().field(text.as_bytes()).finish()
-    }
-
-    /// Whether the item is a `static` that changes, other than a cell that is set once.
-    fn is_state(&self, item: &hir::Item<'tcx>) -> bool {
-        let hir::ItemKind::Static(mutability, ..) = item.kind else {
-            return false;
-        };
-        let ty = self
-            .tcx
-            .type_of(item.owner_id)
-            .instantiate_identity()
-            .skip_normalization();
-        let set_once = matches!(ty.kind(), ty::Adt(adt, _)
-            if matches!(self.tcx.item_name(adt.did()).as_str(), "OnceLock" | "LazyLock" | "OnceCell" | "Lazy"));
-        mutability.is_mut()
-            || !(set_once
-                || ty.is_freeze(
-                    self.tcx,
-                    ty::TypingEnv::non_body_analysis(self.tcx, item.owner_id),
-                ))
+    /// A hash of the item as written at `span` and of what its names stand for.
+    fn item_hash(&mut self, item: &'tcx hir::Item<'tcx>, span: Span) -> u64 {
+        let text = source(self.tcx, span);
+        let mut hash = StableHash::new().field(text.as_bytes());
+        for name in items::names(self.tcx, self.typeck, item) {
+            let token = name.map_or_else(String::new, |did| self.token(did));
+            hash = hash.field(token.as_bytes());
+        }
+        hash.finish()
     }
 
     fn match_expr(
@@ -722,7 +776,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             _ => None,
         };
         if let Some((kind, value)) = desugared {
-            let kids = vec![self.expr(value)];
+            let kids = vec![self.operand(value)];
             return self.node(kind, "", expr, kids);
         }
         if matches!(source, MatchSource::ForLoopDesugar)
@@ -731,13 +785,13 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             && let ExprKind::Loop(block, ..) = arm.body.kind
             && let Some((pat, body)) = for_parts(block)
         {
-            let iterated = self.expr(iterated);
+            let iterated = self.operand(iterated);
             self.loops.push(arm.body.hir_id);
             let kids = vec![self.pat(pat), iterated, self.expr(body)];
             self.loops.pop();
             return self.node(CodeKind::For, "", expr, kids);
         }
-        let mut kids = vec![self.expr(scrutinee)];
+        let mut kids = vec![self.operand(scrutinee)];
         for arm in arms {
             let mut parts = vec![self.pat(arm.pat)];
             parts.extend(arm.guard.map(|guard| self.expr(guard)));
@@ -751,7 +805,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
 
     fn pat(&mut self, pat: &'tcx hir::Pat<'tcx>) -> Tree {
         if from_macro(pat.span) {
-            return self.macro_call(pat.span, NO_TYPE, |inside| inside.visit_pat(pat));
+            let ty = self.ty_label(self.typeck.node_type_opt(pat.hir_id));
+            return self.macro_call(pat.span, ty, |inside| inside.visit_pat(pat));
         }
         let (text, kids) = match pat.kind {
             PatKind::Wild => ("_".to_owned(), Vec::new()),
@@ -790,12 +845,14 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 format!("&{}", mutability.prefix_str()),
                 vec![self.pat(inner)],
             ),
-            PatKind::Expr(value) => (self.pat_value(value), Vec::new()),
+            PatKind::Expr(value) => self.pat_value(value),
             PatKind::Range(from, to, end) => {
                 let mut edge = |edge: Option<&'tcx hir::PatExpr<'tcx>>| {
-                    edge.map_or_else(String::new, |edge| self.pat_value(edge))
+                    edge.map_or_else(Default::default, |edge| self.pat_value(edge))
                 };
-                (format!("{}{end:?}{}", edge(from), edge(to)), Vec::new())
+                let ((from, mut kids), (to, more)) = (edge(from), edge(to));
+                kids.extend(more);
+                (format!("{from}{end:?}{to}"), kids)
             }
             PatKind::Slice(before, middle, after) => {
                 let text = format!("[{}{}{}", before.len(), middle.is_some(), after.len());
@@ -846,19 +903,21 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         }
     }
 
-    fn pat_value(&mut self, value: &'tcx hir::PatExpr<'tcx>) -> String {
+    /// The text of a value in a pattern, and the types that its path fixes.
+    fn pat_value(&mut self, value: &'tcx hir::PatExpr<'tcx>) -> (String, Vec<Tree>) {
         match value.kind {
             PatExprKind::Lit { lit, negated } => {
                 let sign = if negated { "-" } else { "" };
-                format!("={sign}{}", literal_text(&lit.node))
+                (format!("={sign}{}", literal_text(&lit.node)), Vec::new())
             }
             PatExprKind::Path(ref qpath) => match self.typeck.qpath_res(qpath, value.hir_id) {
                 Res::Def(DefKind::Ctor(_, CtorKind::Const), did) => {
-                    self.token(self.tcx.parent(did))
+                    (self.token(self.tcx.parent(did)), Vec::new())
                 }
-                res => res
-                    .opt_def_id()
-                    .map_or_else(String::new, |did| self.token(did)),
+                res => res.opt_def_id().map_or_else(Default::default, |did| {
+                    let kids = self.path_types(qpath, did, value.hir_id);
+                    (self.token(did), kids)
+                }),
             },
         }
     }
@@ -878,6 +937,17 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         let (hash, kids) = inside.finish();
         let label = self.labels.id(CodeKind::Macro, &format!("{name}#{hash:x}"));
         Tree::new(label, ty, span, kids)
+    }
+}
+
+/// The index of the generic parameter that `arg` is.
+fn param_index(arg: ty::GenericArg<'_>) -> Option<u32> {
+    if let Some(ty::Param(param)) = arg.as_type().map(Ty::kind) {
+        return Some(param.index);
+    }
+    match arg.as_const()?.kind() {
+        ty::ConstKind::Param(param) => Some(param.index),
+        _ => None,
     }
 }
 
@@ -925,17 +995,18 @@ fn literal_text(lit: &LitKind) -> String {
     }
 }
 
-/// The format string behind the bytes that `format_args!` compiles to: runs of text with their
-/// length before them, and a byte with the two high bits set for each `{}`, whose low bits say
-/// which options follow. None when the bytes are something else.
-fn template_text(bytes: &[u8]) -> Option<String> {
+/// The format string behind the bytes that `format_args!` compiles to, and what is between its
+/// braces: runs of text with their length before them, and a byte with the two high bits set for
+/// each `{}`, whose low bits say which options follow. None when the bytes are something else.
+fn template_text(bytes: &[u8]) -> Option<(String, Vec<String>)> {
     let mut text = String::from("\"");
+    let mut options = Vec::new();
     let mut rest = bytes;
     loop {
         let (&head, after) = rest.split_first()?;
         rest = after;
         match head {
-            0 if rest.is_empty() => return Some(text),
+            0 if rest.is_empty() => return Some((text, options)),
             1..=0x80 => {
                 let len = if head == 0x80 {
                     let (len, after) = rest.split_first_chunk::<2>()?;
@@ -949,20 +1020,60 @@ fn template_text(bytes: &[u8]) -> Option<String> {
                 text.push_str(std::str::from_utf8(piece).ok()?);
             }
             0xc0..=0xff => {
-                let options: usize = [4, 2, 2, 2]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(bit, len)| if head & (1 << bit) == 0 { 0 } else { len })
-                    .sum();
-                let (options, after) = rest.split_at_checked(options)?;
-                rest = after;
-                text.push('{');
-                text.extend(options.iter().map(|option| format!("{option:x}")));
-                text.push('}');
+                let option = format_options(head, &mut rest)?;
+                text.extend(["{", &option, "}"]);
+                options.push(option);
             }
             _ => return None,
         }
     }
+}
+
+/// The options of one `{}` as they are written, such as `:>8.3`, from the numbers after `head`.
+/// The bits are those of `rustc_ast_lowering::format`. The trait, such as `?`, is not in them.
+fn format_options(head: u8, rest: &mut &[u8]) -> Option<String> {
+    const DEFAULT: u32 = 0x6000_0020;
+    let mut number = |bit: u8, len: usize| -> Option<Option<u32>> {
+        if head & (1 << bit) == 0 {
+            return Some(None);
+        }
+        let (bytes, after) = rest.split_at_checked(len)?;
+        *rest = after;
+        let number = bytes
+            .iter()
+            .rfold(0, |sum, &byte| sum << 8 | u32::from(byte));
+        Some(Some(number))
+    };
+    let flags = number(0, 4)?.unwrap_or(DEFAULT);
+    let (width, precision, argument) = (number(1, 2)?, number(2, 2)?, number(3, 2)?);
+    let has = |bit: u32| flags & (1 << bit) != 0;
+    let count = |number: Option<u32>, from_argument: u8| {
+        let mark = if head & from_argument == 0 { "" } else { "$" };
+        format!("{}{mark}", number.unwrap_or(0))
+    };
+    let mut text = String::new();
+    if let Some(align) = ["<", ">", "^"].get((flags >> 29 & 3) as usize) {
+        let fill = char::from_u32(flags & 0x1f_ffff)?;
+        text.extend((fill != ' ').then_some(fill));
+        text.push_str(align);
+    }
+    for (bit, mark) in [(21, "+"), (22, "-"), (23, "#"), (24, "0")] {
+        text.push_str(if has(bit) { mark } else { "" });
+    }
+    if has(27) {
+        text.push_str(&count(width, 1 << 4));
+    }
+    if has(28) {
+        text.push('.');
+        text.push_str(&count(precision, 1 << 5));
+    }
+    for (bit, mark) in [(25, "x?"), (26, "X?")] {
+        text.push_str(if has(bit) { mark } else { "" });
+    }
+    if !text.is_empty() {
+        text.insert(0, ':');
+    }
+    Some(argument.map_or_else(String::new, |argument| argument.to_string()) + &text)
 }
 
 /// Walks code that a macro wrote: hashes its shape and hands the code that the macro's caller
@@ -991,36 +1102,51 @@ impl<'b, 'a, 'tcx> Inside<'b, 'a, 'tcx> {
     }
 }
 
-/// What stands for a literal whose text a built-in macro takes from the place it is called at or
-/// from the build: the call, or nothing for a call that another macro makes.
-fn place_text(tcx: TyCtxt<'_>, span: Span) -> Option<String> {
+/// The code as written.
+fn source(tcx: TyCtxt<'_>, span: Span) -> String {
+    let text = tcx.sess.source_map().span_to_snippet(span);
+    text.unwrap_or_else(|error| format!("{span:?}: {error:?}"))
+}
+
+/// A call of a built-in macro whose value is not all that it says.
+enum BuiltIn {
+    /// The value is a place in the code. Empty for a call that another macro makes.
+    Place(String),
+    /// The value comes from the build, where it can be the same for another call.
+    Build(String),
+}
+
+/// The built-in macro that wrote the code at `span`.
+fn built_in(tcx: TyCtxt<'_>, span: Span) -> Option<BuiltIn> {
     let expn = hir_util::expn_chain(span, 16).next()?;
     let ExpnKind::Macro(_, name) = expn.kind else {
         return None;
     };
-    if !matches!(
-        name.as_str(),
-        "line"
-            | "column"
-            | "file"
-            | "module_path"
-            | "concat"
-            | "env"
-            | "option_env"
-            | "include_str"
-            | "include_bytes"
-            | "cfg"
-    ) {
-        return None;
+    let places = ["line", "column", "file", "module_path"];
+    match name.as_str() {
+        "cfg" | "env" | "option_env" | "include_str" | "include_bytes" => {
+            let call = source(tcx, expn.call_site);
+            // The caller of the macro around it says what `$name` is.
+            Some(BuiltIn::Build(if call.contains('$') {
+                source(tcx, span.source_callsite())
+            } else {
+                call
+            }))
+        }
+        name if places.contains(&name) || name == "concat" => {
+            let call = source(tcx, expn.call_site);
+            let has_place = |place: &&str| call.contains(&format!("{place}!"));
+            if name == "concat" && !places.iter().any(has_place) {
+                return None;
+            }
+            Some(BuiltIn::Place(if expn.call_site.from_expansion() {
+                String::new()
+            } else {
+                call
+            }))
+        }
+        _ => None,
     }
-    if expn.call_site.from_expansion() {
-        return Some(String::new());
-    }
-    tcx.sess
-        .source_map()
-        .span_to_snippet(expn.call_site)
-        .ok()
-        .or_else(|| Some(String::new()))
 }
 
 impl<'tcx> Visitor<'tcx> for Inside<'_, '_, 'tcx> {
@@ -1042,19 +1168,32 @@ impl<'tcx> Visitor<'tcx> for Inside<'_, '_, 'tcx> {
             return;
         }
         self.feed(discriminant(&expr.kind));
+        let built_in = built_in(self.builder.tcx, expr.span);
+        if let Some(BuiltIn::Build(call)) = &built_in {
+            self.feed(call);
+        }
         match expr.kind {
             ExprKind::Lit(lit) => {
-                let place = place_text(self.builder.tcx, expr.span);
-                if place.as_ref().is_some_and(String::is_empty) {
-                    return;
-                }
-                let text = match lit.node {
-                    LitKind::ByteStr(symbol, _) if place.is_none() => {
-                        template_text(symbol.as_byte_str())
+                let value = literal_text(&lit.node);
+                let text = match (built_in, lit.node) {
+                    (Some(BuiltIn::Place(call)), _) if call.is_empty() => return,
+                    (Some(BuiltIn::Place(call)), _) => call,
+                    (Some(BuiltIn::Build(call)), _) => {
+                        self.feed(value);
+                        call
                     }
-                    _ => place,
-                }
-                .unwrap_or_else(|| literal_text(&lit.node));
+                    (None, LitKind::ByteStr(symbol, _)) => {
+                        match template_text(symbol.as_byte_str()) {
+                            Some((text, options)) => {
+                                // Nobody can pass these as a value.
+                                self.feed(options);
+                                text
+                            }
+                            None => value,
+                        }
+                    }
+                    _ => value,
+                };
                 if matches!(lit.node, LitKind::Str(..) | LitKind::ByteStr(..)) {
                     // The text of a format string or a message.
                     let label = self.builder.labels.id(CodeKind::Literal, &text);
@@ -1076,6 +1215,29 @@ impl<'tcx> Visitor<'tcx> for Inside<'_, '_, 'tcx> {
             ExprKind::Binary(op, ..) => self.feed(discriminant(&op.node)),
             ExprKind::AssignOp(op, ..) => self.feed(discriminant(&op.node)),
             ExprKind::Unary(op, _) => self.feed(discriminant(&op)),
+            ExprKind::AddrOf(_, mutability, _) => self.feed(mutability.prefix_str()),
+            ExprKind::Break(to, _) | ExprKind::Continue(to) => {
+                let depth = self.builder.loop_depth(to);
+                self.feed(depth);
+            }
+            ExprKind::Struct(_, fields, _) => {
+                for field in fields {
+                    self.feed(field.ident.as_str());
+                }
+            }
+            ExprKind::OffsetOf(_, fields) => {
+                for field in fields {
+                    self.feed(field.as_str());
+                }
+            }
+            ExprKind::InlineAsm(asm) => {
+                self.feed(InlineAsmTemplatePiece::to_string(asm.template));
+                self.feed(asm.options.human_readable_names());
+                for (operand, _) in asm.operands {
+                    self.feed(discriminant(operand));
+                    self.feed(operand.reg().map(|reg| reg.to_string()));
+                }
+            }
             _ => {}
         }
         intravisit::walk_expr(self, expr);
@@ -1084,9 +1246,9 @@ impl<'tcx> Visitor<'tcx> for Inside<'_, '_, 'tcx> {
     fn visit_stmt(&mut self, stmt: &'tcx hir::Stmt<'tcx>) {
         if let StmtKind::Item(id) = stmt.kind {
             let item = self.builder.tcx.hir_item(id);
-            let written = self.builder.written_hash(item.span.source_callsite());
-            self.feed(written);
-            if self.builder.is_state(item) {
+            let hash = self.builder.item_hash(item, item.span.source_callsite());
+            self.feed(hash);
+            if items::is_state(self.builder.tcx, item) {
                 let label = self.builder.labels.id(CodeKind::Item, "state ");
                 let kid = Tree::new(label, NO_TYPE, item.span, Vec::new());
                 self.kids.push(kid);
@@ -1107,7 +1269,31 @@ impl<'tcx> Visitor<'tcx> for Inside<'_, '_, 'tcx> {
             self.feed(mode.prefix_str());
             self.builder.bind(id, pat.span);
         }
+        if let PatKind::Struct(_, fields, _) = pat.kind {
+            for field in fields {
+                self.feed(field.ident.as_str());
+            }
+        }
         intravisit::walk_pat(self, pat);
+    }
+
+    fn visit_pat_expr(&mut self, value: &'tcx hir::PatExpr<'tcx>) {
+        let (text, kids) = self.builder.pat_value(value);
+        self.feed(text);
+        self.kids.extend(kids);
+    }
+
+    fn visit_ty(&mut self, ty: &'tcx hir::Ty<'tcx, hir::AmbigArg>) {
+        let typeck = self.builder.typeck;
+        let resolved = (ty.hir_id.owner == typeck.hir_owner)
+            .then(|| typeck.node_type_opt(ty.hir_id))
+            .flatten();
+        if let Some(ty) = resolved {
+            let text = self.builder.labels.ty_text(ty);
+            self.feed(text);
+        } else {
+            intravisit::walk_ty(self, ty);
+        }
     }
 
     fn visit_qpath(&mut self, qpath: &'tcx QPath<'tcx>, id: HirId, _span: Span) {

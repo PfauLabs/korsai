@@ -136,24 +136,66 @@ fn gate_end(tokens: &[Token<'_>]) -> Option<usize> {
 
 /// The number of tokens of the statement, arm or argument that `tokens` start with.
 fn piece_length(tokens: &[Token<'_>]) -> usize {
+    let text = |at: usize| tokens.get(at).map_or("", |token| token.text);
     let mut depth = 0_u32;
+    // The code whose end is asked for: after attributes, and after the `=>` of an arm.
+    let mut start = text(0);
     for (at, token) in tokens.iter().enumerate() {
         match token.text {
-            "(" | "[" | "{" => depth += 1,
+            "(" | "[" | "{" => {
+                // The braces of `name! { .. }`, or of `macro_rules! name { .. }`.
+                if depth == 0 && token.text == "{" && at > 1 {
+                    let is_macro = text(at - 1) == "!" || text(at - 2) == "!";
+                    start = if is_macro { "{" } else { start };
+                }
+                depth += 1;
+            }
             ")" | "]" | "}" if depth == 0 => return at,
-            ")" | "]" => depth -= 1,
+            ")" | "]" => {
+                depth -= 1;
+                if depth == 0 && start == "#" {
+                    start = text(at + 1);
+                }
+            }
             "}" => {
                 depth -= 1;
-                let goes_on = tokens
-                    .get(at + 1)
-                    .is_some_and(|next| matches!(next.text, "else" | "." | "?" | ";" | ","));
-                if depth == 0 && !goes_on {
+                let goes_on = matches!(
+                    text(at + 1),
+                    "else" | "." | "?" | ";" | "," | "=" | "+" | "/" | "%" | "^" | "as"
+                );
+                if depth == 0 && !goes_on && ends_in_braces(start) {
                     return at + 1;
                 }
             }
+            ">" if depth == 0 && at > 0 && text(at - 1) == "=" => start = text(at + 1),
             ";" | "," if depth == 0 => return at + 1,
             _ => {}
         }
     }
     tokens.len()
+}
+
+/// Whether code that starts with the token needs no `;` or `,` after its last brace.
+fn ends_in_braces(start: &str) -> bool {
+    start.starts_with('\'')
+        || matches!(
+            start,
+            "{" | "if"
+                | "match"
+                | "for"
+                | "while"
+                | "loop"
+                | "unsafe"
+                | "async"
+                | "const"
+                | "extern"
+                | "fn"
+                | "pub"
+                | "impl"
+                | "mod"
+                | "struct"
+                | "enum"
+                | "union"
+                | "trait"
+        )
 }

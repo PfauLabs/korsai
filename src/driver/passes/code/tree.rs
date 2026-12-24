@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use rustc_hir::def_id::{CRATE_DEF_ID, CrateNum, DefId, LOCAL_CRATE, LocalDefId};
 use rustc_infer::infer::TyCtxtInferExt as _;
-use rustc_middle::ty::{self, Ty, TyCtxt, TypeVisitableExt as _};
-use rustc_span::Span;
+use rustc_middle::ty::{self, Ty, TyCtxt, TypeFoldable, TypeVisitableExt as _};
+use rustc_span::{Span, Symbol};
 use rustc_trait_selection::infer::InferCtxtExt as _;
 
 use korsai::wire::{CodeKind, CodeNode, RawCodeLabel, StatementAt};
@@ -84,8 +84,8 @@ pub(super) struct Labels<'tcx> {
     tcx: TyCtxt<'tcx>,
     /// The libraries of the workspace that this crate knows, and this crate.
     workspace: Vec<CrateNum>,
-    /// What stands for the crate in the paths of its own items: its name, or `bin:tool` for a
-    /// target beside the library, whose name can be the same.
+    /// What stands for the crate in the paths of its own items: its name, or `app::bin:tool` for
+    /// a target of the package `app` beside the library. Two targets can have the same name.
     krate: String,
     ids: HashMap<(CodeKind, String), LabelId>,
     list: Vec<RawCodeLabel>,
@@ -106,8 +106,7 @@ impl<'tcx> Labels<'tcx> {
                 .filter(|krate| keys.is_workspace_def(krate.as_def_id()))
                 .collect(),
             krate: keys
-                .root_path()
-                .pop()
+                .target_path()
                 .unwrap_or_else(|| tcx.crate_name(LOCAL_CRATE).to_string()),
             ids: HashMap::new(),
             list: Vec::new(),
@@ -174,8 +173,7 @@ impl<'tcx> Labels<'tcx> {
         if let Some(&id) = self.types.get(&(ty, owner)) {
             return id;
         }
-        let mut text = String::new();
-        self.write_ty(ty, &mut text, 0);
+        let text = self.ty_text(ty);
         let id = self.id(CodeKind::Type, &text);
         self.types.insert((ty, owner), id);
         // All closures have one text, whatever they hold.
@@ -183,6 +181,16 @@ impl<'tcx> Labels<'tcx> {
             self.dropped.insert((id, owner));
         }
         id
+    }
+
+    pub fn ty_text(&mut self, ty: Ty<'tcx>) -> String {
+        let mut text = String::new();
+        self.write_ty(ty, &mut text, 0);
+        text
+    }
+
+    pub fn const_text(&self, constant: ty::Const<'tcx>) -> String {
+        by_index(self.tcx, constant).to_string()
     }
 
     /// Whether dropping the value is more than freeing memory. A value that can be cloned is data,
@@ -278,7 +286,7 @@ impl<'tcx> Labels<'tcx> {
                 out.push('[');
                 self.write_ty(inner, out, depth + 1);
                 out.push_str("; ");
-                out.push_str(&len.to_string());
+                out.push_str(&self.const_text(len));
                 out.push(']');
             }
             ty::Tuple(parts) => {
@@ -300,7 +308,9 @@ impl<'tcx> Labels<'tcx> {
             | ty::CoroutineWitness(..) => out.push_str("{closure}"),
             _ => {
                 let text = ty::print::with_crate_prefix!(ty::print::with_no_trimmed_paths!(
-                    self.tcx.erase_and_anonymize_regions(ty).to_string()
+                    self.tcx
+                        .erase_and_anonymize_regions(by_index(self.tcx, ty))
+                        .to_string()
                 ));
                 let mut parts = text.split("crate::");
                 out.push_str(parts.next().unwrap_or_default());
@@ -329,11 +339,31 @@ impl<'tcx> Labels<'tcx> {
             if let Some(part) = arg.as_type() {
                 self.write_ty(part, out, depth + 1);
             } else if let Some(constant) = arg.as_const() {
-                out.push_str(&constant.to_string());
+                out.push_str(&self.const_text(constant));
             }
         }
         if open {
             out.push('>');
         }
     }
+}
+
+/// `value` with `$0`, `$1` and so on for the names of generic parameters.
+fn by_index<'tcx, T: TypeFoldable<TyCtxt<'tcx>>>(tcx: TyCtxt<'tcx>, value: T) -> T {
+    let name = |index: u32| Symbol::intern(&format!("${index}"));
+    value.fold_with(&mut ty::BottomUpFolder {
+        tcx,
+        ty_op: |ty: Ty<'tcx>| match ty.kind() {
+            ty::Param(param) => Ty::new_param(tcx, param.index, name(param.index)),
+            _ => ty,
+        },
+        lt_op: |lifetime| lifetime,
+        ct_op: |constant: ty::Const<'tcx>| match constant.kind() {
+            ty::ConstKind::Param(param) => {
+                let param = ty::ParamConst::new(param.index, name(param.index));
+                ty::Const::new_param(tcx, param)
+            }
+            _ => constant,
+        },
+    })
 }

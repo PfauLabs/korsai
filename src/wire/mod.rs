@@ -132,7 +132,7 @@ define_flags! {
     /// Boolean attributes of a function's code tree ([`RawCode`]).
     #[derive(Serialize, Deserialize)]
     #[serde(transparent)]
-    pub struct CodeFlags(u8) {
+    pub struct CodeFlags(u16) {
         const UNSAFE = 1 << 0;
         const CONST = 1 << 1;
         const ASYNC = 1 << 2;
@@ -143,6 +143,8 @@ define_flags! {
         const TRAIT_IMPL = 1 << 5;
         /// The trait is not one of the workspace's own.
         const FOREIGN_TRAIT = 1 << 6;
+        /// Knows where it is called from: `#[track_caller]`.
+        const TRACK_CALLER = 1 << 7;
     }
 }
 

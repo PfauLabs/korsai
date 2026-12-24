@@ -53,6 +53,13 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
         self.target_segment.iter().cloned().collect()
     }
 
+    /// How the paths of this target's own items start when it is not the library: with the package,
+    /// since other packages can have a target of the same name.
+    pub fn target_path(&self) -> Option<String> {
+        let segment = self.target_segment.as_ref()?;
+        Some(format!("{}::{segment}", self.current_package))
+    }
+
     pub fn package_for_def(&self, def_id: DefId) -> Option<&'a str> {
         if def_id.is_local() {
             return Some(self.current_package);

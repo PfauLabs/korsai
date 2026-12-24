@@ -4,6 +4,8 @@
 
 mod build;
 mod gates;
+mod items;
+mod lifetimes;
 mod normalize;
 mod tree;
 
@@ -89,6 +91,9 @@ fn surroundings<'tcx>(
                 }
                 Attribute::Parsed(AttributeKind::TargetFeature { .. }) if depth == 0 => {
                     flags.set(CodeFlags::TARGET_FEATURE, true);
+                }
+                Attribute::Parsed(AttributeKind::TrackCaller(..)) if depth == 0 => {
+                    flags.set(CodeFlags::TRACK_CALLER, true);
                 }
                 _ => {}
             }

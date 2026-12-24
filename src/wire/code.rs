@@ -14,7 +14,8 @@ pub enum CodeKind {
     Type,
     /// Not a node: something the function is under, such as a `cfg` or a trait.
     Context,
-    /// The function: its parameter patterns, then its body.
+    /// The function: its parameter patterns, then its body. The text says which lifetimes of the
+    /// signature are the same or `'static`; its types do not.
     Function,
     /// A use of a local.
     Local,

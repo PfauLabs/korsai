@@ -3776,6 +3776,36 @@ fn bool_literal_argument() {
     ]);
 }
 
+/// Functions that read alike and call other items, use other types or belong to another state.
+#[test]
+fn duplicate_body_knows_what_the_names_stand_for() {
+    let found = reports(workspace("duplicate_body_resolved", None), "duplicate-body");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            "app::head,base::head",
+            "app::same::aim,app::same::point",
+            "app::same::fetch,app::same::load",
+            "app::same::reach,app::same::span",
+            "app::same::sum,app::same::total",
+        ])
+    );
+}
+
+/// The options of a `{}` are no value that a function could take.
+#[test]
+fn repeated_logic_shows_format_options_as_written() {
+    let found = reports(workspace("duplicate_body_resolved", None), "repeated-logic");
+    let found = report(&found, "app::build::pad,app::build::round");
+    assert!(
+        found
+            .fix
+            .contains("with a `String` for `format!(x, \"{:4}\")` / `format!(x, \"{:.4}\")`"),
+        "{}",
+        found.fix
+    );
+}
+
 #[test]
 fn duplicate_body() {
     check(&[

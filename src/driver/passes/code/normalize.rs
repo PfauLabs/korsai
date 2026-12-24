@@ -67,7 +67,7 @@ pub(super) fn conditional(labels: &mut Labels<'_>, mut tree: Tree) -> Tree {
     let otherwise = rest.first().cloned().unwrap_or(empty);
     let wild = Tree {
         label: labels.id(CodeKind::Pattern, "_"),
-        ty: NO_TYPE,
+        ty: value.ty,
         local: None,
         span: otherwise.span.shrink_to_lo(),
         kids: Vec::new(),
@@ -101,6 +101,11 @@ pub(super) fn holds_temporary(labels: &Labels<'_>, tree: &Tree) -> bool {
 fn is_made(labels: &Labels<'_>, tree: &Tree) -> bool {
     matches!(
         labels.kind(tree.label),
-        CodeKind::Call | CodeKind::CallValue | CodeKind::Try | CodeKind::Await
+        CodeKind::Call
+            | CodeKind::CallValue
+            | CodeKind::Try
+            | CodeKind::Await
+            | CodeKind::Build
+            | CodeKind::Macro
     ) && labels.is_dropped(tree.ty)
 }
