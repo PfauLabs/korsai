@@ -1,0 +1,226 @@
+# Configuration and CLI reference
+
+korsai needs no configuration file to run. When you do want to override defaults, put settings in one of three places at the workspace root:
+
+- `[workspace.metadata.korsai]` in the root `Cargo.toml`
+- `[package.metadata.korsai]` in a single-package `Cargo.toml`
+- `korsai.toml` at the workspace root (handy for Bazel or Buck2 projects without a root `Cargo.toml`)
+
+Keep only one root location; having settings in more than one is an error. Command-line flags override file settings.
+
+## Workspace settings
+
+```toml
+[workspace.metadata.korsai]
+profile = "slop"                         # "slop", "architecture", "all" (default), or a list
+# only = ["blocking-in-async"]           # mutually exclusive with `profile`
+ignore = ["long-file", "wide-directory"]
+exclude_paths = ["examples/**"]
+exclude_packages = ["legacy-crate"]      # still compiled so cross-crate calls stay accurate
+generated = ["src/proto/**"]
+include_xtask = false                    # xtask packages are skipped by default
+disable_models = ["hmac"]                # turn off specific built-in crate models
+```
+
+Excluded packages and generated files are still compiled and kept in the call graph, so cross-crate references into or out of them stay accurate; korsai only hides findings located in them.
+
+## Per-crate settings in workspace members
+
+Any member crate can disable rules or exclude paths for itself in its own `Cargo.toml`:
+
+```toml
+# crates/my-stdlib/Cargo.toml
+[package.metadata.korsai]
+ignore = ["bool-literal-argument"]
+exclude_paths = ["src/vendor/**"]        # relative to this crate's directory
+generated = ["src/gen/**"]
+# exclude = true                         # hide all findings in this crate
+
+[package.metadata.korsai.rules.long-file]
+exclude_paths = ["src/builtins.rs"]
+# enabled = false                        # members can disable rules, not re-enable them
+```
+
+## Per-rule options and scoping
+
+Any rule accepts `enabled`, `exclude_packages`, and `exclude_paths` under `[workspace.metadata.korsai.rules.<rule>]`. Three rules take extra options:
+
+```toml
+[workspace.metadata.korsai.rules.bool-literal-argument]
+exclude_packages = ["my-stdlib"]
+exclude_paths = ["crates/my-stdlib/src/builtins/**"]
+
+[workspace.metadata.korsai.rules.single-impl-trait]
+count_test_impls = false                 # count test doubles as a second impl (default: true)
+self_scope = "workspace"                 # "trait-crate" (default) or "workspace"
+
+[workspace.metadata.korsai.rules.panic-reachable-from-pub]
+# Allowed panic kinds: "expect", "poisoned", "assert", "unreachable", "panic", "indexing".
+# "expect" covers non-empty .expect("...") / .expect_err("...") here and in unwrap-on-lookup.
+allow = ["expect", "poisoned"]
+ignore_error_types = ["std::sync::PoisonError"]
+
+[workspace.metadata.korsai.rules.shim-reexport]
+facades = ["my-facade"]                  # packages allowed to aggregate workspace re-exports
+```
+
+## Crate models
+
+korsai ships built-in TOML packs under [`models/`](../models/) for common crates (`tokio`, `sqlx`, `axum`, `rusqlite`, `reqwest`, `hyper`, `tonic`, `tracing`, `parking_lot`, `madsim`, `rayon`, `walkdir`, `gpui`, `salsa`, and others). They activate automatically when matching crate versions appear in `cargo metadata`.
+
+To disable a built-in pack, add its name to `disable_models = ["hmac"]`.
+
+To load extra model TOML files (relative to the workspace root):
+
+```toml
+[workspace.metadata.korsai]
+models = ["korsai-models/internal.toml"]
+```
+
+To add project-local rules inline (optionally alongside `files = [...]`), nest them under rule-specific subtables of `[workspace.metadata.korsai.models]`:
+
+```toml
+[workspace.metadata.korsai.models]
+files = ["korsai-models/internal.toml"]
+
+[workspace.metadata.korsai.models.blocking]
+calls = ["my_ffi::blocking_read"]
+offload = ["my_pool::spawn_blocking"]
+
+[workspace.metadata.korsai.models.held_across_await]
+types = ["my_crate::ThreadGuard"]
+
+[workspace.metadata.korsai.models.silent_error]
+normal_err = ["my_crate::close"]
+normal_err_types = ["my_crate::AlreadyInitialized"]
+optional_api = ["my_crate::try_from_env"]
+strict_errors = ["redis::RedisError"]
+log_crates = ["my_log"]
+channel_crates = ["my_channel"]
+timeout_waits = ["my_sync::Signal::wait"]
+error_containers = ["my_err::Report"]
+
+[workspace.metadata.korsai.models.panics]
+infallible = ["my_crate::always_ok"]
+len_methods = ["my_buf::Buf::len"]
+slice_types = ["my_buf::Buf"]
+context_methods = ["my_err::Context::context"]
+pure = ["my_crate::parse_layout"]
+
+[workspace.metadata.korsai.models.time_in_test]
+clocks = ["my_clock::Instant"]
+real_io = ["my_io::*"]
+sleep = ["my_rt::sleep"]
+now = ["my_clock::now"]
+fake = ["my_clock::pause"]
+timeouts = ["my_rt::timeout"]
+test_macros = ["my_test::test"]
+paused_test_macros = ["my_sim::test"]
+
+[workspace.metadata.korsai.models.tasks]
+spawner_crates = ["my_rt"]
+detach_methods = ["my_rt::Task::detach"]
+
+[workspace.metadata.korsai.models.config]
+cli_traits = ["my_cli::Parser"]
+extractors = ["my_web::Json"]
+config_crates = ["my_cfg"]
+
+[workspace.metadata.korsai.models.passthrough]
+locks = ["my_sync::Mutex::lock"]
+
+[workspace.metadata.korsai.models.single_impl]
+dyn_supertraits = ["my_framework::Database"]
+```
+
+Look at existing files in [`models/`](../models/) for examples of standalone pack files (`[crate]` or `[[crates]]` headers with version requirements).
+
+## Suppressions
+
+Inline suppressions require a reason after the colon. Bare `// korsai-ignore[rule]` comments are ignored, and suppressions that no longer match any finding are reported so dead comments do not pile up.
+
+```rust
+// korsai-ignore[silent-error]: best-effort socket close on shutdown
+let _ = stream.shutdown();
+
+// korsai-ignore-file[long-file]: single protocol state machine
+```
+
+Multiple rules can share one comment: `// korsai-ignore[rule-a, rule-b]: <reason>`.
+
+A few rules also accept the suppression on a declaration instead of at a call or use site:
+
+- `field-leak` on the field declaration
+- `module-cycle` on the `mod` item of any module in the cycle
+- `panic-reachable-from-pub` and `unwrap-on-lookup` on an `impl Index<I> for T` block (covers both `index` and `IndexMut::index_mut`)
+- `unwired-code` and `inert-config-field` also honor `#[allow(dead_code, reason = "...")]`
+
+## Baselines
+
+To adopt korsai on an existing codebase without stopping ongoing work, record current findings once and fail CI only on new ones:
+
+```bash
+korsai check . --write-baseline korsai-baseline.json
+korsai check . --baseline korsai-baseline.json
+```
+
+Baseline entries are keyed by resolved symbol and diagnostic key rather than line number, so unrelated edits above a finding do not invalidate the baseline.
+
+## CLI reference
+
+```text
+korsai [check] [<workspace>] [options]
+korsai fix [<workspace>] [options] [--dry-run] [--allow-dirty]
+korsai setup [--target <triple>]
+```
+
+You can also invoke it as `cargo korsai`.
+
+Common flags:
+
+```bash
+korsai check path/to/workspace --profile slop
+korsai check . --only blocking-in-async,unwired-code
+korsai check . --ignore long-file,wide-directory
+korsai check . --exclude legacy-crate --all-features
+korsai check . --no-default-features -F feature_a,feature_b
+korsai check . --target x86_64-unknown-linux-gnu
+korsai check . --format json
+korsai check . --format sarif > korsai.sarif
+korsai check . --color always   # auto (default), always, never
+korsai check . --facts-manifest out/korsai-manifest.json
+```
+
+Exit codes:
+
+- `0`: clean (no findings)
+- `1`: findings reported
+- `2`: compiler, configuration, or CLI error (on a partial workspace build, korsai still prints findings from rules that do not need the whole workspace for the crates that compiled, then exits `2`)
+
+## Other install methods
+
+Pin a release version with the shell or PowerShell installers by setting `KORSAI_VERSION=<version>`.
+
+**Nix (binary cache via Cachix):**
+
+```bash
+nix run github:PfauLabs/korsai -- check .
+```
+
+**Cargo binstall (executables only, requires `rustup`):** downloads the small executable-only archive instead of the standalone bundle, then fetches the minimal pinned nightly via `rustup` without changing your default toolchain:
+
+```bash
+cargo binstall korsai
+korsai setup
+```
+
+**Manual Windows ZIP:** download `korsai-<version>-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/PfauLabs/korsai/releases), unpack it, and put `bin/` on `PATH`.
+
+**Build from source with Cargo (requires `rustup`):** `korsai-driver` links against `rustc_private`, so source builds need the exact nightly pinned in [`rust-toolchain.toml`](../rust-toolchain.toml) (`nightly-2026-12-12`) with `rustc-dev` and `llvm-tools-preview`. Because `cargo install --git` ignores `rust-toolchain.toml`, pass the toolchain explicitly:
+
+```bash
+rustup toolchain install nightly-2026-12-12 --component rustc-dev llvm-tools-preview
+cargo +nightly-2026-12-12 install --git https://github.com/PfauLabs/korsai --locked korsai
+```
+
+When running from a `cargo binstall` or source install (not a standalone bundle), `korsai setup` installs the minimal profile of the pinned nightly via `rustup` (without `rustc-dev` or `llvm-tools`, leaving your default toolchain unchanged), and `korsai setup --target <triple>` adds a cross-compilation target's standard library.
