@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-24
+
 ### Added
 
 - `needless-clone` (slop): copies of heap data (`clone`, `to_owned`, `to_string`, `to_vec`, `to_path_buf`, `to_os_string`) that production code only reads while the original stays in place, and copies of a whole struct of which only one field is used. Whether a reference could stand in for the copy comes from the facts of rustc's own borrow checker.
@@ -635,7 +637,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.18.1...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/PfauLabs/korsai/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/PfauLabs/korsai/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/PfauLabs/korsai/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/PfauLabs/korsai/compare/v0.16.0...v0.17.0
