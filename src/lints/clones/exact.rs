@@ -113,9 +113,10 @@ fn fingerprint(tree: &Tree<'_>) -> u64 {
             hash = hash
                 .bytes(&tree.label(index).to_le_bytes())
                 .bytes(&below.to_le_bytes());
-            // `_` has nothing but its type, and `self` is judged below.
+            // The type of a name is judged at its binding. `_` and `(x, _)` have only this one.
             let names_a_type = kind == CodeKind::Pattern
-                && !(tree.kind(index + 1) == CodeKind::Binding && tree.text(index + 1) == "self");
+                && (tree.kids(index).first())
+                    .is_none_or(|&kid| tree.kind(kid) != CodeKind::Binding);
             if has_type_of_parts(kind) && !names_a_type {
                 continue;
             }

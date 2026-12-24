@@ -401,8 +401,8 @@ pub fn fits(ours: &str, theirs: &str) -> bool {
     let bare = |ty: &str| {
         let ty = short_type(ty.trim_start_matches("&mut ").trim_start_matches('&'));
         match ty.as_str() {
-            "String" => "str".to_owned(),
-            "PathBuf" => "Path".to_owned(),
+            "String" | "Cow<str>" => "str".to_owned(),
+            "PathBuf" | "Cow<Path>" => "Path".to_owned(),
             _ => match ty.strip_prefix("Vec<").and_then(|ty| ty.strip_suffix('>')) {
                 Some(item) => format!("[{item}]"),
                 None => without_length(&ty),

@@ -235,6 +235,9 @@ fn repeated_logic_knows_when_the_order_counts() {
             // These name what differs, or leave it out of the block.
             "order::order::Queue::n16_x,order::order::Queue::n16_y",
             "order::more::Node::d01_y,order::more::Node::s02_x,order::more::Node::s02_y",
+            "order::kept::Store::get<-order::kept::Store::editor",
+            "order::kept::dependencies<-order::kept::total",
+            "order::kept::fingerprint,order::kept::hex",
             "order::more::d08_x,order::more::d08_y",
             "order::more::d09_x,order::more::d09_y",
             "order::more::d11_x,order::more::d11_y",
@@ -484,6 +487,7 @@ fn duplicate_body_keeps_the_copy_that_takes_the_most() {
     assert_eq!(
         fixes,
         BTreeSet::from([
+            "keep one of `order::kept::Vector::add_vector`, `order::kept::add` in `order::kept`, and call it from the others",
             "keep one of `order::types::mix`, `order::types::blend` in `order::types`, and call it from the others",
             "keep one of `order::types::flush_file`, `order::types::flush_folder` in `order::types`, and call it from the others",
             "keep `order::types::count_values`, whose bounds ask for the least, in `order::types`, and call it from the others",

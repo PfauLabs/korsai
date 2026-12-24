@@ -65,9 +65,9 @@ pub fn find<'a>(host: &Tree<'a>, helper: &Tree<'a>) -> Option<Repeat<'a>> {
     let is_usable = !(helper.is_async() && is_in_closure(repeat.first))
         && (!gives_nothing || is_discarded(host, repeat.value))
         && (host.ty_text(repeat.value) != "!" || host.ty(ROOT) == helper.ty(ROOT))
-        // How the lifetimes of the signatures are tied.
+        // How the lifetimes of the signatures are tied, when the host gives what the helper gives.
         && !(repeat.first == host.body_items().first().copied().unwrap_or(ROOT)
-            && host.is_end(repeat.last)
+            && host.is_end(repeat.value)
             && host.text(ROOT) != helper.text(ROOT));
     is_usable.then_some(repeat)
 }

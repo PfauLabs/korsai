@@ -152,6 +152,10 @@ pub fn is_method(text: &str) -> bool {
 
 /// Whether the type surely is `Copy`; the facts do not say it of others.
 pub fn is_copy(ty: &str) -> bool {
+    let ty = ty
+        .strip_prefix("core::option::Option<")
+        .and_then(|ty| ty.strip_suffix('>'))
+        .unwrap_or(ty);
     is_number(ty)
         || matches!(ty, "bool" | "char" | "()")
         || (ty.starts_with('&') && !ty.starts_with("&mut"))
