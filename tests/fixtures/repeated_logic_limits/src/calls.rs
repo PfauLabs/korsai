@@ -164,3 +164,22 @@ pub mod pointers {
         }
     }
 }
+
+/// `v1_2` and `v1_3` are two versions.
+pub mod versions {
+    pub mod v1_2 {
+        pub fn parse(input: &str) -> Option<u64> {
+            let s = input.trim().strip_prefix("1.2:")?;
+            let n: u64 = s.parse().ok()?;
+            Some(n.saturating_mul(5).saturating_add(9) / 7)
+        }
+    }
+
+    pub mod v1_3 {
+        pub fn parse(input: &str) -> Option<u64> {
+            let s = input.trim().strip_prefix("1.3:")?;
+            let n: u64 = s.parse().ok()?;
+            Some(n.saturating_mul(5).saturating_add(9) / 7)
+        }
+    }
+}

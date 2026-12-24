@@ -2,6 +2,7 @@
 //! pairs next to it that are to be found.
 #![allow(dead_code)]
 
+pub mod blocks;
 pub mod calls;
 pub mod groups;
 pub mod order;

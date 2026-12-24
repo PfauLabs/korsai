@@ -452,17 +452,19 @@ impl<'a> Tree<'a> {
         self.within(index).any(|at| self.kind(at) == kind)
     }
 
-    /// The value that a local is bound to, or taken from.
+    /// The value that a local is bound to, or taken from. The parameter of a closure comes from what
+    /// the method that takes the closure is called on.
     pub fn source_of(&self, local: u32) -> Option<NodeIndex> {
         let &binder = self.binders.get(&local)?;
-        self.ancestors(binder).find_map(|above| {
+        let source = self.ancestors(binder).find_map(|above| {
             let place = match self.kind(above) {
-                CodeKind::Match => 0,
+                CodeKind::Match | CodeKind::Call => 0,
                 CodeKind::Let | CodeKind::LetElse | CodeKind::LetCondition | CodeKind::For => 1,
                 _ => return None,
             };
             self.kids(above).get(place).copied()
-        })
+        });
+        source.filter(|&source| !self.within(source).contains(&binder))
     }
 
     /// The local that a place such as `list.items[0]` is part of.

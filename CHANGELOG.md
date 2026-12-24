@@ -10,7 +10,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Added
 
-- `repeated-logic` (architecture): code that was copied and then changed. It reports functions that are the same but for a few places and says what differs, code that writes out what an existing function already does, and blocks of statements that several functions share, when one function could replace them.
+- `repeated-logic` (architecture): code that was copied and then changed. It reports functions that are the same but for a few places and says what differs, code that writes out what an existing function already does, and blocks of statements that several functions share, long functions included, when one function could replace them.
 - `duplicate-body` also reports copies within one package, copies under `#[async_trait]`, and copies that call copies of each other's helpers.
 
 ### Changed

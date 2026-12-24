@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 
 use super::families::Orders;
 use super::names::may_borrow;
-use super::order::{changed, ends_guard, is_used_after};
+use super::order::{changed, changed_at, ends_guard, is_used_after};
 use super::params::{MAX_PARAMS, Param, compare, total_cost, with_params};
 use super::tree::{NodeIndex, Tree};
 use super::unify::{Difference, Pair, Shared, Unifier};
@@ -72,6 +72,8 @@ pub struct Cluster<'t, 'a> {
     pub params: Vec<Param>,
     /// How many more blocks the same functions share.
     pub more: usize,
+    /// The other runs that made the cluster; they may have places that are not among `places`.
+    runs: Vec<Run<'t, 'a>>,
 }
 
 impl<'t, 'a> Cluster<'t, 'a> {
@@ -82,6 +84,7 @@ impl<'t, 'a> Cluster<'t, 'a> {
             others: Vec::new(),
             params: Vec::new(),
             more: 0,
+            runs: Vec::new(),
         }
     }
 
@@ -101,7 +104,7 @@ impl<'t, 'a> Cluster<'t, 'a> {
         order.add(self.best.shared.is_reordered, &self.best.params);
         for place in std::mem::take(&mut self.places) {
             let known: Vec<&Tree<'_>> = kept.iter().map(|known| known.tree).collect();
-            if kept.iter().any(|known| known.is_same(&place))
+            if kept.iter().any(|known| known.overlaps(&place))
                 || !together(&known, place.tree)
                 || (awaits && !place.tree.is_async())
             {
@@ -131,12 +134,29 @@ impl<'t, 'a> Cluster<'t, 'a> {
     }
 }
 
-/// Joins the runs that have a place in common.
+/// Joins the runs that have a place in common. A place that does not fit in with the others is told
+/// with one that it fits.
 /// `together` tells whether one more function can use the same code as the ones before it.
 pub fn cluster<'t, 'a>(
-    runs: Vec<Run<'t, 'a>>,
+    mut runs: Vec<Run<'t, 'a>>,
     together: &impl Fn(&[&Tree<'a>], &Tree<'a>) -> bool,
 ) -> Vec<Cluster<'t, 'a>> {
+    let mut clusters: Vec<Cluster<'t, 'a>> = Vec::new();
+    while !runs.is_empty() {
+        for cluster in outermost(join(std::mem::take(&mut runs))) {
+            let mut cluster = cluster.settle(together);
+            runs.append(&mut cluster.runs);
+            clusters.push(cluster);
+        }
+        let told = |place: &Place<'_, '_>| {
+            (clusters.iter().flat_map(|cluster| &cluster.places)).any(|known| known.overlaps(place))
+        };
+        runs.retain(|run| !(told(&run.a) && told(&run.b)));
+    }
+    largest(clusters)
+}
+
+fn join<'t, 'a>(runs: Vec<Run<'t, 'a>>) -> Vec<Cluster<'t, 'a>> {
     let mut clusters: Vec<Cluster<'t, 'a>> = Vec::new();
     for run in runs {
         let places = vec![run.a, run.b];
@@ -147,20 +167,26 @@ pub fn cluster<'t, 'a>(
         });
         clusters = rest;
         let mut joined = Cluster::new(places, run);
-        for cluster in touched {
-            let is_larger = cluster.size() > joined.size();
+        for mut cluster in touched {
+            if cluster.size() > joined.size() {
+                std::mem::swap(&mut cluster.best, &mut joined.best);
+            }
+            joined.runs.push(cluster.best);
+            joined.runs.extend(cluster.runs);
             for place in cluster.places {
                 if !joined.places.iter().any(|known| known.is_same(&place)) {
                     joined.places.push(place);
                 }
             }
-            if is_larger {
-                joined.best = cluster.best;
-            }
         }
         joined.places.sort_unstable();
         clusters.push(joined);
     }
+    clusters
+}
+
+/// Leaves out the clusters that are a part of another one.
+fn outermost<'t, 'a>(clusters: Vec<Cluster<'t, 'a>>) -> impl Iterator<Item = Cluster<'t, 'a>> {
     let is_inside = |inner: &Cluster<'_, '_>, outer: &Cluster<'_, '_>| {
         inner.size() < outer.size()
             && inner
@@ -174,16 +200,15 @@ pub fn cluster<'t, 'a>(
         .filter(|(_, inner)| clusters.iter().any(|outer| is_inside(inner, outer)))
         .map(|(at, _)| at)
         .collect();
-    let outermost = clusters
+    clusters
         .into_iter()
         .enumerate()
-        .filter(|(at, _)| !nested.contains(at))
-        .map(|(_, cluster)| cluster.settle(together));
-    largest(outermost)
+        .filter(move |(at, _)| !nested.contains(at))
+        .map(|(_, cluster)| cluster)
 }
 
 /// The functions name a finding, so their largest block stands for the others they share.
-fn largest<'t, 'a>(clusters: impl Iterator<Item = Cluster<'t, 'a>>) -> Vec<Cluster<'t, 'a>> {
+fn largest<'t, 'a>(clusters: Vec<Cluster<'t, 'a>>) -> Vec<Cluster<'t, 'a>> {
     let mut by_functions: BTreeMap<Vec<&Tree<'_>>, Cluster<'_, '_>> = BTreeMap::new();
     for cluster in clusters {
         let mut functions: Vec<&Tree<'_>> = cluster.places.iter().map(|place| place.tree).collect();
@@ -336,6 +361,7 @@ fn judge<'t, 'a>(
         || borrows(b, &part_b, &outputs_b)
         || ends_in_unset(a, &part_a)
         || ends_in_unset(b, &part_b)
+        || ends_in_start(a, &part_a)
     {
         return None;
     }
@@ -469,9 +495,9 @@ fn is_unset_at(tree: &Tree<'_>, first: NodeIndex, local: u32) -> bool {
     })
 }
 
-/// Whether the statements write to a field of a value that an input, or the loop around them,
-/// borrows from, or that the code after them uses while an output still borrows from it: fine in
-/// one function, but a caller cannot lend the value twice.
+/// Whether the statements change a value, or write to a field of it, that an input or the loop around
+/// them borrows from, or that the code after them uses while an output still borrows from it: fine
+/// in one function, but a caller cannot lend the value twice.
 pub fn lends_twice(
     &Place { tree, first, last }: &Place<'_, '_>,
     inputs: &[u32],
@@ -489,25 +515,46 @@ pub fn lends_twice(
         .filter(|&above| tree.kind(above) == CodeKind::For)
         .filter_map(|above| tree.kids(above).get(1).copied())
         .filter(|&source| may_borrow(tree.ty_text(source)));
+    let borrows = |local: u32, owner: u32| {
+        local != owner
+            && may_borrow(tree.local_type(local))
+            && (tree.source_of(local)).is_some_and(|source| uses(source, owner))
+    };
+    let uses_of = |local: u32, from: NodeIndex| {
+        (from..tree.all().end)
+            .filter(move |&at| tree.kind(at) == CodeKind::Local && tree.local(at) == Some(local))
+    };
     loops.any(|source| written.iter().any(|&owner| uses(source, owner)))
         || written.iter().any(|&owner| {
-            let borrows = |local: u32| {
-                local != owner
-                    && may_borrow(tree.local_type(local))
-                    && (tree.source_of(local)).is_some_and(|source| uses(source, owner))
-            };
-            let used_later = |local: u32| {
-                (tree.end(last)..tree.all().end).filter(move |&at| {
-                    tree.kind(at) == CodeKind::Local && tree.local(at) == Some(local)
-                })
-            };
             let is_lent_on = |output: u32| {
-                let (again, end) = (used_later(owner).next(), used_later(output).next_back());
-                borrows(output) && again.is_some() && again < end
+                let end = tree.end(last);
+                let (again, end) = (uses_of(owner, end).next(), uses_of(output, end).next_back());
+                borrows(output, owner) && again.is_some() && again < end
             };
-            inputs.iter().any(|&input| borrows(input))
+            inputs.iter().any(|&input| borrows(input, owner))
                 || outputs.iter().any(|&output| is_lent_on(output))
         })
+        || inputs.iter().any(|&owner| {
+            // What is used after a change of the whole value does not borrow from it, or this
+            // would not compile.
+            let change =
+                (first..tree.end(last)).find(|&at| changed_at(tree, at) == Some((owner, None)));
+            inputs
+                .iter()
+                .any(|&input| borrows(input, owner) && uses_of(input, first).next_back() < change)
+        })
+}
+
+/// Whether the last of several statements only names a value for the code after them, as
+/// `let mut list = Vec::new()` does: the block ends before it.
+fn ends_in_start(tree: &Tree<'_>, part: &[NodeIndex]) -> bool {
+    let Some((&last, before @ [_, ..])) = part.split_last() else {
+        return false;
+    };
+    let bound: BTreeSet<u32> = before.iter().flat_map(|&at| tree.binds(at)).collect();
+    tree.kind(last) == CodeKind::Let
+        && tree.size(last) < MIN_SEED
+        && !tree.uses(last).any(|local| bound.contains(&local))
 }
 
 /// Whether the value that the statements end in borrows from a local that they give its value.

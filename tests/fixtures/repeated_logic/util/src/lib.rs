@@ -64,3 +64,25 @@ impl Redirect for Ignore {
 pub fn killed(hurt: bool, dying: bool, saved: bool) -> bool {
     hurt && dying && !saved
 }
+
+/// The line with `step` is all that `app::shared::walked` has in common with it.
+pub fn stepped(from: [i64; 3], by: [i64; 3], names: &[&str]) -> i64 {
+    let mut sum = 0_i64;
+    for name in names {
+        sum += match name.len() {
+            0 => name.bytes().map(i64::from).sum::<i64>() - 11,
+            1 => name.parse().unwrap_or(12) + sum.pow(2),
+            2 => name.lines().count() as i64 ^ sum.abs(),
+            3 => name.chars().rev().filter(|c| c.is_ascii_digit()).count() as i64 | 13,
+            4 => name.split(',').map(str::len).max().unwrap_or(14) as i64 % 15,
+            5 => name.char_indices().map(|(at, _)| at).min().unwrap_or(16) as i64,
+            6 => name.trim_start().len() as i64 * name.trim_end().len() as i64,
+            _ => name.find('x').map_or(17, |at| at as i64 / 18) - sum.signum(),
+        };
+        if name.starts_with('-') || name.ends_with('+') && !name.contains("19") {
+            sum = sum.rem_euclid(20) & sum.wrapping_neg();
+        }
+    }
+    let step = [from[0] + by[0], from[1] + by[1], from[2] + by[2]];
+    step.iter().product::<i64>() + sum
+}

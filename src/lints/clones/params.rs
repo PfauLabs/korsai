@@ -463,6 +463,17 @@ fn needs_owner(tree: &Tree<'_>, shared: &Shared<'_>, hole: &Hole) -> bool {
         return false;
     };
     let holes: Vec<NodeIndex> = shared.holes.iter().filter_map(|hole| hole.a).collect();
+    // `*bounds` beside `bounds`: the caller would lend one while it reads the other.
+    let is_part = |part: NodeIndex, whole: NodeIndex| {
+        let part = tree.meaning(part);
+        (tree.within(whole).skip(1)).any(|at| tree.meaning(at) == part)
+    };
+    if holes.iter().any(|&other| {
+        (tree.is_written(at) || tree.is_written(other))
+            && (is_part(other, at) || is_part(at, other))
+    }) {
+        return true;
+    }
     let ty = tree.ty_text(at);
     let is_copy = is_copy(ty) || ty.starts_with('&');
     let written = tree.is_written(at);

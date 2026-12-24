@@ -30,6 +30,7 @@ use dispatch::Reach;
 use existing::Repeat;
 use families::Family;
 use home::{Home, packages};
+use pairs::Candidates;
 use tree::{ROOT, Tree};
 
 /// Places that repeat the body of a function.
@@ -322,13 +323,20 @@ fn home_of_copies(program: &Program, copies: &[ItemId]) -> Option<String> {
     }
 }
 
+/// A line or two in two long functions of two packages, such as one that adds vectors, are no
+/// reason to share.
+const MIN_FAR_BLOCK: u32 = 24;
+
 /// Compares the functions; the ones in `kept` have copies that are to become calls of them.
 fn search<'t, 'a>(
     program: &Program,
     trees: &'t [Tree<'a>],
     kept: &BTreeMap<ItemId, Vec<ItemId>>,
 ) -> Found<'t, 'a> {
-    let mut pairs = pairs::candidates(trees);
+    let Candidates {
+        alike: mut pairs,
+        mut large,
+    } = pairs::candidates(trees);
     pairs.retain(|(a, b)| may_share(program, a, b));
     let copies_of = |tree: &Tree<'_>| kept.get(&tree.item).map_or(&[][..], Vec::as_slice);
     // Functions that would be nothing but a call of the helper.
@@ -389,7 +397,12 @@ fn search<'t, 'a>(
         .iter()
         .flat_map(|family| family.others.iter().map(|member| member.tree))
         .collect();
-    pairs.retain(|(a, b)| !represented.contains(a) && !represented.contains(b));
+    let is_left = |&(a, b): &(&Tree<'_>, &Tree<'_>)| {
+        [a, b]
+            .iter()
+            .all(|tree| !emptied.contains(tree) && !represented.contains(tree))
+    };
+    pairs.retain(is_left);
     let mut runs = Vec::new();
     for (a, b) in pairs {
         if let Some((host, helper, repeat)) = apart.remove(&(a, b)) {
@@ -399,10 +412,21 @@ fn search<'t, 'a>(
             runs.extend(blocks::find(a, b));
         }
     }
+    large.retain(|pair| is_left(pair) && may_share(program, pair.0, pair.1));
+    runs.extend(large.iter().flat_map(|&(a, b)| blocks::find(a, b)));
+    let mut blocks = blocks::cluster(runs, &together);
+    blocks.retain(|cluster| {
+        let mut functions: Vec<ItemId> =
+            (cluster.places.iter().map(|place| place.tree.item)).collect();
+        functions.dedup();
+        let is_line = functions.len() == 2 && cluster.best.shared.size < MIN_FAR_BLOCK;
+        let pair = (cluster.best.a.tree, cluster.best.b.tree);
+        !(is_line && packages(program, &functions).len() > 1 && large.binary_search(&pair).is_ok())
+    });
     Found {
         repeats: by_helper(hosts),
         families,
-        blocks: blocks::cluster(runs, &together),
+        blocks,
     }
 }
 
@@ -458,16 +482,20 @@ fn are_versions(program: &Program, a: ItemId, b: ItemId) -> bool {
     let (Some(a), Some(b)) = (item_display(program, a), item_display(program, b)) else {
         return false;
     };
+    let is_number = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
+    let is_version =
+        |word: &str| (word.rsplit_once('v')).is_some_and(|(_, number)| is_number(number));
     let words = |path: &str| -> Vec<String> {
-        path.split([':', '_', '<', '>', ' '])
-            .filter(|word| !word.is_empty())
-            .map(str::to_ascii_lowercase)
-            .collect()
-    };
-    let is_version = |word: &str| {
-        word.rsplit_once('v').is_some_and(|(_, number)| {
-            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-        })
+        let mut words: Vec<String> = Vec::new();
+        for word in path.split([':', '_', '<', '>', ' ']) {
+            // `v1_20_2` is one.
+            match words.last_mut() {
+                Some(known) if is_number(word) && is_version(known) => known.push_str(word),
+                _ if word.is_empty() => {}
+                _ => words.push(word.to_ascii_lowercase()),
+            }
+        }
+        words
     };
     let (a, b) = (words(&a), words(&b));
     a.len() == b.len()

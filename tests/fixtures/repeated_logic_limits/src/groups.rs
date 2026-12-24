@@ -23,7 +23,7 @@ pub mod versions {
     }
 }
 
-/// Only async functions can share the `await`.
+/// Only async functions can share the `await`; `c_sync` has a part of its own with `a_async`.
 pub mod one_async {
     async fn step(x: u32) -> u32 {
         x + 1

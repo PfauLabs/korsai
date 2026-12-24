@@ -368,13 +368,14 @@ fn repeated_logic_offers_only_what_compiles() {
         ])
     );
     let mut found = reports(root, "repeated-logic");
-    found.retain(|diagnostic| !is_of_calls(diagnostic));
+    found.retain(|diagnostic| !is_of_blocks_or_calls(diagnostic));
     assert_eq!(
         keys_of(&found),
         BTreeSet::from([
             "limits::groups::expression::f1,limits::groups::expression::f2",
             "limits::groups::name::f1,limits::groups::name::f2",
             "limits::groups::one_async::a_async,limits::groups::one_async::b_async",
+            "limits::groups::one_async::a_async,limits::groups::one_async::c_sync",
             "limits::groups::order_of_params::f1,limits::groups::order_of_params::f2",
             "limits::groups::range::char_a,limits::groups::range::char_b",
             "limits::groups::range::char_a,limits::groups::range::classify_a",
@@ -430,18 +431,25 @@ fn repeated_logic_offers_only_what_compiles() {
     }
 }
 
-fn is_of_calls(diagnostic: &korsai::Diagnostic) -> bool {
-    diagnostic.key.starts_with("limits::calls")
+fn is_of_blocks_or_calls(diagnostic: &korsai::Diagnostic) -> bool {
+    ["limits::blocks", "limits::calls"]
+        .iter()
+        .any(|module| diagnostic.key.starts_with(module))
 }
 
-/// Functions that are there already, and code that has to become a new one.
+/// The parts of functions that can become a function, and calls that may need one.
 #[test]
 fn repeated_logic_words_what_to_write_once() {
     let mut found = reports(workspace("repeated_logic_limits", None), "repeated-logic");
-    found.retain(is_of_calls);
+    found.retain(is_of_blocks_or_calls);
     assert_eq!(
         keys_of(&found),
         BTreeSet::from([
+            "limits::blocks::lent_with_owner::Game::pick_up,limits::blocks::lent_with_owner::Game::push",
+            "limits::blocks::long::listed,limits::blocks::long::mixed",
+            "limits::blocks::next_list::counted,limits::blocks::next_list::sorted",
+            "limits::blocks::two_partners::least,limits::blocks::two_partners::more,limits::blocks::two_partners::most",
+            "limits::blocks::two_partners::more,limits::blocks::two_partners::most",
             "limits::calls::in_order::tag<-limits::calls::in_order::same_order",
             "limits::calls::lifetimes::read_in<-limits::calls::lifetimes::read_here",
             "limits::calls::pointers::<Place as Drop>::drop,limits::calls::pointers::Shared::give_back",
@@ -459,6 +467,14 @@ fn repeated_logic_words_what_to_write_once() {
         r#"call `read_in("here/", names)`"#
     );
     for (key, part) in [
+        (
+            "limits::blocks::lent_with_owner::Game::pick_up,limits::blocks::lent_with_owner::Game::push",
+            "that takes `cart`, `mob`, and",
+        ),
+        (
+            "limits::blocks::next_list::counted,limits::blocks::next_list::sorted",
+            "that takes `names`, `by`, and",
+        ),
         (
             "limits::calls::pointers::<Place as Drop>::drop,limits::calls::pointers::Shared::give_back",
             "takes `key` with a `&Mutex<HashMap<u32, u32, RandomState>>` for `self.places`",
