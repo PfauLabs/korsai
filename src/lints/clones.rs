@@ -26,10 +26,11 @@ fn report(program: &Program, site: &NeedlessClone) -> Option<Diagnostic> {
                     "nothing changes, moves or drops `{copied}` while the copy is in use, so the borrow checker accepts a reference"
                 ),
             ],
-            site.binding.as_ref().map_or_else(
-                || format!("use `{}` in place of the copy", site.borrow),
-                |name| format!("borrow it: `let {name} = {};`", site.borrow),
-            ),
+            match (&site.borrow, &site.binding) {
+                (Some(borrow), Some(name)) => format!("borrow it: `let {name} = {borrow};`"),
+                (Some(borrow), None) => format!("use `{borrow}` in place of the copy"),
+                (None, _) => "borrow the original instead of copying it".to_owned(),
+            },
         ),
         CopyUse::Field { used, wasted } => {
             let wasted: Vec<String> = wasted.iter().map(|name| format!("`{name}`")).collect();

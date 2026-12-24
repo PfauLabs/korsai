@@ -429,7 +429,7 @@ pub struct NeedlessClone {
     pub end: (u32, u32),
     pub holder: Option<ItemId>,
     pub copied: String,
-    pub borrow: String,
+    pub borrow: Option<String>,
     pub ty: String,
     pub binding: Option<String>,
     pub usage: CopyUse,

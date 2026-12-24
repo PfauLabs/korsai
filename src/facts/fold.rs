@@ -5,9 +5,9 @@ use crate::wire::{
     RawBoundSite, RawClock, RawClockContext, RawConfigField, RawConfigUse, RawConversion,
     RawDetachedTask, RawDispatch, RawEnvGateCall, RawErrorTextMatch, RawFieldRead, RawForwarder,
     RawGenericParam, RawHeldAcrossAwait, RawImportPath, RawInstantiation, RawItem, RawJsonAccess,
-    RawLayerFn, RawLayerType, RawLockSection, RawLogSwallow, RawPanicSite, RawReexport,
-    RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo, RawTupleIndex,
-    References, WireBoundKind, WireLayer, WireLock, WireSection, WireTyArg,
+    RawLayerFn, RawLayerType, RawLockSection, RawLogSwallow, RawNeedlessClone, RawPanicSite,
+    RawReexport, RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo,
+    RawTupleIndex, References, WireBoundKind, WireLayer, WireLock, WireSection, WireTyArg,
 };
 
 /// Where an item is defined: file and line.
@@ -433,6 +433,14 @@ impl Rekeyer<'_> {
         }
     }
 
+    fn clones(&self, needless: &mut [RawNeedlessClone], faithful: &mut [CanonicalKey]) {
+        for raw in needless {
+            self.site(&mut raw.module, &mut raw.holder);
+            self.keys(&mut raw.hand_cloned);
+        }
+        self.keys(faithful);
+    }
+
     fn misc(
         &self,
         derive_used: &mut [CanonicalKey],
@@ -486,6 +494,7 @@ fn rekey_crate(
         log_swallows,
         source_erasures,
         needless_clones,
+        faithful_clones,
         detached_tasks,
         held_across_await,
         stub_fns,
@@ -557,9 +566,7 @@ fn rekey_crate(
         conversions,
     );
     u.misc(derive_used, json_accesses, stub_fns, body_hashes);
-    for raw in needless_clones {
-        u.site(&mut raw.module, &mut raw.holder);
-    }
+    u.clones(needless_clones, faithful_clones);
 }
 
 #[cfg(test)]

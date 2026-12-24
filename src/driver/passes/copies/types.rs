@@ -55,15 +55,61 @@ fn owns<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, depth: usize, seen: &mut HashSet<
     }
 }
 
-/// Whether the crate wrote `Clone` for `ty` by hand: the copy may differ from the original.
-pub fn own_clone<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
-    let (ty::Adt(adt, _), Some(clone)) = (ty.kind(), tcx.lang_items().clone_trait()) else {
-        return false;
-    };
-    adt.did().is_local()
-        && tcx
-            .non_blanket_impls_for_ty(clone, ty)
+/// What makes a copy differ from its original, or drift away from it.
+#[derive(Default)]
+pub struct Differences {
+    /// The value holds a `Cell`, a `RefCell`, a lock or an atomic of its own: the original can
+    /// change behind a shared reference while the copy keeps the old value.
+    pub interior_mutability: bool,
+    /// Types in it whose `Clone` somebody wrote by hand.
+    pub hand_cloned: Vec<DefId>,
+}
+
+/// Looks through everything that a copy of `ty` copies, the elements of collections included.
+pub fn differences<'tcx>(tcx: TyCtxt<'tcx>, env: ty::TypingEnv<'tcx>, ty: Ty<'tcx>) -> Differences {
+    let mut found = Differences::default();
+    let mut seen = HashSet::new();
+    let mut stack = vec![ty];
+    while let Some(ty) = stack.pop() {
+        if !seen.insert(ty) {
+            continue;
+        }
+        match ty.kind() {
+            ty::Adt(adt, args) => {
+                if HANDLES.contains(&tcx.item_name(adt.did()).as_str()) {
+                    continue;
+                }
+                // Behind a pointer lies data that the copy shares, or that a field of the
+                // pointer's owner names again.
+                if tcx.item_name(adt.did()).as_str() == "NonNull" {
+                    continue;
+                }
+                stack.extend(args.types());
+                if is_standard(tcx, adt.did()) {
+                    found.interior_mutability |= !ty.is_freeze(tcx, env);
+                    continue;
+                }
+                if hand_cloned(tcx, ty) {
+                    found.hand_cloned.push(adt.did());
+                }
+                stack.extend(
+                    adt.all_fields()
+                        .map(|field| field.ty(tcx, args).skip_normalization()),
+                );
+            }
+            ty::Tuple(parts) => stack.extend(parts.iter()),
+            ty::Array(element, _) | ty::Slice(element) => stack.push(element),
+            _ => {}
+        }
+    }
+    found
+}
+
+fn hand_cloned<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    tcx.lang_items().clone_trait().is_some_and(|clone| {
+        tcx.non_blanket_impls_for_ty(clone, ty)
             .any(|copy| !tcx.is_automatically_derived(copy))
+    })
 }
 
 /// Whether the code that borrows the whole copy, a `String` made from a `&str`, takes the
