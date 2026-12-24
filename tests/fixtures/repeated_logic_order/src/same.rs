@@ -114,3 +114,19 @@ fn p06_y(xs: &[u32], k: u32) -> u32 {
     println!("{t}");
     t + k
 }
+
+// either index can stop the function, whichever comes first
+fn p07_x(a: &[u32], b: &[u32]) -> u32 {
+    println!("sum");
+    let x = a[0];
+    let y = b[2] + 1;
+    let all = x * 3 + y * 7;
+    if all > 9 { all / 2 } else { all + x }
+}
+fn p07_y(a: &[u32], b: &[u32]) -> u32 {
+    println!("sum");
+    let y = b[2] + 1;
+    let x = a[0];
+    let all = x * 3 + y * 7;
+    if all > 9 { all / 2 } else { all + x }
+}

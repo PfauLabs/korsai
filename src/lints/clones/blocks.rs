@@ -354,8 +354,11 @@ fn judge<'t, 'a>(
     shared
         .locals
         .retain(|&(x, y)| !is_unset_at(a, place_a.first, x) && !is_unset_at(b, place_b.first, y));
-    let inputs: Vec<u32> = shared.locals.iter().map(|&(local, _)| local).collect();
-    if lends_twice(a, &part_a, &inputs) || splits_changed((a, &part_a), (b, &part_b), &shared) {
+    let (inputs_a, inputs_b): (Vec<u32>, Vec<u32>) = shared.locals.iter().copied().unzip();
+    if lends_twice(&place_a, &inputs_a)
+        || lends_twice(&place_b, &inputs_b)
+        || splits_changed((a, &part_a), (b, &part_b), &shared)
+    {
         return None;
     }
     Some(Run {
@@ -442,18 +445,16 @@ fn is_unset_at(tree: &Tree<'_>, first: NodeIndex, local: u32) -> bool {
 
 /// Whether the statements write to a field of a value that an input, or the loop around them,
 /// borrows from: fine in one function, but a caller cannot lend both.
-pub fn lends_twice(tree: &Tree<'_>, part: &[NodeIndex], inputs: &[u32]) -> bool {
-    let written: BTreeSet<u32> = part
-        .iter()
-        .flat_map(|&at| tree.within(at))
+pub fn lends_twice(&Place { tree, first, last }: &Place<'_, '_>, inputs: &[u32]) -> bool {
+    let written: BTreeSet<u32> = (first..tree.end(last))
         .filter(|&at| tree.kind(at) == CodeKind::Field && tree.is_written(at))
         .filter_map(|at| tree.base_local(at))
+        // Of a value that does not go in as a whole, only the field does.
+        .filter(|owner| inputs.contains(owner))
         .collect();
     let uses = |source: NodeIndex, owner: u32| tree.uses(source).any(|used| used == owner);
-    let mut loops = part
-        .first()
-        .into_iter()
-        .flat_map(|&first| tree.ancestors(first))
+    let mut loops = tree
+        .ancestors(first)
         .filter(|&above| tree.kind(above) == CodeKind::For)
         .filter_map(|above| tree.kids(above).get(1).copied())
         .filter(|&source| may_borrow(tree.ty_text(source)));

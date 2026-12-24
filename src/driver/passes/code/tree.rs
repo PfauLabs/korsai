@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rustc_hir::def_id::{CRATE_DEF_ID, DefId, LocalDefId};
+use rustc_hir::def_id::{CRATE_DEF_ID, CrateNum, DefId, LOCAL_CRATE, LocalDefId};
 use rustc_infer::infer::TyCtxtInferExt as _;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeVisitableExt as _};
 use rustc_span::Span;
@@ -11,7 +11,7 @@ use rustc_trait_selection::infer::InferCtxtExt as _;
 use korsai::wire::{CodeKind, CodeNode, RawCodeLabel, StatementAt};
 
 use crate::files::one_based;
-use crate::keys::def_token;
+use crate::keys::{KeyBuilder, def_token};
 
 pub(super) type LabelId = u32;
 
@@ -82,6 +82,11 @@ impl Tree {
 
 pub(super) struct Labels<'tcx> {
     tcx: TyCtxt<'tcx>,
+    /// The libraries of the workspace that this crate knows, and this crate.
+    workspace: Vec<CrateNum>,
+    /// What stands for the crate in the paths of its own items: its name, or `bin:tool` for a
+    /// target beside the library, whose name can be the same.
+    krate: String,
     ids: HashMap<(CodeKind, String), LabelId>,
     list: Vec<RawCodeLabel>,
     /// The function that the types are of.
@@ -93,9 +98,17 @@ pub(super) struct Labels<'tcx> {
 }
 
 impl<'tcx> Labels<'tcx> {
-    pub fn new(tcx: TyCtxt<'tcx>) -> Self {
+    pub fn new(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>) -> Self {
         let mut labels = Self {
             tcx,
+            workspace: std::iter::once(LOCAL_CRATE)
+                .chain(tcx.crates(()).iter().copied())
+                .filter(|krate| keys.is_workspace_def(krate.as_def_id()))
+                .collect(),
+            krate: keys
+                .root_path()
+                .pop()
+                .unwrap_or_else(|| tcx.crate_name(LOCAL_CRATE).to_string()),
             ids: HashMap::new(),
             list: Vec::new(),
             owner: CRATE_DEF_ID,
@@ -139,9 +152,13 @@ impl<'tcx> Labels<'tcx> {
     }
 
     pub fn token(&mut self, did: DefId) -> &str {
-        self.tokens
-            .entry(did)
-            .or_insert_with(|| def_token(self.tcx, did))
+        self.tokens.entry(did).or_insert_with(|| {
+            let token = def_token(self.tcx, did);
+            match token.split_once("::") {
+                Some((_, path)) if did.is_local() => format!("{}::{path}", self.krate),
+                _ => token,
+            }
+        })
     }
 
     /// Whether dropping a value of the type `id` does more than free memory.
@@ -169,7 +186,7 @@ impl<'tcx> Labels<'tcx> {
     }
 
     /// Whether dropping the value is more than freeing memory. A value that can be cloned is data,
-    /// not a guard or a handle, whatever its crate does in its `Drop`.
+    /// not a guard or a handle, unless the workspace itself wrote a `Drop` for it.
     fn drops(&self, ty: Ty<'tcx>) -> bool {
         // The type may be from inside a `for<'a>`.
         let ty = ty::fold_regions(self.tcx, ty, |_, _| self.tcx.lifetimes.re_erased);
@@ -177,12 +194,36 @@ impl<'tcx> Labels<'tcx> {
         let clone = self.tcx.lang_items().clone_trait();
         !ty.has_escaping_bound_vars()
             && ty.has_significant_drop(self.tcx, env)
-            && !clone.is_some_and(|clone| {
-                let (infcx, param_env) = self.tcx.infer_ctxt().build_with_typing_env(env);
-                infcx
-                    .type_implements_trait(clone, [ty], param_env)
-                    .must_apply_modulo_regions()
-            })
+            && (self.has_own_drop(ty)
+                || !clone.is_some_and(|clone| {
+                    let (infcx, param_env) = self.tcx.infer_ctxt().build_with_typing_env(env);
+                    infcx
+                        .type_implements_trait(clone, [ty], param_env)
+                        .must_apply_modulo_regions()
+                }))
+    }
+
+    /// Whether the workspace wrote the `Drop` of the type or of a part of it.
+    fn has_own_drop(&self, ty: Ty<'tcx>) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack = vec![ty];
+        while let Some(ty) = stack.pop() {
+            let parts = ty.walk().filter_map(|part| part.as_type()?.ty_adt_def());
+            for adt in parts.filter(|adt| self.workspace.contains(&adt.did().krate)) {
+                if adt.destructor(self.tcx).is_some() {
+                    return true;
+                }
+                if seen.insert(adt.did()) {
+                    stack.extend(adt.all_fields().map(|field| {
+                        self.tcx
+                            .type_of(field.did)
+                            .instantiate_identity()
+                            .skip_normalization()
+                    }));
+                }
+            }
+        }
+        false
     }
 
     /// A bound of a generic parameter: what has to hold for the caller's type. None for one that
@@ -257,9 +298,20 @@ impl<'tcx> Labels<'tcx> {
             | ty::CoroutineClosure(..)
             | ty::Coroutine(..)
             | ty::CoroutineWitness(..) => out.push_str("{closure}"),
-            _ => out.push_str(&ty::print::with_no_trimmed_paths!(
-                self.tcx.erase_and_anonymize_regions(ty).to_string()
-            )),
+            _ => {
+                let text = ty::print::with_crate_prefix!(ty::print::with_no_trimmed_paths!(
+                    self.tcx.erase_and_anonymize_regions(ty).to_string()
+                ));
+                let mut parts = text.split("crate::");
+                out.push_str(parts.next().unwrap_or_default());
+                for part in parts {
+                    // Another crate can be called `my_crate`.
+                    let goes_on = out.ends_with(|char: char| char == '_' || char.is_alphanumeric());
+                    out.push_str(if goes_on { "crate" } else { &self.krate });
+                    out.push_str("::");
+                    out.push_str(part);
+                }
+            }
         }
     }
 

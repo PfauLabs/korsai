@@ -200,13 +200,14 @@ impl Merger {
     pub(super) fn merge_bodies(&mut self, crates: &[CrateFacts]) {
         let mut seen: FxHashSet<ItemId> = FxHashSet::default();
         let mut seen_codes: FxHashSet<ItemId> = FxHashSet::default();
-        for krate in crates.iter().filter(|krate| krate.is_production_unit()) {
+        let units = crates.iter().enumerate();
+        for (target, krate) in units.filter(|(_, krate)| krate.is_production_unit()) {
             let labels = self.program.code.translate(&krate.code_labels);
             for raw in &krate.codes {
                 if let Some(item) = self.item_id(&raw.item)
                     && seen_codes.insert(item)
                 {
-                    self.program.code.add(item, raw, &labels);
+                    self.program.code.add(item, target, raw, &labels);
                 }
             }
             for raw in &krate.body_sizes {

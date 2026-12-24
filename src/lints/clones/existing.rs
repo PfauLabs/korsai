@@ -8,7 +8,7 @@ use super::order::{
     can_run_at, can_swap, changed_at, is_used_after, only_reads, run_between, runs_with,
 };
 use super::params::type_differences;
-use super::render::render;
+use super::render::exact;
 use super::tree::{NodeIndex, Tree};
 use super::unify::{Difference, Shared, Unifier};
 use crate::wire::CodeKind;
@@ -26,7 +26,10 @@ pub struct Repeat<'a> {
 pub struct Argument {
     /// The parameter's local.
     pub param: u32,
-    pub code: String,
+    /// Where the host has the value, unless it is a local.
+    at: Option<NodeIndex>,
+    /// None for code that the facts do not have word for word.
+    pub code: Option<String>,
 }
 
 /// A place in `host` where the whole body of `helper` is written out, with other code only
@@ -178,16 +181,16 @@ fn used_elsewhere(host: &Tree<'_>, before: &[NodeIndex], value: NodeIndex) -> bo
         .any(|at| host.local(at).is_some_and(|local| bound.contains(&local)))
 }
 
-/// The argument for a parameter: a method call borrows its receiver without a `&`, a function
-/// call does not.
-fn passed(helper: &Tree<'_>, param: u32, code: &str, ty: &str) -> String {
+/// What goes before the argument for a parameter, which has the type `ty`: a method call borrows
+/// its receiver without a `&`, a function call does not.
+fn borrow_for(helper: &Tree<'_>, param: u32, ty: &str) -> &'static str {
     let wanted = helper.local_type(param);
     if helper.local_name(param) == "self" || ty.starts_with('&') || !wanted.starts_with('&') {
-        code.to_owned()
+        ""
     } else if wanted.starts_with("&mut ") {
-        format!("&mut {code}")
+        "&mut "
     } else {
-        format!("&{code}")
+        "&"
     }
 }
 
@@ -219,32 +222,47 @@ fn one_sided(
     let is_split = |local: u32| {
         changed.contains(&local) && shared.locals.iter().filter(|&&(x, _)| x == local).count() > 1
     };
-    let mut arguments: BTreeMap<u32, String> = BTreeMap::new();
+    let mut arguments: BTreeMap<u32, Argument> = BTreeMap::new();
     for &(x, y) in &shared.locals {
-        let code = passed(helper, y, host.local_name(x), host.local_type(x));
-        if !helper.is_param(y) || is_lost(x) || is_split(x) || arguments.insert(y, code).is_some() {
+        let borrow = borrow_for(helper, y, host.local_type(x));
+        let argument = Argument {
+            param: y,
+            at: None,
+            code: Some(format!("{borrow}{}", host.local_name(x))),
+        };
+        if !helper.is_param(y)
+            || is_lost(x)
+            || is_split(x)
+            || arguments.insert(y, argument).is_some()
+        {
             return None;
         }
     }
-    let mut computed: BTreeSet<u32> = BTreeSet::new();
     for hole in &shared.holes {
         let (Some(a), Some(b)) = (hole.a, hole.b) else {
             return None;
         };
         let param = helper.local(b).filter(|&local| helper.is_param(local))?;
-        let code = passed(helper, param, &render(host, a), host.ty_text(a));
-        let is_again = !computed.insert(param);
+        // The parameter has one value, however often the helper uses it.
+        let is_another = |known: &Argument| {
+            !only_reads(host, a)
+                || known
+                    .at
+                    .is_none_or(|at| host.meaning(at) != host.meaning(a))
+        };
         if hole.what != Difference::Value
             || hole.is_inner
             || !can_run_at(host, first, a)
-            || (is_again && !only_reads(host, a))
-            || *arguments.entry(param).or_insert_with(|| code.clone()) != code
+            || arguments.get(&param).is_some_and(is_another)
         {
             return None;
         }
+        arguments.entry(param).or_insert_with(|| Argument {
+            param,
+            at: Some(a),
+            code: exact(host, a)
+                .map(|code| format!("{}{code}", borrow_for(helper, param, host.ty_text(a)))),
+        });
     }
-    let arguments = arguments
-        .into_iter()
-        .map(|(param, code)| Argument { param, code });
-    Some(arguments.collect())
+    Some(arguments.into_values().collect())
 }

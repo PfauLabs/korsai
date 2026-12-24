@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use rustc_hash::FxHashMap;
 
 use super::tree::{Tree, has_type_of_parts};
-use crate::facts::{CodeBase, ItemId};
+use crate::facts::ItemId;
 use crate::wire::{CodeFlags, CodeKind, StableHash};
 
 /// Two functions with fewer nodes that state a value, such as `true` and `true`, may agree by
@@ -17,11 +17,7 @@ const MIN_STATED: usize = 8;
 /// call of its class, so copies that call each other's copies are found too; `trees` reads
 /// such calls alike from then on. `may_differ` tells the functions that a call by their name does
 /// not surely run.
-pub fn classes(
-    base: &CodeBase,
-    trees: &mut [Tree<'_>],
-    may_differ: impl Fn(ItemId) -> bool,
-) -> Vec<Vec<ItemId>> {
+pub fn classes(trees: &mut [Tree<'_>], may_differ: impl Fn(ItemId) -> bool) -> Vec<Vec<ItemId>> {
     const ROUNDS: usize = 6;
     let mut classes = Vec::new();
     for _ in 0..ROUNDS {
@@ -37,7 +33,10 @@ pub fn classes(
                     !states_a_value && !may_differ(tree.item)
                 })
                 .collect();
-            same_calls(base, &sure, &mut stands_for);
+            // Only calls: a path to a function can be asked for its name.
+            if let Some((first, others)) = sure.split_first() {
+                stands_for.extend(others.iter().map(|other| (other.token, first.token)));
+            }
         }
         let found: Vec<Vec<ItemId>> = found
             .iter()
@@ -77,20 +76,6 @@ fn without_variants<'t, 'a>(class: Vec<&'t Tree<'a>>) -> Vec<&'t Tree<'a>> {
         .into_iter()
         .filter(|other| widest.is_some_and(|widest| widest.is_there_with(other)))
         .collect()
-}
-
-/// Adds the labels of calls of, and paths to, the members of a class as those of its first.
-fn same_calls(base: &CodeBase, class: &[&Tree<'_>], stands_for: &mut FxHashMap<u32, u32>) {
-    let path = |token: u32| base.id(CodeKind::FunctionPath, base.text(token));
-    let Some((first, others)) = class.split_first() else {
-        return;
-    };
-    for other in others {
-        stands_for.insert(other.token, first.token);
-        if let Some(path_of) = path(other.token) {
-            stands_for.insert(path_of, path(first.token).unwrap_or(first.token));
-        }
-    }
 }
 
 fn fingerprint(tree: &Tree<'_>) -> u64 {

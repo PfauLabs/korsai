@@ -511,7 +511,7 @@ pub(super) fn body_diagnostic(program: &Program, copies: &Copies) -> Option<Diag
 }
 
 /// What has to change before the callers can use the original.
-fn reach_note(program: &Program, original: ItemId, callers: &[ItemId]) -> String {
+pub(super) fn reach_note(program: &Program, original: ItemId, callers: &[ItemId]) -> String {
     let Some(home) = package(program, original) else {
         return String::new();
     };

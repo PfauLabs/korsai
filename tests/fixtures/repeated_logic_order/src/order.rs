@@ -599,3 +599,19 @@ fn n29_y(n: u32) -> u128 {
     }
     start.elapsed().as_millis()
 }
+
+// 30 which of the two messages comes counts
+fn n30_x(a: Option<u32>, b: Option<u32>) -> u32 {
+    println!("both");
+    let x = a.expect("no width");
+    let y = b.expect("no height") + 1;
+    let all = x * 5 + y * 9;
+    if all > 9 { all / 2 } else { all + x }
+}
+fn n30_y(a: Option<u32>, b: Option<u32>) -> u32 {
+    println!("both");
+    let y = b.expect("no height") + 1;
+    let x = a.expect("no width");
+    let all = x * 5 + y * 9;
+    if all > 9 { all / 2 } else { all + x }
+}

@@ -25,7 +25,7 @@ use super::report::{bare_name, handwritten, item_display, leaf_name};
 use super::{Diagnostic, Lint};
 use crate::facts::{FileId, ItemFlags, ItemId, Program};
 use crate::wire::{CodeFlags, CodeKind};
-use blocks::Cluster;
+use blocks::{Cluster, Place};
 use dispatch::Reach;
 use existing::Repeat;
 use families::Family;
@@ -95,7 +95,7 @@ pub fn place(program: &Program, item: ItemId) -> Option<(Option<FileId>, u32, u3
 /// `duplicate-body` and `repeated-logic`, those of them that are `selected`.
 pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
     let mut trees = trees(program);
-    let classes = exact::classes(&program.code, &mut trees, |item| is_default(program, item));
+    let classes = exact::classes(&mut trees, |item| is_default(program, item));
     let by_item: BTreeMap<ItemId, &Tree<'_>> = trees.iter().map(|tree| (tree.item, tree)).collect();
     let mut diagnostics = Vec::new();
     if selected.contains(&Lint::DuplicateBody) {
@@ -280,7 +280,7 @@ fn search<'t, 'a>(
                 && let Some(repeat) = existing::find(host, helper)
                 && dispatch::meets_bounds(host, helper, &repeat)
                 && is_repeat_worth_it(program, host, (helper, copies_of(helper)), &repeat)
-                && !blocks::lends_twice(host, &[repeat.first, repeat.last], &[])
+                && !lends_twice(host, &repeat)
                 && let Some(reach) = dispatch::reach(program, host, helper, &repeat)
             {
                 if repeat.shared.size * 5 >= host.size(ROOT) * 4 {
@@ -376,12 +376,28 @@ fn can_call(program: &Program, host: &Tree<'_>, helper: &Tree<'_>) -> bool {
     let (Some(from), Some(to)) = (package(host), package(helper)) else {
         return false;
     };
+    // Only the functions of a library can be called from outside it.
+    let is_reached =
+        helper.is_in_target_of(host) || program.item(helper.item).is_some_and(|item| item.in_lib);
     // Async code can call a function that is not, if nothing in the code awaits.
     let same_kind =
         host.is_async() == helper.is_async() || (host.is_async() && !helper.awaits(helper.body()));
     same_kind
+        && is_reached
+        && helper.is_there_with(host)
         && !helper.flags.contains(CodeFlags::FOREIGN_TRAIT)
         && (from == to || program.dependencies(from).contains(&to))
+}
+
+/// Whether the call would need a value that something else borrows from.
+fn lends_twice(host: &Tree<'_>, repeat: &Repeat<'_>) -> bool {
+    let place = Place {
+        tree: host,
+        first: repeat.first,
+        last: repeat.last,
+    };
+    let inputs: Vec<u32> = repeat.shared.locals.iter().map(|&(ours, _)| ours).collect();
+    blocks::lends_twice(&place, &inputs)
 }
 
 /// A short helper is only worth a call when it, or a copy of it, is close by.

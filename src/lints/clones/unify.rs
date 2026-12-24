@@ -189,8 +189,8 @@ impl<'t, 'a> Unifier<'t, 'a> {
                 Some((self.a.kids(a), self.b.kids(b)))
             }
             (CodeKind::Block, CodeKind::Pattern) | (CodeKind::Pattern, CodeKind::Block) => None,
-            (CodeKind::Block, _) => Some((self.a.kids(a), vec![b])),
-            (_, CodeKind::Block) => Some((vec![a], self.b.kids(b))),
+            (CodeKind::Block, _) if !ends_temporary(self.a, a) => Some((self.a.kids(a), vec![b])),
+            (_, CodeKind::Block) if !ends_temporary(self.b, b) => Some((vec![a], self.b.kids(b))),
             _ => None,
         }
     }
@@ -493,6 +493,8 @@ impl<'t, 'a> Unifier<'t, 'a> {
         let pattern = self.a.kind(a) == CodeKind::Pattern || self.b.kind(b) == CodeKind::Pattern;
         let what = if pattern {
             Difference::Pattern
+        } else if ends_temporary(self.a, a) || ends_temporary(self.b, b) {
+            Difference::Local
         } else {
             Difference::Value
         };
@@ -826,6 +828,15 @@ impl<'t, 'a> Unifier<'t, 'a> {
         }
         self.unify(self.a.body(), self.b.body());
     }
+}
+
+/// Whether the braces around an operand are there for a lock guard or the like, which goes at their
+/// end. The facts leave out other braces around one expression.
+fn ends_temporary(tree: &Tree<'_>, at: NodeIndex) -> bool {
+    tree.kind(at) == CodeKind::Block
+        && tree
+            .only_kid(at)
+            .is_some_and(|only| tree.ty(only) == tree.ty(at))
 }
 
 /// Takes the items before `end` off the list, and `end` itself; all of them without an `end`.

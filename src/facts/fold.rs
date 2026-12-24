@@ -1,14 +1,15 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::wire::{
-    CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawBlockingCall, RawBodySize, RawBoolArg,
-    RawBoundSite, RawClock, RawClockContext, RawCode, RawConfigField, RawConfigUse, RawConversion,
-    RawDetachedTask, RawDispatch, RawEnvGateCall, RawErrorTextMatch, RawFieldRead, RawFile,
-    RawForcedClone, RawForwarder, RawGenericParam, RawHeldAcrossAwait, RawImportPath,
-    RawInstantiation, RawItem, RawJsonAccess, RawLayerFn, RawLayerType, RawLockSection,
-    RawLogSwallow, RawModule, RawNeedlessClone, RawNewPointer, RawPanicSite, RawReadParam,
-    RawReexport, RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo,
-    RawTupleIndex, References, WireBoundKind, WireLayer, WireLock, WireSection, WireTyArg,
+    CanonicalKey, CodeKind, CrateFacts, ForwardTarget, RawAccessor, RawBlockingCall, RawBodySize,
+    RawBoolArg, RawBoundSite, RawClock, RawClockContext, RawCode, RawCodeLabel, RawConfigField,
+    RawConfigUse, RawConversion, RawDetachedTask, RawDispatch, RawEnvGateCall, RawErrorTextMatch,
+    RawFieldRead, RawFile, RawForcedClone, RawForwarder, RawGenericParam, RawHeldAcrossAwait,
+    RawImportPath, RawInstantiation, RawItem, RawJsonAccess, RawLayerFn, RawLayerType,
+    RawLockSection, RawLogSwallow, RawModule, RawNeedlessClone, RawNewPointer, RawPanicSite,
+    RawReadParam, RawReexport, RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl,
+    RawTraitInfo, RawTupleIndex, References, WireBoundKind, WireLayer, WireLock, WireSection,
+    WireTyArg,
 };
 
 /// Where an item is defined: file and line.
@@ -490,6 +491,22 @@ impl Rekeyer<'_> {
         self.keys(faithful_clones);
     }
 
+    /// The paths of the target's own items start with the crate, not the target, from here on.
+    fn labels(&self, labels: &mut [RawCodeLabel]) {
+        let Some((own, (_, krate))) = self
+            .segment
+            .and_then(|own| Some((own, own.split_once(':')?)))
+        else {
+            return;
+        };
+        let (from, to) = (format!("{own}::"), format!("{krate}::"));
+        for RawCodeLabel(kind, text) in labels {
+            if *kind != CodeKind::Literal && text.contains(&from) {
+                *text = text.replace(&from, &to);
+            }
+        }
+    }
+
     fn misc(
         &self,
         derive_used: &mut [CanonicalKey],
@@ -566,7 +583,7 @@ fn rekey_crate(
         import_paths,
         bool_args,
         body_sizes,
-        code_labels: _,
+        code_labels,
         codes,
         tuple_indexes,
         panic_sites,
@@ -617,6 +634,7 @@ fn rekey_crate(
         conversions,
     );
     u.misc(derive_used, json_accesses, stub_fns, body_sizes, codes);
+    u.labels(code_labels);
     u.ownership(needless_clones, forced_clones, new_pointers);
     u.signatures(read_params, fn_values, faithful_clones);
 }

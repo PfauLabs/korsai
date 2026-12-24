@@ -17,6 +17,8 @@ pub struct CodeBase {
 pub struct Code {
     pub item: ItemId,
     pub flags: CodeFlags,
+    /// The compiled target that it is written in, by the place of its facts in the list.
+    pub target: usize,
     pub token: u32,
     pub context: Vec<u32>,
     pub nodes: Vec<CodeNode>,
@@ -36,10 +38,6 @@ impl CodeBase {
             .map_or("", |label| label.1.as_str())
     }
 
-    pub fn id(&self, kind: CodeKind, text: &str) -> Option<u32> {
-        self.ids.get(&RawCodeLabel(kind, text.to_owned())).copied()
-    }
-
     /// The labels of one crate as labels of the workspace.
     pub(super) fn translate(&mut self, labels: &[RawCodeLabel]) -> Vec<u32> {
         labels
@@ -57,7 +55,7 @@ impl CodeBase {
     }
 
     /// Adds a function, unless a label or a size in it is out of range.
-    pub(super) fn add(&mut self, item: ItemId, raw: &RawCode, ids: &[u32]) {
+    pub(super) fn add(&mut self, item: ItemId, target: usize, raw: &RawCode, ids: &[u32]) {
         let id = |label: u32| ids.get(label as usize).copied();
         let count = raw.nodes.0.len();
         let nodes: Option<Vec<CodeNode>> = raw
@@ -81,6 +79,7 @@ impl CodeBase {
         self.codes.push(Code {
             item,
             flags: raw.flags,
+            target,
             token,
             context: raw.context.iter().filter_map(|&label| id(label)).collect(),
             nodes,

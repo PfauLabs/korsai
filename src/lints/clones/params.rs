@@ -7,7 +7,7 @@ use super::names::{
 };
 use super::order::{can_run_at, is_used_after, only_reads};
 use super::render::render;
-use super::tree::{NodeIndex, Tree};
+use super::tree::{Meaning, NodeIndex, Tree};
 use super::unify::{Difference, Hole, Shared, Unifier};
 use crate::wire::CodeKind;
 
@@ -127,19 +127,22 @@ fn params(
     from: (NodeIndex, NodeIndex),
 ) -> Vec<Param> {
     let trees = (a, b);
-    // What the first use of each parameter takes and gives.
-    let mut seen: BTreeMap<(String, String), Vec<u32>> = BTreeMap::new();
+    // The first use of each parameter: its place in `params`, and what it takes and gives.
+    let mut seen: BTreeMap<_, (usize, Vec<u32>)> = BTreeMap::new();
     let mut params: Vec<Param> = Vec::new();
     for hole in &shared.holes {
-        let (a, b) = texts(trees, hole);
         let signature = hole.a.map_or_else(Vec::new, |at| signature_at(trees.0, at));
-        if let Some(first) = seen.get(&(a.clone(), b.clone())) {
+        let what = (
+            meaning((a, from.0), hole.a, hole.what),
+            meaning((b, from.1), hole.b, hole.what),
+        );
+        if let Some((known, first)) = seen.get(&what) {
             // No closure takes a value of another type at each call, and no two closures have one
             // type.
             let takes_closure = signature
                 .iter()
                 .any(|&ty| trees.0.label_text(ty).contains("{closure}"));
-            if let Some(param) = params.iter_mut().find(|param| param.a == a && param.b == b) {
+            if let Some(param) = params.get_mut(*known) {
                 if param.need < Need::Function
                     && !(hole.a.is_none_or(|at| only_reads(trees.0, at))
                         && hole.b.is_none_or(|at| only_reads(trees.1, at)))
@@ -152,7 +155,8 @@ fn params(
                 }
             }
         } else {
-            seen.insert((a.clone(), b.clone()), signature);
+            seen.insert(what, (params.len(), signature));
+            let (a, b) = texts(trees, hole);
             params.push(Param {
                 need: need(trees, shared, hole, from),
                 a,
@@ -165,7 +169,7 @@ fn params(
         }
     }
     for (a, b) in type_differences(shared) {
-        if seen.contains_key(&(a.clone(), b.clone())) {
+        if params.iter().any(|param| param.a == a && param.b == b) {
             continue;
         }
         // The caller borrows it.
@@ -188,6 +192,48 @@ fn params(
         });
     }
     params
+}
+
+/// What tells two differences apart: the callee or the operator alone, or all of the code. One
+/// closure serves several places that differ only in the locals that the shared code gives it.
+fn meaning(
+    (tree, from): (&Tree<'_>, NodeIndex),
+    at: Option<NodeIndex>,
+    what: Difference,
+) -> Meaning {
+    let Some(at) = at else {
+        return Vec::new();
+    };
+    match what {
+        Difference::Callee | Difference::Variant | Difference::Operator => {
+            vec![(tree.label(at), 0, None, 0)]
+        }
+        _ => {
+            // One `Option` switches all the steps on that ask for it.
+            let is_branch = matches!(tree.kind(at), CodeKind::If | CodeKind::Match);
+            let asked = tree.kids(at).first().copied();
+            let at = asked
+                .filter(|_| what == Difference::Extra && is_branch)
+                .unwrap_or(at);
+            let mut given = Vec::new();
+            let mut code = tree.meaning(at);
+            for local in code
+                .iter_mut()
+                .filter_map(|(_, _, local, _)| local.as_mut())
+            {
+                if tree.is_param(*local) || tree.binder(*local).is_none_or(|at| at < from) {
+                    continue;
+                }
+                let known = given.iter().position(|other| other == local);
+                let number = known.unwrap_or_else(|| {
+                    given.push(*local);
+                    given.len() - 1
+                });
+                *local = u32::MAX - u32::try_from(number).unwrap_or_default();
+            }
+            code
+        }
+    }
 }
 
 /// The types that the code at a call takes and gives.

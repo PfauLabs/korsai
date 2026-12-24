@@ -5,13 +5,14 @@ use std::collections::BTreeSet;
 use super::Repeats;
 use super::blocks::{Cluster, Place};
 use super::dispatch::{Reach, value_for_self};
+use super::duplicates::reach_note;
 use super::existing::Repeat;
 use super::families::Family;
-use super::home::{Home, closest_for, packages};
+use super::home::{Home, closest_for, package, packages};
 use super::names::type_parts;
 use super::params::{Need, Param};
 use super::tree::{NodeIndex, ROOT, Tree};
-use crate::facts::{Item, ItemFlags, ItemId, NodeId, Program, Visibility};
+use crate::facts::{Item, ItemId, NodeId, Program, Visibility};
 use crate::lints::report::{
     HELD_IN_MIND, bare_name, clickable, counted, item_display, item_location, leaf_name, legit,
     listed, push_overflow,
@@ -320,8 +321,8 @@ pub fn of_repeats(program: &Program, repeats: &Repeats<'_, '_>) -> Option<Diagno
 }
 
 /// The call that replaces the code: `` `list.first_free(limit)` ``. None when a parameter is a
-/// pattern, or the helper does not use it, so that the call would need more. A method that
-/// another one hides goes `through` its trait.
+/// pattern, or the helper does not use it, so that the call would need more, or when the facts do
+/// not have the code of an argument. A method that another one hides goes `through` its trait.
 fn call_text(
     item: &Item,
     helper: &Tree<'_>,
@@ -338,8 +339,10 @@ fn call_text(
             .arguments
             .iter()
             .find(|argument| argument.param == local)
-            .map(|argument| argument.code.as_str())
-            .or_else(|| unused_self.filter(|_| is_self))?;
+            .map_or_else(
+                || unused_self.filter(|_| is_self),
+                |argument| argument.code.as_deref(),
+            )?;
         if is_self && through.is_none() {
             receiver = Some(argument);
         } else {
@@ -357,17 +360,17 @@ fn call_text(
 }
 
 /// What it takes before the hosts can make the call.
-fn first_steps(
-    program: &Program,
-    helper: &Tree<'_>,
-    item: &Item,
-    hosts: &[&Tree<'_>],
-) -> &'static str {
-    let package = |item: &Item| program.tree.package_of(item.owner);
-    let is_abroad = hosts
+fn first_steps(program: &Program, helper: &Tree<'_>, item: &Item, hosts: &[&Tree<'_>]) -> String {
+    let abroad: Vec<ItemId> = hosts
         .iter()
-        .filter_map(|host| program.item(host.item))
-        .any(|host| package(host) != package(item));
+        .map(|host| host.item)
+        .filter(|&host| package(program, host) != package(program, helper.item))
+        .collect();
+    let from_abroad = if abroad.is_empty() {
+        String::new()
+    } else {
+        reach_note(program, helper.item, &abroad)
+    };
     // A trait's own method is there for every type that has the trait.
     let in_trait = item
         .parent
@@ -378,14 +381,14 @@ fn first_steps(
                 .iter()
                 .any(|name| bound.starts_with(&format!("bound core::marker::{name}<")))
         });
-    if is_abroad && !item.flags.contains(ItemFlags::EXPORTED) {
-        " (export it from its crate first)"
+    if !from_abroad.is_empty() {
+        from_abroad
     } else if is_hidden(program, item, hosts) {
-        " (make it visible there first)"
+        " (make it visible there first)".to_owned()
     } else if has_bounds && hosts.iter().any(|host| host.bounds().is_empty()) {
-        " (the types have to meet its bounds)"
+        " (the types have to meet its bounds)".to_owned()
     } else {
-        ""
+        String::new()
     }
 }
 

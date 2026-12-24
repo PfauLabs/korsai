@@ -28,6 +28,21 @@ fn stands_alone(labels: &Labels<'_>, block: &Tree, only: &Tree) -> bool {
     !is_statement && (only.ty == block.ty || labels.text(only.ty) == "!")
 }
 
+/// `{ value }` as an operand: the braces end what the value makes on the way, such as a lock guard,
+/// before the next operand runs.
+pub(super) fn braced(labels: &mut Labels<'_>, value: Tree) -> Tree {
+    if labels.kind(value.label) == CodeKind::Block || !holds_temporary(labels, &value) {
+        return value;
+    }
+    Tree {
+        label: labels.id(CodeKind::Block, ""),
+        ty: value.ty,
+        local: None,
+        span: value.span,
+        kids: vec![value],
+    }
+}
+
 /// `if let P(x) = e { a } else { b }` as `match e { P(x) => a, _ => b }`.
 pub(super) fn conditional(labels: &mut Labels<'_>, mut tree: Tree) -> Tree {
     let [condition, then, rest @ ..] = tree.kids.as_slice() else {
@@ -39,7 +54,7 @@ pub(super) fn conditional(labels: &mut Labels<'_>, mut tree: Tree) -> Tree {
         return tree;
     };
     // An `if let` drops the temporaries of its scrutinee before the `else`.
-    if holds_temporary(labels, value) {
+    if is_made(labels, value) || holds_temporary(labels, value) {
         return tree;
     }
     let empty = Tree {
@@ -77,11 +92,15 @@ pub(super) fn conditional(labels: &mut Labels<'_>, mut tree: Tree) -> Tree {
 /// Whether the code makes a value on the way whose drop has an effect, such as a lock guard: it
 /// lives as long as the scrutinee it is in.
 pub(super) fn holds_temporary(labels: &Labels<'_>, tree: &Tree) -> bool {
-    tree.kids.iter().any(|kid| {
-        let is_made = matches!(
-            labels.kind(kid.label),
-            CodeKind::Call | CodeKind::CallValue | CodeKind::Try | CodeKind::Await
-        );
-        (is_made && labels.is_dropped(kid.ty)) || holds_temporary(labels, kid)
-    })
+    tree.kids
+        .iter()
+        .any(|kid| is_made(labels, kid) || holds_temporary(labels, kid))
+}
+
+/// Whether the expression itself makes such a value.
+fn is_made(labels: &Labels<'_>, tree: &Tree) -> bool {
+    matches!(
+        labels.kind(tree.label),
+        CodeKind::Call | CodeKind::CallValue | CodeKind::Try | CodeKind::Await
+    ) && labels.is_dropped(tree.ty)
 }

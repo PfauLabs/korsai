@@ -236,6 +236,11 @@ fn may_panic(tree: &Tree<'_>, index: NodeIndex) -> bool {
     tree.within(index).any(|at| may_panic_at(tree, at))
 }
 
+fn has_panicking_call(tree: &Tree<'_>, index: NodeIndex) -> bool {
+    tree.within(index)
+        .any(|at| tree.kind(at) == CodeKind::Call && may_panic_at(tree, at))
+}
+
 fn may_panic_at(tree: &Tree<'_>, at: NodeIndex) -> bool {
     match tree.kind(at) {
         CodeKind::Index => true,
@@ -348,7 +353,9 @@ fn are_apart(tree: &Tree<'_>, index: NodeIndex, changed: &BTreeSet<Part>) -> boo
 }
 
 /// Whether `x` and `y` do the same in either order: neither uses what the other binds, and
-/// at most one of them does more than read, nothing that the other needs.
+/// at most one of them does more than read, nothing that the other needs. Two that only read may
+/// both panic, which stops the function either way, but not both in a call with a message of its
+/// own.
 pub fn can_swap(tree: &Tree<'_>, x: NodeIndex, y: NodeIndex) -> bool {
     let uses = |by: NodeIndex, of: NodeIndex| {
         let bound: BTreeSet<u32> = tree.binds(of).collect();
@@ -377,7 +384,11 @@ pub fn can_swap(tree: &Tree<'_>, x: NodeIndex, y: NodeIndex) -> bool {
         && !uses(y, x)
         && !times(x, y)
         && !times(y, x)
-        && ((only_reads(tree, x) && only_reads(tree, y)) || passes(x, y) || passes(y, x))
+        && (passes(x, y)
+            || passes(y, x)
+            || (only_reads(tree, x)
+                && only_reads(tree, y)
+                && !(has_panicking_call(tree, x) && has_panicking_call(tree, y))))
 }
 
 fn reads_clock(tree: &Tree<'_>, index: NodeIndex) -> bool {

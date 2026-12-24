@@ -189,3 +189,138 @@ impl Mail {
         list.len() * 2
     }
 }
+
+// The method belongs to another trait, whose name ends the same, so it cannot go.
+pub trait LoudArea {
+    fn area(&self) -> f64;
+}
+pub struct Rough(f64);
+impl Area for Rough {
+    fn side(&self) -> f64 {
+        self.0
+    }
+}
+impl LoudArea for Rough {
+    fn area(&self) -> f64 {
+        let s = self.side();
+        let t = if s > 3.0 { s * s } else { s * 2.0 + 1.0 };
+        println!("{t}");
+        t.max(1.0)
+    }
+}
+
+// `String` is not `Copy`, `char` is.
+fn weigh<T: Copy + Display>(items: &[T]) -> usize {
+    let mut sum = 0;
+    for item in items {
+        sum += item.to_string().len() * 3 + 1;
+        if sum % 5 == 0 {
+            println!("{sum}");
+        }
+    }
+    sum ^ 9
+}
+fn weigh_names(items: &[String]) -> usize {
+    println!("names");
+    let mut sum = 0;
+    for item in items {
+        sum += item.to_string().len() * 3 + 1;
+        if sum % 5 == 0 {
+            println!("{sum}");
+        }
+    }
+    sum ^ 9
+}
+fn weigh_chars(items: &[char]) -> usize {
+    println!("chars");
+    let mut sum = 0;
+    for item in items {
+        sum += item.to_string().len() * 3 + 1;
+        if sum % 5 == 0 {
+            println!("{sum}");
+        }
+    }
+    sum ^ 9
+}
+
+// The value or the loop around the code borrows what the method would write to.
+struct Log {
+    items: Vec<u32>,
+    count: u32,
+    last: u32,
+}
+impl Log {
+    fn step(&mut self, by: u32) {
+        emit("start");
+        self.count += by * 2 + 1;
+        self.last = self.count % 7 + by;
+        emit("end");
+    }
+    fn step_all(&mut self) {
+        for &item in &self.items {
+            println!("item {item}");
+            emit("start");
+            self.count += item * 2 + 1;
+            self.last = self.count % 7 + item;
+            emit("end");
+        }
+    }
+    fn step_some(&mut self) {
+        for item in 0..4 {
+            println!("item {item}");
+            emit("start");
+            self.count += item * 2 + 1;
+            self.last = self.count % 7 + item;
+            emit("end");
+        }
+    }
+    fn bump(&mut self, by: &u32) {
+        emit("up");
+        self.count += *by * 5 + 1;
+        self.last = self.count % 9 + *by;
+        emit("down");
+    }
+    fn bump_first(&mut self) {
+        let first = &self.items[0];
+        println!("first");
+        emit("up");
+        self.count += *first * 5 + 1;
+        self.last = self.count % 9 + *first;
+        emit("down");
+    }
+}
+fn emit(text: &str) {
+    println!("{text}");
+}
+
+// The second reads its `input` out of the value that the block writes to.
+fn from_param(state: &mut Log, input: &Vec<u32>) -> u32 {
+    println!("param {}", input.len());
+    let mut most = 0;
+    for item in input {
+        if item % 7 > 3 {
+            most += item * 2;
+            state.count += 1;
+        }
+        println!("{item} {most}");
+    }
+    state.last = most;
+    state.count += most * 3 + 1;
+    println!("so");
+    state.count
+}
+fn from_field(state: &mut Log) -> u32 {
+    let input = &state.items;
+    println!("field: {}", state.last * 3);
+    let mut most = 0;
+    for item in input {
+        if item % 7 > 3 {
+            most += item * 2;
+            state.count += 1;
+        }
+        println!("{item} {most}");
+    }
+    state.last = most;
+    state.count += most * 3 + 1;
+    state.count * 2
+}

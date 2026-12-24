@@ -10,12 +10,49 @@ const LONGEST: usize = 60;
 pub fn render(tree: &Tree<'_>, index: NodeIndex) -> String {
     let mut out = String::new();
     write(tree, index, &mut out);
-    let line = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = out.trim();
     let cut: String = line.chars().take(LONGEST).collect();
     if cut.len() < line.len() {
         format!("{}..", cut.trim_end())
     } else {
-        line
+        cut
+    }
+}
+
+/// The code as an argument of a call. None unless it is made of names, fields and literals alone:
+/// other text leaves things out.
+pub fn exact(tree: &Tree<'_>, index: NodeIndex) -> Option<String> {
+    let is_exact = |at| match tree.kind(at) {
+        CodeKind::Local | CodeKind::Field | CodeKind::Unary | CodeKind::Borrow => true,
+        // Of a long one the facts have a hash.
+        CodeKind::Literal => !tree.text(at).contains("\"#"),
+        // The type of an associated item is not in its path.
+        CodeKind::Constant | CodeKind::FunctionPath | CodeKind::Build => {
+            tree.kids(at).is_empty() && !tree.text(at).contains(['{', '$'])
+        }
+        _ => false,
+    };
+    let text = render(tree, index);
+    (tree.within(index).all(is_exact) && !text.ends_with("..")).then_some(text)
+}
+
+/// Whether the text of `parent` around that of its child would tear the child apart.
+fn needs_parentheses(tree: &Tree<'_>, parent: NodeIndex, kid: NodeIndex, is_first: bool) -> bool {
+    let is_before_dot = match tree.kind(parent) {
+        CodeKind::Field | CodeKind::Try | CodeKind::Await => true,
+        CodeKind::Index | CodeKind::CallValue => is_first,
+        CodeKind::Call => is_first && is_method(tree.text(parent)),
+        _ => false,
+    };
+    match tree.kind(kid) {
+        CodeKind::Unary | CodeKind::Borrow => is_before_dot && tree.text(kid) != SILENT_BORROW,
+        CodeKind::Binary | CodeKind::Cast | CodeKind::Closure => match tree.kind(parent) {
+            CodeKind::Unary | CodeKind::Borrow | CodeKind::Cast => true,
+            // `a + b + c`
+            CodeKind::Binary => !(is_first && tree.label(parent) == tree.label(kid)),
+            _ => is_before_dot,
+        },
+        _ => false,
     }
 }
 
@@ -54,7 +91,10 @@ fn write(tree: &Tree<'_>, index: NodeIndex, out: &mut String) {
             separator = separators.next().map_or(separator, String::as_str);
             out.push_str(separator);
         }
+        let is_torn = needs_parentheses(tree, index, kid, at == 0);
+        out.push_str(if is_torn { "(" } else { "" });
         write(tree, kid, out);
+        out.push_str(if is_torn { ")" } else { "" });
     }
     out.push_str(&after);
 }
@@ -127,8 +167,11 @@ fn frame_of(tree: &Tree<'_>, index: NodeIndex, kids: usize) -> Frame {
         CodeKind::Block if kids == 0 => frame("{}", &[], ""),
         CodeKind::Block => frame("", &["; "], ""),
         CodeKind::Closure if kids < 2 => frame("|| ", &[], ""),
-        CodeKind::Closure if kids == 2 => frame("|", &["| "], ""),
-        CodeKind::Closure => frame("|", &[", ", "| "], ""),
+        CodeKind::Closure => {
+            let mut between = vec![", "; kids - 2];
+            between.push("| ");
+            frame("|", &between, "")
+        }
         CodeKind::Sequence if text == "()" => frame("(", &[", "], ")"),
         CodeKind::Sequence => frame("[", &[", "], "]"),
         CodeKind::Macro => {
@@ -172,14 +215,16 @@ fn pattern(text: &str, kids: usize) -> Frame {
 /// A literal from the text of its label, whose start says what it is.
 fn literal(text: &str) -> String {
     if let Some(string) = text.strip_prefix('"') {
-        return format!("{string:?}");
-    }
-    let quote = if text.starts_with("b\"") || text.starts_with("c\"") {
-        "\""
-    } else if text.starts_with('\'') || text.starts_with("b'") {
-        "'"
+        format!("{string:?}")
+    } else if let Some(string) = text.strip_prefix("b\"") {
+        format!("b\"{}\"", string.as_bytes().escape_ascii())
+    } else if let Some(string) = text.strip_prefix("c\"") {
+        format!("c{string:?}")
+    } else if let Some(Ok(byte)) = text.strip_prefix("b'").map(str::parse::<u8>) {
+        format!("b'{}'", byte.escape_ascii())
+    } else if let Some(char) = text.strip_prefix('\'').and_then(|text| text.chars().next()) {
+        format!("{char:?}")
     } else {
-        ""
-    };
-    format!("{text}{quote}")
+        text.to_owned()
+    }
 }

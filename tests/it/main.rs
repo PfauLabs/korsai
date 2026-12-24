@@ -214,6 +214,15 @@ fn repeated_logic_knows_when_the_order_counts() {
     assert_eq!(
         keys_of(&found),
         BTreeSet::from([
+            "order::args::add_up<-order::args::add_up_copied",
+            "order::args::both_doubled,order::args::both_moved",
+            "order::args::cut,order::args::cut_mixed,order::args::cut_product",
+            "order::args::cut<-order::args::cut_product",
+            "order::args::cut_long,order::args::cut_mixed",
+            "order::args::mark_all<-order::args::mark_quotes",
+            "order::args::show<-order::args::show_wide",
+            "order::args::steps_f,order::args::steps_g",
+            "order::args::weigh_named,order::args::weigh_written",
             "order::calls::two<-order::calls::c06",
             "order::dispatch::<Loud as Pack>::full,order::dispatch::Own::title,order::dispatch::Pack::shout,order::dispatch::title_gen,order::dispatch::title_of",
             "order::dispatch::Pack::full<-order::dispatch::<Again as Pack>::full",
@@ -231,11 +240,13 @@ fn repeated_logic_knows_when_the_order_counts() {
             "order::reach::<First as Goal>::ready<-order::reach::<First as Goal>::goes_on",
             "order::reach::Area::area,order::reach::Wrap::again",
             "order::reach::Mail::send,order::reach::Mail::send_again",
-            "order::reach::Area::area<-order::reach::Raw::twice",
+            "order::reach::Area::area<-order::reach::<Rough as LoudArea>::area,order::reach::Raw::twice",
             "order::reach::goes_on,order::reach::halve",
             "order::reach::halve<-order::reach::lets_go",
             "order::reach::report,order::reach::shown",
             "order::reach::report,order::reach::widest",
+            "order::reach::weigh,order::reach::weigh_names",
+            "order::reach::weigh<-order::reach::weigh_chars",
             "order::order::n10_x,order::order::n10_y",
             "order::order::n18_x,order::order::n18_y",
             "order::same::p01_x,order::same::p01_y",
@@ -243,6 +254,8 @@ fn repeated_logic_knows_when_the_order_counts() {
             "order::same::p03_x,order::same::p03_y",
             "order::same::p04_x,order::same::p04_y",
             "order::same::p06_y<-order::same::p06_x",
+            "order::same::p07_x,order::same::p07_y",
+            "order::types::name_of_blend,order::types::name_of_mix",
         ])
     );
     for diagnostic in &found {
@@ -258,9 +271,11 @@ fn repeated_logic_knows_when_the_order_counts() {
         fix("order::more::d15_x,order::more::d15_y"),
         "extract the block into a function in `order::more` that takes `text`, returns `parsed` and passes the early return on as an `Option` or a `Result`, and call it from both"
     );
-    // `Raw` has two traits with an `area`.
+    // `Raw` has two traits with an `area`, and so has `Rough`, which needs both.
     assert_eq!(
-        fix("order::reach::Area::area<-order::reach::Raw::twice"),
+        fix(
+            "order::reach::Area::area<-order::reach::<Rough as LoudArea>::area,order::reach::Raw::twice"
+        ),
         "call `Area::area(self)`"
     );
     // `Hides` has a `full` of its own.
@@ -274,6 +289,83 @@ fn repeated_logic_knows_when_the_order_counts() {
     );
 }
 
+/// A fix writes a call out only with arguments that say what the code does now.
+#[test]
+fn repeated_logic_writes_out_the_calls_it_is_sure_of() {
+    let found = reports(workspace("repeated_logic_order", None), "repeated-logic");
+    let fix = |key: &str| report(&found, key).fix.as_str();
+    assert_eq!(
+        fix("order::args::show<-order::args::show_wide"),
+        r#"call `show("a  b", n)`"#
+    );
+    assert_eq!(
+        fix("order::args::cut<-order::args::cut_product"),
+        "call `order::args::cut`"
+    );
+    assert_eq!(
+        fix("order::args::mark_all<-order::args::mark_quotes"),
+        r"call `mark_all(list, b'\'')`"
+    );
+    // The facts do not say how the type of `collect` was written.
+    assert_eq!(
+        fix("order::args::add_up<-order::args::add_up_copied"),
+        "call `order::args::add_up`"
+    );
+    assert_eq!(
+        fix("order::args::steps_f,order::args::steps_g"),
+        "write the code once, as a function in `order::args` with a function or closure for `f` / `g` and a function or closure for `f` / `g`, and call it from both"
+    );
+    assert!(
+        fix("order::args::weigh_named,order::args::weigh_written")
+            .contains("`add` / `|a, b, c| (a + b) * c`")
+    );
+    let evidence = &report(
+        &found,
+        "order::args::cut,order::args::cut_mixed,order::args::cut_product",
+    )
+    .evidence;
+    assert!(
+        evidence.iter().any(|line| line.contains("`(a + b) * a`")),
+        "{evidence:?}"
+    );
+    // One closure serves both places.
+    assert_eq!(
+        fix("order::args::both_doubled,order::args::both_moved"),
+        "write the code once, as a function in `order::args` with a function or closure for `(x * 2).pow(2)` / `x.rotate_left(3)`, and call it from both"
+    );
+}
+
+/// The library and the binary of a package can have the same name, and items of one name in it.
+#[test]
+fn clones_know_the_target_and_the_cfg_of_each_function() {
+    let root = workspace("repeated_logic_targets", None);
+    let copies = reports(root.clone(), "duplicate-body");
+    assert_eq!(
+        keys_of(&copies),
+        BTreeSet::from([
+            "tool::bin:tool::same_too,tool::same",
+            "tool::first,tool::first_again",
+        ])
+    );
+    let found = reports(root, "repeated-logic");
+    assert_eq!(
+        keys_of(&found),
+        BTreeSet::from([
+            // Two types of one name.
+            "tool::bin:tool::counted_too,tool::counted",
+            "tool::bin:tool::held_too,tool::held",
+            "tool::bin:tool::only_here,tool::sum_odd",
+            // A binary can call its library.
+            "tool::halved<-tool::bin:tool::halved_here",
+            "util::sum_even<-far::shown",
+        ])
+    );
+    assert_eq!(
+        report(&found, "util::sum_even<-far::shown").fix,
+        "call `sum_even(items)` (depend on `util` directly first)"
+    );
+}
+
 #[test]
 fn duplicate_body_keeps_the_copy_that_takes_the_most() {
     let found = reports(workspace("repeated_logic_order", None), "duplicate-body");
@@ -284,6 +376,7 @@ fn duplicate_body_keeps_the_copy_that_takes_the_most() {
     assert_eq!(
         fixes,
         BTreeSet::from([
+            "keep one of `order::types::mix`, `order::types::blend` in `order::types`, and call it from the others",
             "keep one of `order::types::flush_file`, `order::types::flush_folder` in `order::types`, and call it from the others",
             "keep `order::types::count_values`, whose bounds ask for the least, in `order::types`, and call it from the others",
             "keep `order::types::show_any`, whose bounds ask for the least, in `order::types`, and call it from the others",

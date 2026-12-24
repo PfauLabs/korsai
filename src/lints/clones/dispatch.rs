@@ -1,7 +1,9 @@
 //! Which body a call of a trait's method runs.
 
 use super::existing::Repeat;
+use super::names::is_number;
 use super::tree::Tree;
+use super::unify::Shared;
 use crate::facts::{Item, ItemFlags, ItemId, ItemKind, Program};
 use crate::lints::report::leaf_name;
 use crate::wire::CodeKind;
@@ -46,7 +48,7 @@ pub fn reach(
     let on_self = repeat
         .arguments
         .iter()
-        .any(|argument| argument.param == receiver && argument.code == "self");
+        .any(|argument| argument.param == receiver && argument.code.as_deref() == Some("self"));
     // In a trait `self` may be of any type.
     let ty = host_item
         .parent
@@ -59,14 +61,22 @@ pub fn reach(
     if !implements {
         return None;
     }
-    let trait_name = leaf_name(&program.item(owner)?.name);
+    // `<Raw as Area>::area` or `<Raw as Area<u8>>::area`.
+    let part = format!(" as {}", leaf_name(&program.item(owner)?.name));
     let replaces = |&other: &ItemId| {
-        program
-            .item(other)
-            .is_some_and(|other| is_implementation(other) && other.name.contains(trait_name))
+        program.item(other).is_some_and(|other| {
+            other
+                .name
+                .split_once(&part)
+                .is_some_and(|(_, rest)| rest.starts_with(['>', '<']))
+        })
     };
+    let (trait_path, _) = helper.label_text(helper.token).rsplit_once("::")?;
     match namesakes(program, ty, method).find(replaces) {
-        Some(other) if other == host.item => is_whole(host, repeat).then_some(Reach::Default),
+        // Another module can have a trait of the same name.
+        Some(other) if other == host.item && host.implements(trait_path) => {
+            is_whole(host, repeat).then_some(Reach::Default)
+        }
         Some(_) => None,
         None if namesakes(program, ty, method).next().is_some() => Some(Reach::Through(owner)),
         None => Some(Reach::Name),
@@ -128,7 +138,7 @@ pub fn meets_bounds(host: &Tree<'_>, helper: &Tree<'_>, repeat: &Repeat<'_>) -> 
         .iter()
         .any(|&(ours, theirs)| is_generic(theirs) && !is_generic(ours));
     if is_concrete || host.bounds().is_empty() {
-        uses_its_bounds(helper)
+        uses_its_bounds(helper, &repeat.shared)
     } else {
         // Generic code can only pass on what its own bounds promise.
         helper.bounds().is_subset(&host.bounds())
@@ -137,7 +147,7 @@ pub fn meets_bounds(host: &Tree<'_>, helper: &Tree<'_>, repeat: &Repeat<'_>) -> 
 
 /// Whether the code of a generic function shows that each type it works for meets its bounds:
 /// then a type that the same code works for elsewhere meets them too.
-fn uses_its_bounds(helper: &Tree<'_>) -> bool {
+fn uses_its_bounds(helper: &Tree<'_>, shared: &Shared<'_>) -> bool {
     // A function of another crate that gets the value may be the one that asks for it.
     let is_handed_on = helper.all().any(|at| {
         helper.kind(at) == CodeKind::Call
@@ -176,6 +186,13 @@ fn uses_its_bounds(helper: &Tree<'_>) -> bool {
                         .any(|name| helper.ty_text(at).contains(name))
                 })
             };
+            let is_copied = || {
+                let param = bound
+                    .split_once('<')
+                    .and_then(|(_, args)| args.strip_suffix('>'));
+                param.is_some_and(|param| stands_for_copies(shared, param))
+                    || helper.all().any(|at| helper.text(at).ends_with("::copied"))
+            };
             let is_hashed = || keeps(["HashMap", "HashSet"]);
             let is_ordered = || {
                 keeps(["BTreeMap", "BTreeSet"])
@@ -189,7 +206,8 @@ fn uses_its_bounds(helper: &Tree<'_>) -> bool {
             };
             // What an operator or a call needs shows; what only a signature asks for does not.
             match name {
-                "Sized" | "MetaSized" | "PointeeSized" | "Copy" | "Fn" | "FnMut" | "FnOnce" => true,
+                "Sized" | "MetaSized" | "PointeeSized" | "Fn" | "FnMut" | "FnOnce" => true,
+                "Copy" => is_copied(),
                 "Display" | "Debug" => is_printed(),
                 "Hash" => is_called() || is_hashed(),
                 "Eq" => is_hashed() || is_ordered(),
@@ -205,5 +223,21 @@ fn uses_its_bounds(helper: &Tree<'_>) -> bool {
                 }
                 _ => bound.contains(" = ") || is_called(),
             }
+        })
+}
+
+/// Whether the host has values that surely are `Copy` wherever the helper has some of its
+/// generic parameter `param`.
+fn stands_for_copies(shared: &Shared<'_>, param: &str) -> bool {
+    let mut types = shared
+        .types
+        .iter()
+        .filter_map(|(ours, theirs)| ours.strip_prefix(theirs.strip_suffix(param)?))
+        .peekable();
+    types.peek().is_some()
+        && types.all(|ty| {
+            is_number(ty)
+                || matches!(ty, "bool" | "char")
+                || (ty.starts_with('&') && !ty.starts_with("&mut"))
         })
 }

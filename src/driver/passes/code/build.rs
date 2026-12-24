@@ -215,7 +215,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 self.node(CodeKind::Unary, op.as_str(), expr, kids)
             }
             ExprKind::Binary(op, left, right) => {
-                let kids = vec![self.expr(left), self.expr(right)];
+                let kids = vec![self.operand(left), self.operand(right)];
                 self.node(CodeKind::Binary, op.node.as_str(), expr, kids)
             }
             ExprKind::Assign(target, value, _) => {
@@ -489,9 +489,18 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         self.node(kind, &text, expr, kids)
     }
 
+    fn operand(&mut self, expr: Hir<'tcx>) -> Tree {
+        let tree = self.expr(expr);
+        if matches!(expr.kind, ExprKind::Block(..)) {
+            normalize::braced(self.labels, tree)
+        } else {
+            tree
+        }
+    }
+
     /// What a call gets, with the type it gets it as when it borrows a `&mut` for reading only.
     fn given(&mut self, expr: Hir<'tcx>) -> Tree {
-        let mut tree = self.expr(expr);
+        let mut tree = self.operand(expr);
         let is_exclusive =
             |ty: Ty<'tcx>| matches!(ty.kind(), ty::Ref(_, _, mutability) if mutability.is_mut());
         if let (Some(from), Some(to)) = (

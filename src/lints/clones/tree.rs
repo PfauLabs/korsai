@@ -13,6 +13,10 @@ use crate::wire::{CodeFlags, CodeKind, SILENT_BORROW, StableHash, StatementAt};
 /// The place of a node in its tree, where each node comes before its children.
 pub type NodeIndex = usize;
 
+/// The label, type, local and extent of each node of some code: equal for the same code about the
+/// same locals.
+pub type Meaning = Vec<(u32, u32, Option<u32>, usize)>;
+
 /// The function itself.
 pub const ROOT: NodeIndex = 0;
 
@@ -305,6 +309,16 @@ impl<'a> Tree<'a> {
 
     pub fn logic(&self, index: NodeIndex) -> u32 {
         self.node(index).logic
+    }
+
+    /// What tells the code from other code of the function, whatever its text looks like.
+    pub fn meaning(&self, index: NodeIndex) -> Meaning {
+        self.within(index)
+            .map(|at| {
+                let node = self.node(at);
+                (node.label, node.ty, node.local, node.end - at)
+            })
+            .collect()
     }
 
     pub fn kids(&self, index: NodeIndex) -> Vec<NodeIndex> {
@@ -608,9 +622,24 @@ impl<'a> Tree<'a> {
         self.context("bound ").collect()
     }
 
+    /// Whether the function is a method that some type has for the trait at the path.
+    pub fn implements(&self, path: &str) -> bool {
+        self.flags.contains(CodeFlags::TRAIT_IMPL)
+            && self
+                .code
+                .context
+                .iter()
+                .any(|&label| self.label_text(label) == path)
+    }
+
     /// The code under `cfg`s inside the function, which the tree may lack a part of.
     pub fn inner_gate(&self) -> Option<&'a str> {
         self.context("cfg inside").next()
+    }
+
+    /// Whether both are written in one library, binary or build script.
+    pub fn is_in_target_of(&self, other: &Self) -> bool {
+        self.code.target == other.code.target
     }
 
     /// Whether this function is there in every build that has the other.

@@ -18,7 +18,7 @@ use rustc_span::Span;
 use korsai::wire::{CodeFlags, CodeKind, PackedNodes, RawCode, RawCodeLabel};
 
 use crate::hir_util;
-use crate::keys::{KeyBuilder, def_token};
+use crate::keys::KeyBuilder;
 use build::Builder;
 use tree::{Flat, Labels};
 
@@ -26,7 +26,7 @@ pub fn collect<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
 ) -> (Vec<RawCodeLabel>, Vec<RawCode>) {
-    let mut labels = Labels::new(tcx);
+    let mut labels = Labels::new(tcx, keys);
     let mut codes = Vec::new();
     for owner in tcx.hir_body_owners() {
         if !matches!(tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn)
@@ -50,10 +50,11 @@ pub fn collect<'tcx>(
             context.push(labels.id(CodeKind::Context, &format!("cfg inside #{hash:x}")));
         }
         flags.set(CodeFlags::ASYNC, is_async);
+        let token = labels.token(owner.to_def_id()).to_owned();
         codes.push(RawCode {
             item,
             flags,
-            token: labels.id(CodeKind::Call, &def_token(tcx, owner.to_def_id())),
+            token: labels.id(CodeKind::Call, &token),
             context,
             nodes: PackedNodes(flat.nodes),
             statements: flat.statements,
@@ -118,7 +119,8 @@ fn surroundings<'tcx>(
             CodeFlags::FOREIGN_TRAIT,
             !keys.is_workspace_def(implemented),
         );
-        context.push(labels.id(CodeKind::Context, &def_token(tcx, implemented)));
+        let implemented = labels.token(implemented).to_owned();
+        context.push(labels.id(CodeKind::Context, &implemented));
     }
     (flags, context)
 }

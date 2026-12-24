@@ -105,3 +105,22 @@ fn flush_link(path: &std::path::Path) -> std::io::Result<()> {
     println!("{} is on the disk", path.display());
     Ok(())
 }
+
+// Two functions that do the same still have two names.
+fn mix(x: u64) -> u64 {
+    (x + 1) * 3 ^ (x >> 2)
+}
+
+fn blend(x: u64) -> u64 {
+    (x + 1) * 3 ^ (x >> 2)
+}
+
+fn name_of_mix(n: usize) -> String {
+    let name = std::any::type_name_of_val(&mix);
+    if name.len() > n * 2 { name[n + 1..].to_owned() } else { name.repeat(n + 3) }
+}
+
+fn name_of_blend(n: usize) -> String {
+    let name = std::any::type_name_of_val(&blend);
+    if name.len() > n * 2 { name[n + 1..].to_owned() } else { name.repeat(n + 3) }
+}
