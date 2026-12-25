@@ -108,26 +108,36 @@ function Verify-Sha256([string]$ArchivePath, [string]$ShaPath) {
     }
 }
 
+# [Environment] would read the PATH with its variables filled in and write it back like that, so
+# that %JAVA_HOME%\bin no longer follows JAVA_HOME. The registry has the entries as they are.
 function Add-ToUserPath([string]$Dir) {
     if ($env:KORSAI_NO_MODIFY_PATH -eq "1") {
         return $false
     }
     $normDir = $Dir.TrimEnd("\")
-    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    $parts = @()
-    if ($userPath) {
-        $parts = @($userPath -split ';' | Where-Object { $_ -and $_.Trim() -ne "" })
-    }
-    $exists = $false
-    foreach ($p in $parts) {
-        if ($p.Trim().TrimEnd("\").Equals($normDir, [StringComparison]::OrdinalIgnoreCase)) {
-            $exists = $true
-            break
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+    try {
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($key.GetValueNames() -contains "Path") { $kind = $key.GetValueKind("Path") }
+        $userPath = [string]$key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $exists = $false
+        foreach ($p in ([Environment]::ExpandEnvironmentVariables($userPath) -split ';')) {
+            if ($p.Trim().TrimEnd("\").Equals($normDir, [StringComparison]::OrdinalIgnoreCase)) {
+                $exists = $true
+                break
+            }
         }
+        if (-not $exists) {
+            $parts = @($userPath -split ';' | Where-Object { $_.Trim() -ne "" })
+            $key.SetValue("Path", (($parts + $Dir) -join ';'), $kind)
+        }
+    } finally {
+        $key.Close()
     }
     if (-not $exists) {
-        $newPath = if ($parts.Count -gt 0) { ($parts + $Dir) -join ';' } else { $Dir }
-        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+        # Programs hear about a change from [Environment] alone, so make one: delete a variable
+        # that does not exist. A plain $null would arrive as an empty string.
+        [Environment]::SetEnvironmentVariable("KORSAI_PATH_CHANGED", [NullString]::Value, "User")
     }
 
     $procParts = @($env:Path -split ';' | Where-Object { $_ -and $_.Trim() -ne "" })

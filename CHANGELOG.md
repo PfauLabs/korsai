@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `install.ps1` no longer replaces variables such as `%JAVA_HOME%` in the user's `PATH` with their current values.
+
 ## [0.21.1] - 2026-12-25
 
 ### Changed
