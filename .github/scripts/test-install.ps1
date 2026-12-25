@@ -66,6 +66,42 @@ try {
     & $Installer
     Write-Host "PASS upgrade over existing KORSAI_HOME"
 
+    # Keep the other entries of the user's PATH as they are. The real one is restored afterwards.
+    $Environment = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+    $Raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+    $HadPath = $Environment.GetValueNames() -contains "Path"
+    if ($HadPath) {
+        $OldPath = $Environment.GetValue("Path", "", $Raw)
+        $OldKind = $Environment.GetValueKind("Path")
+    }
+    try {
+        $env:KORSAI_NO_MODIFY_PATH = ""
+        $Bin = Join-Path $InstallHome "bin"
+        $Entries = "%USERPROFILE%\bin;C:\tools"
+        foreach ($Case in @(
+                @{ Before = $Entries; Kind = "ExpandString"; After = "$Entries;$Bin" },
+                @{ Before = "C:\tools"; Kind = "String"; After = "C:\tools;$Bin" },
+                @{ Before = "$Entries;$Bin"; Kind = "ExpandString"; After = "$Entries;$Bin" },
+                @{ Before = "%KORSAI_HOME%\bin;C:\tools"; Kind = "ExpandString"; After = "%KORSAI_HOME%\bin;C:\tools" })) {
+            $Environment.SetValue("Path", $Case.Before, $Case.Kind)
+            & $Installer
+            $Actual = $Environment.GetValue("Path", "", $Raw)
+            $ActualKind = "$($Environment.GetValueKind("Path"))"
+            if ($Actual -cne $Case.After -or $ActualKind -ne $Case.Kind) {
+                throw "the PATH '$($Case.Before)' became $ActualKind '$Actual'"
+            }
+        }
+        $Environment.DeleteValue("Path")
+        & $Installer
+        $Actual = $Environment.GetValue("Path", "", $Raw)
+        if ($Actual -cne $Bin) { throw "a user without a PATH got '$Actual'" }
+        Write-Host "PASS keeps the entries of the PATH"
+    } finally {
+        $env:KORSAI_NO_MODIFY_PATH = "1"
+        if ($HadPath) { $Environment.SetValue("Path", $OldPath, $OldKind) } else { $Environment.DeleteValue("Path", $false) }
+        $Environment.Close()
+    }
+
     # 3. Refuse to clobber unrelated non-empty directory
     $ForeignDir = Join-Path $Work "foreign"
     New-Item -ItemType Directory -Path $ForeignDir -Force | Out-Null
