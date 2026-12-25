@@ -12,7 +12,7 @@ A production call that makes an `Rc<T>` or `Arc<T>` (`new`, `from`, `into`, `def
 - takes a `Weak`, compares by address, counts, or unwraps it (`Arc::downgrade`, `Arc::ptr_eq`, `Arc::try_unwrap`, `Arc::make_mut`);
 - hands it to a library that asks for it, or to generic code that names it `Arc<T>`.
 
-One finding covers a pointer type, at the first place that makes one. An `Arc<Disk>` that becomes an `Arc<dyn Storage>` counts as shared when that one is.
+One finding covers a pointer type, at the first place that makes one. An `Arc<Disk>` that becomes an `Arc<dyn Storage>` counts as shared when that one is. That one is shared when code clones it, or clones any pointer that becomes an `Arc<dyn Storage>`, such as the `Arc<FakeDisk>` that a test keeps.
 
 ```rust
 pub struct SettingApplicator {
@@ -43,7 +43,7 @@ error[unshared-pointer]: `app::main` makes an `Rc<FoundSettings>` that never get
 
 - **By type, not by value:** one clone of an `Arc<Config>` anywhere clears every `Arc<Config>`, so a type that is shared in one place and not in another is not reported.
 - **Signatures:** pointers that a library's trait or function asks for, `self: Arc<Self>` methods, and types in the exported API of libraries that code outside the workspace can use stay silent.
-- **Generic code:** a pointer made under a type parameter (`Arc<T>`) is not judged.
+- **Generic code:** a pointer made under a type parameter (`Arc<T>`) is not judged, nor is one that becomes an object of a library's trait with such a parameter (`Arc<dyn AsRef<[T]>>`). The parameters of a workspace trait do not count: a clone of an `Arc<dyn Bus<u8>>` clears every `Arc<dyn Bus<T>>`.
 - **Scope:** production code only; test code and macro expansions make no findings, but what they clone counts.
 - **Limitations:** code behind another `cfg` is not seen. The rule needs the facts of every package and is skipped when one does not compile.
 

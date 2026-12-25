@@ -1,5 +1,7 @@
 //! Pointers with one owner (`Found*`) and those that need the count (`Fine*`).
 
+mod objects;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -252,6 +254,7 @@ fn main() {
     };
     let hidden = hidden::total();
     let mut total = applicator.registry.lock().map_or(0, |names| names.0.len());
+    total += objects::total();
     total += applicator.settings.0 as usize + applicator.storage.len();
     let slot = Slot::new(Arc::new(FoundInAGenericSlot(1)));
     total += slot.value.0 as usize;

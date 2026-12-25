@@ -10,6 +10,11 @@ All notable changes to `korsai` are documented here. The format follows
 
 - The bundled compiler is now Rust 1.103 (`nightly-2026-12-25`). If you installed korsai with Cargo, run `korsai setup` again after the update.
 
+### Fixed
+
+- `unshared-pointer` sees that an `Arc<dyn Bus<E>>` is cloned when the trait has a type parameter.
+- `unshared-pointer` no longer reports an `Arc<OsSource>` passed as `Arc<dyn Source>` when another pointer passed that way, such as a test's `Arc<ManualSource>`, is cloned.
+
 ## [0.21.0] - 2026-12-24
 
 ### Added
