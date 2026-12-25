@@ -1325,6 +1325,7 @@ impl<'tcx> Scan<'_, 'tcx> {
             | ExprKind::OffsetOf(..)
             | ExprKind::RawHandle(_)
             | ExprKind::UnsafeBinderCast(..)
+            | ExprKind::ViewProjection(..)
             | ExprKind::Yield(..)
             | ExprKind::Err(_) => {
                 self.block("an expression that korsai does not analyse", expr.span);

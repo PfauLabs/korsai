@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The bundled compiler is now Rust 1.103 (`nightly-2026-12-25`). If you installed korsai with Cargo, run `korsai setup` again after the update.
+
 ## [0.21.0] - 2026-12-24
 
 ### Added
