@@ -1,5 +1,6 @@
 //! Which design change fits the lock of a poisoned-lock finding. The analysis of the code
-//! under every guard of the lock selects one of four rows. It never removes a finding.
+//! under every guard of the lock selects one of four rows, or proves that nothing can panic
+//! there. An `unwrap` of such a lock is not reported.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -35,7 +36,7 @@ enum Under {
 pub enum Row {
     Panics(Panicking),
     Atomic { fields: Vec<String> },
-    Owner { data: String },
+    Overflow { at: String },
     Undecided { reason: String, at: String },
 }
 
@@ -52,12 +53,15 @@ impl Row {
                     found.holder, found.at, found.reason
                 )
             }
+            Self::Atomic { fields } if let [field] = fields.as_slice() => format!(
+                "this lock is not necessary: every holder only reads and writes {field}; keep it in an atomic, so that one atomic operation replaces each critical section"
+            ),
             Self::Atomic { fields } => format!(
                 "this lock is not necessary: every holder only reads and writes {}; pack them into one atomic word and change it with `fetch_update`, so that one atomic operation replaces each critical section",
                 fields.join(", ")
             ),
-            Self::Owner { data } => format!(
-                "move `{data}` into one task or thread that owns it; other code sends requests to the owner through a channel, so no lock and no shared mutable state remain"
+            Self::Overflow { at } => format!(
+                "only arithmetic that overflows can panic under this lock (`{at}`); say there what an overflow does, with a `checked_*`, `saturating_*` or `wrapping_*` method, and this `unwrap` or `expect` can stay"
             ),
             Self::Undecided { reason, at } => {
                 format!("korsai cannot see all code under this lock: {reason} at `{at}`")
@@ -77,8 +81,8 @@ impl Row {
                 "no section can panic, and the guarded data is scalars of at most 64 bits"
                     .to_owned()
             }
-            Self::Owner { data } => {
-                format!("no section can panic, and `{data}` is not scalars of at most 64 bits")
+            Self::Overflow { at } => {
+                format!("no section can panic, except where arithmetic overflows at `{at}`")
             }
             Self::Undecided { reason, at } => format!("undecided, {reason} at `{at}`"),
         }
@@ -106,6 +110,8 @@ impl Selected {
 #[derive(Default)]
 pub struct Locks {
     by_site: HashMap<SiteKey, Selected>,
+    /// Sites whose lock no holder can poison.
+    proven: HashSet<SiteKey>,
 }
 
 impl Locks {
@@ -127,6 +133,7 @@ impl Locks {
         }
         let finder = Finder::new(program, callees);
         let mut by_site = HashMap::new();
+        let mut proven = HashSet::new();
         for section in &program.lock_sections {
             let Some(at) = section.unwrapped_at else {
                 continue;
@@ -135,27 +142,37 @@ impl Locks {
             if !poisoned.contains(&key) {
                 continue;
             }
-            let selected = match &section.lock {
+            let (label, row, sections) = match &section.lock {
                 WireLock::Field { field, name, data } => {
                     let sections = shared.get(field).map_or(&[][..], Vec::as_slice);
-                    Selected {
-                        label: format!("lock `{name}`"),
-                        row: finder.row(sections, Some(data)),
-                        sections: sections.len(),
-                    }
+                    (
+                        format!("lock `{name}`"),
+                        finder.row(sections, Some(data)),
+                        sections.len(),
+                    )
                 }
-                WireLock::Opaque { .. } => Selected {
-                    label: format!("the lock taken at `{}`", place(program, section)),
-                    row: finder.row(&[section], None),
-                    sections: 1,
-                },
+                WireLock::Opaque { .. } => (
+                    format!("the lock taken at `{}`", place(program, section)),
+                    finder.row(&[section], None),
+                    1,
+                ),
             };
+            let twice = proven.remove(&key);
             match by_site.entry(key) {
-                Entry::Vacant(slot) => {
-                    slot.insert(selected);
-                }
-                Entry::Occupied(mut slot) => {
-                    slot.insert(Selected {
+                Entry::Vacant(slot) if !twice => match row {
+                    Some(row) => {
+                        slot.insert(Selected {
+                            label,
+                            row,
+                            sections,
+                        });
+                    }
+                    None => {
+                        proven.insert(key);
+                    }
+                },
+                slot => {
+                    slot.insert_entry(Selected {
                         label: "two lock acquisitions".to_owned(),
                         row: Row::Undecided {
                             reason:
@@ -168,7 +185,12 @@ impl Locks {
                 }
             }
         }
-        Self { by_site }
+        Self { by_site, proven }
+    }
+
+    /// Whether nothing under the lock of `site` can panic, so that it is never poisoned.
+    pub fn proves(&self, site: &PanicSite) -> bool {
+        self.proven.contains(&key_of(site))
     }
 
     pub fn selected(&self, site: &PanicSite) -> Option<&Selected> {
@@ -212,7 +234,8 @@ impl<'p> Finder<'p> {
         }
     }
 
-    fn row(&self, sections: &[&LockSection], data: Option<&WireLockData>) -> Row {
+    /// The design change for the lock of `sections`, or `None` when nothing under it can panic.
+    fn row(&self, sections: &[&LockSection], data: Option<&WireLockData>) -> Option<Row> {
         let program = self.program;
         let mut panicking: Vec<(String, u32, u32, Panicking)> = Vec::new();
         let mut unclear: Vec<(String, u32, u32, String, String)> = Vec::new();
@@ -232,7 +255,7 @@ impl<'p> Finder<'p> {
         }
         panicking.sort_by(|a, b| (&a.0, a.1, a.2).cmp(&(&b.0, b.1, b.2)));
         if let Some((_, _, _, found)) = panicking.into_iter().next() {
-            return Row::Panics(found);
+            return Some(Row::Panics(found));
         }
         let mut undecided: Vec<(String, u32, u32, String, String)> = sections
             .iter()
@@ -249,15 +272,15 @@ impl<'p> Finder<'p> {
         undecided.extend(unclear);
         undecided.sort();
         if let Some((_, _, _, reason, at)) = undecided.into_iter().next() {
-            return Row::Undecided { reason, at };
+            return Some(Row::Undecided { reason, at });
         }
         let Some(data) = data else {
-            return Row::Undecided {
+            return Some(Row::Undecided {
                 reason: "the lock has no identity".to_owned(),
                 at: sections
                     .first()
                     .map_or_else(String::new, |section| place(program, section)),
-            };
+            });
         };
         match &data.scalars {
             Some(scalars)
@@ -267,7 +290,7 @@ impl<'p> Finder<'p> {
                     .sum::<u64>()
                     <= ATOMIC_BITS =>
             {
-                Row::Atomic {
+                Some(Row::Atomic {
                     fields: scalars
                         .iter()
                         .map(|scalar| {
@@ -278,11 +301,13 @@ impl<'p> Finder<'p> {
                             }
                         })
                         .collect(),
-                }
+                })
             }
-            _ => Row::Owner {
-                data: data.ty.clone(),
-            },
+            _ => sections
+                .iter()
+                .filter_map(|section| section.overflow.as_ref())
+                .min()
+                .map(|at| Row::Overflow { at: at.clone() }),
         }
     }
 

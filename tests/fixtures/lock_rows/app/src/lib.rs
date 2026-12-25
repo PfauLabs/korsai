@@ -240,8 +240,16 @@ impl Questioning {
     }
 }
 
+struct Noisy;
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        assert!(!std::thread::panicking(), "noisy");
+    }
+}
+
 struct Named {
-    name: Option<String>,
+    name: Option<Noisy>,
 }
 
 pub struct Dropping {
@@ -418,5 +426,144 @@ impl Macroed {
     pub fn run(&self) -> u32 {
         let st = self.state.lock().expect("macroed");
         must!(Some(*st))
+    }
+}
+
+/// Nothing under these locks can panic, and their data does not fit into an atomic.
+pub struct Silent {
+    name: Mutex<Option<String>>,
+    lines: Mutex<Vec<String>>,
+    lent: Mutex<Option<u32>>,
+}
+
+impl Silent {
+    pub fn take_name(&self) -> Option<String> {
+        let mut name = self.name.lock().unwrap();
+        name.take()
+    }
+
+    pub fn clear_name(&self) {
+        *self.name.lock().unwrap() = None;
+    }
+
+    pub fn has_name(&self) -> bool {
+        self.name.lock().unwrap().as_ref().is_some()
+    }
+
+    pub fn drain(&self) -> Vec<String> {
+        std::mem::take(&mut *self.lines.lock().unwrap())
+    }
+
+    pub fn swap(&self, lines: Vec<String>) -> Vec<String> {
+        std::mem::replace(&mut *self.lines.lock().unwrap(), lines)
+    }
+
+    pub fn lent(&self) -> Option<u32> {
+        copied(&self.lent)
+    }
+}
+
+fn copied(lock: &Mutex<Option<u32>>) -> Option<u32> {
+    *lock.lock().unwrap()
+}
+
+struct Tally {
+    names: Vec<String>,
+    hits: u32,
+}
+
+pub struct Tallies {
+    direct: Mutex<Tally>,
+    called: Mutex<Tally>,
+}
+
+fn next(hits: u32) -> u32 {
+    hits + 1
+}
+
+impl Tallies {
+    pub fn hit(&self) {
+        self.direct.lock().unwrap().hits += 1;
+    }
+
+    pub fn names(&self) -> usize {
+        self.direct.lock().unwrap().names.len()
+    }
+
+    pub fn hit_by_call(&self) {
+        let mut tally = self.called.lock().unwrap();
+        tally.hits = next(tally.hits);
+    }
+}
+
+/// Locks that private functions take by reference.
+pub struct Passed {
+    counter: Mutex<u64>,
+    checked: Mutex<u64>,
+    left: Mutex<Option<u32>>,
+    right: Mutex<Option<u32>>,
+    kept: Mutex<Option<u32>>,
+    named: Mutex<Option<u32>>,
+    public: Mutex<Option<u32>>,
+}
+
+fn read_counter(lock: &Mutex<u64>) -> u64 {
+    let guard = lock.lock().unwrap();
+    *guard
+}
+
+fn either(lock: &Mutex<Option<u32>>) -> Option<u32> {
+    *lock.lock().unwrap()
+}
+
+fn passes_on(lock: &Mutex<Option<u32>>) -> Option<u32> {
+    let value = *lock.lock().unwrap();
+    std::hint::black_box(lock);
+    value
+}
+
+fn by_name(lock: &Mutex<Option<u32>>) -> Option<u32> {
+    *lock.lock().unwrap()
+}
+
+pub fn from_outside(lock: &Mutex<Option<u32>>) -> Option<u32> {
+    *lock.lock().unwrap()
+}
+
+impl Passed {
+    pub fn count(&self) -> u64 {
+        read_counter(&self.counter)
+    }
+
+    fn check(&self, lock: &Mutex<u64>) {
+        let guard = lock.lock().unwrap();
+        assert!(*guard < 100, "too many");
+    }
+
+    pub fn checked(&self) -> u64 {
+        self.check(&self.checked);
+        *self.checked.lock().unwrap()
+    }
+
+    pub fn either(&self) -> (Option<u32>, Option<u32>) {
+        (either(&self.left), either(&self.right))
+    }
+
+    pub fn left(&self) -> Option<u32> {
+        *self.left.lock().unwrap()
+    }
+
+    pub fn kept(&self) -> Option<u32> {
+        passes_on(&self.kept)
+    }
+
+    pub fn named(&self, locks: &[Mutex<Option<u32>>]) -> usize {
+        by_name(&self.named);
+        locks.iter().filter_map(by_name).count()
+    }
+
+    pub fn public(&self) -> Option<u32> {
+        from_outside(&self.public);
+        *self.public.lock().unwrap()
     }
 }

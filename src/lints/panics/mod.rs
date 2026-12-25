@@ -115,6 +115,7 @@ pub fn check(
         !site.declared || site.holder.is_some_and(|holder| called.contains(&holder))
     });
     let locks = Locks::build(program, &callees);
+    kept.retain(|site| !locks.proves(site));
     let copies = one_function_per_place(&reached, &kept);
     let mut sites: BTreeMap<(Subject<'_>, FileId), Vec<&PanicSite>> = BTreeMap::new();
     for site in kept {

@@ -230,12 +230,17 @@ pub struct RawLockSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<WireSpan>,
     pub verdict: WireSection,
+    /// `file:line` of the first arithmetic under the guard that panics when it overflows and
+    /// the build checks for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overflow: Option<String>,
 }
 
 /// Which lock a section holds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WireLock {
-    /// A field of a workspace struct, of type `Mutex<T>` or `RwLock<T>` by value.
+    /// A field of a workspace struct, of type `Mutex<T>` or `RwLock<T>` by value, also when a
+    /// private function gets it by reference.
     Field {
         field: CanonicalKey,
         /// The path of the field, for words.
@@ -249,9 +254,7 @@ pub enum WireLock {
 /// What the lock guards.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WireLockData {
-    /// The type `T` of `Mutex<T>`.
-    pub ty: String,
-    /// The scalar fields of `T` with their widths, when `T` has nothing else.
+    /// The scalar fields of the `T` of `Mutex<T>` with their widths, when `T` has nothing else.
     pub scalars: Option<Vec<WireScalar>>,
 }
 
