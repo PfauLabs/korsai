@@ -240,8 +240,14 @@ impl<'tcx> Pointers<'_, 'tcx> {
 
     fn coerced(&mut self, owner: LocalDefId, from: Ty<'tcx>, to: Ty<'tcx>) {
         self.behind_dyn(owner, from, to);
+        let nameless = parts(self.tcx, to)
+            .into_iter()
+            .any(|part| pointee(self.tcx, part).is_some() && self.key(part).is_none());
         let (from, to) = (self.held(from), self.held(to));
-        if from != to {
+        if nameless {
+            // An `Arc<dyn AsRef<[T]>>` of generic code: whether it is shared does not show.
+            self.shared.extend(from.iter().cloned());
+        } else if from != to {
             for from in from.iter() {
                 for to in to.iter().filter(|&to| to != from) {
                     self.coercions.insert((from.clone(), to.clone()));
@@ -661,11 +667,25 @@ impl<'tcx> Pointers<'_, 'tcx> {
     }
 
     /// The name of a pointer type, the same in every crate. The arguments of a workspace type
-    /// are left out, so that `Arc<Table<T>>` in generic code speaks for `Arc<Table<u8>>`.
+    /// or trait are left out, so that `Arc<Table<T>>` in generic code speaks for
+    /// `Arc<Table<u8>>`, and `Arc<dyn Bus<T>>` for `Arc<dyn Bus<u8>>`.
     fn key(&self, ty: Ty<'tcx>) -> Option<String> {
         let pointee = pointee(self.tcx, ty)?;
         let which = self.pointer_name(ty);
         let pointee = match pointee.kind() {
+            ty::Dynamic(object, ..)
+                if let Some(principal) = object.principal_def_id()
+                    && self.origin(principal) == Origin::Workspace =>
+            {
+                return Some(with_no_visible_paths!(with_resolve_crate_name!(
+                    with_no_trimmed_paths!({
+                        let mut traits = vec![self.tcx.def_path_str(principal)];
+                        traits.extend(object.auto_traits().map(|auto| self.tcx.def_path_str(auto)));
+                        traits[1..].sort_unstable();
+                        format!("{which}<dyn {}>", traits.join(" + "))
+                    })
+                )));
+            }
             ty::Adt(adt, _) if self.origin(adt.did()) == Origin::Workspace => self
                 .tcx
                 .type_of(adt.did())

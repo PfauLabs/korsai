@@ -536,6 +536,15 @@ impl Merger {
                     .extend(pointer.becomes.iter().map(String::as_str));
             }
         }
+        // An `Arc<Disk>` with two owners that becomes an `Arc<dyn Storage>` gives that one two.
+        let mut stack: Vec<&str> = shared.iter().copied().collect();
+        while let Some(key) = stack.pop() {
+            for &to in into.get(key).into_iter().flatten() {
+                if shared.insert(to) {
+                    stack.push(to);
+                }
+            }
+        }
         let is_shared = |key: &str| {
             let mut seen = BTreeSet::new();
             let mut stack = vec![key];

@@ -2903,7 +2903,21 @@ fn unshared_pointer_reports_reference_counts_that_stay_at_one() {
         hidden,
         BTreeSet::from(["Rc<FoundBehindATrait>", "Rc<FoundInAnyClosure>"])
     );
-    assert_eq!(found.len(), types.len() + hidden.len());
+    // An object is shared when code clones it, whatever the trait takes for its parameters, or
+    // clones a pointer that becomes one. The pointers beside that one are then shared as well,
+    // but not what else they become.
+    let objects: BTreeSet<&str> = found
+        .iter()
+        .filter_map(|d| d.key.strip_prefix("app::objects::"))
+        .collect();
+    assert_eq!(
+        objects,
+        BTreeSet::from([
+            "sunk Arc<FoundAsAGenericSink<E>>",
+            "total Arc<FoundBesideAnUnshared>",
+        ])
+    );
+    assert_eq!(found.len(), types.len() + hidden.len() + objects.len());
     let settings = report(&found, "app::main Rc<FoundSettings>");
     assert_eq!(
         settings.message,
