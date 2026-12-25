@@ -1,6 +1,6 @@
 [package]
 name = "korsai"
-version = "0.21.0"
+version = "0.21.1"
 edition = "2024"
 license = "MIT"
 description = "Deterministic Rust linter against AI slop — whole-workspace semantic analysis via rustc_driver"
