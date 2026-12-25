@@ -3434,50 +3434,65 @@ fn inert_config_field_output_handlers_and_registries() {
 }
 
 #[test]
-fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
-    let roots = [
-        "col_locations",
-        "module_cycle",
-        "tangle",
-        "field_leak",
-        "pass_layer",
-        "swallow_log",
-        "erasure_map_err",
-        "task_detached",
-        "stub_fake",
-        "inert_config",
-        "ident_crate_allow",
-        "ux_mixed",
-        "impl_away_pos",
-        "accessor_pub_pos",
-        "synonym_pos",
-        "synonym_fwd_pos",
-        "shim_reexport_pos",
-        "pub_without_workspace_user_pos",
-        "test_only_api_pos",
-        "dependency_for_one_item_pos",
-        "dup_body_pos",
-        "forwarding_wrapper_pos",
-        "panic_reach_pos",
-        "single_instantiation_pos",
-        "single_impl_bounds_pos",
-        "needless_clone",
-        "needless_owned_param",
-        "unshared_pointer",
-    ]
-    .map(|fixture| workspace(fixture, None))
-    .into_iter()
-    .chain([layout_workspace(16, 2_001)]);
-    let mut rules = BTreeSet::new();
-    for root in roots {
-        for diagnostic in diagnostics(root) {
-            rules.insert(diagnostic.lint.name());
-            assert_finding_quality(&diagnostic);
-        }
-    }
-    assert_eq!(rules.len(), 34, "{rules:?}");
+fn structure_findings_say_why_what_to_change_and_when_it_is_fine() {
+    let found = findings_that_say_why(
+        [
+            workspace("module_cycle", None),
+            workspace("tangle", None),
+            workspace("field_leak", None),
+            workspace("pass_layer", None),
+            workspace("impl_away_pos", None),
+            layout_workspace(16, 2_001),
+        ],
+        &[
+            "field-leak",
+            "impl-away-from-type",
+            "long-file",
+            "module-cycle",
+            "pass-through-layer",
+            "silent-error",
+            "single-impl-trait",
+            "single-instantiation-generic",
+            "stringly-error",
+            "tangle",
+            "unshared-pointer",
+            "wide-directory",
+        ],
+    );
+    let fix = &report(&found, "net::kinds,net::socket").fix;
+    assert!(
+        fix.starts_with("cut the circle where it is thinnest: `"),
+        "{fix}"
+    );
+}
 
-    let found = diagnostics(workspace("prec_async", None));
+#[test]
+fn failure_and_async_findings_say_why_what_to_change_and_when_it_is_fine() {
+    let found = findings_that_say_why(
+        [
+            workspace("prec_async", None),
+            workspace("col_locations", None),
+            workspace("swallow_log", None),
+            workspace("erasure_map_err", None),
+            workspace("task_detached", None),
+            workspace("panic_reach_pos", None),
+        ],
+        &[
+            "blocking-in-async",
+            "bool-literal-argument",
+            "detached-fallible-task",
+            "error-source-erasure",
+            "log-and-swallow",
+            "panic-reachable-from-pub",
+            "silent-error",
+            "single-impl-trait",
+            "stringly-error",
+            "time-in-test",
+            "unshared-pointer",
+            "unwired-code",
+            "unwrap-on-lookup",
+        ],
+    );
     let direct = found
         .iter()
         .find(|diagnostic| {
@@ -3489,18 +3504,72 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         direct.fix,
         "in `prec_async::boxed_direct`, use the async versions (`std::fs::read_to_string` → `tokio::fs::read_to_string`) or move the blocking calls into `tokio::task::spawn_blocking`"
     );
-    let found = diagnostics(workspace("module_cycle", None));
-    assert!(
-        found[0]
-            .fix
-            .starts_with("cut the circle where it is thinnest: `"),
-        "{}",
-        found[0].fix
+}
+
+#[test]
+fn unfinished_and_unused_findings_say_why_what_to_change_and_when_it_is_fine() {
+    let found = findings_that_say_why(
+        [
+            workspace("stub_fake", None),
+            workspace("inert_config", None),
+            workspace("ident_crate_allow", None),
+            workspace("ux_mixed", None),
+            workspace("pub_without_workspace_user_pos", None),
+            workspace("test_only_api_pos", None),
+        ],
+        &[
+            "bool-literal-argument",
+            "fake-implementation",
+            "inert-config-field",
+            "module-cycle",
+            "pub-without-workspace-user",
+            "silent-error",
+            "single-impl-trait",
+            "test-only-api",
+            "unwired-code",
+        ],
     );
-    let found = diagnostics(workspace("stub_fake", None));
     assert_eq!(
         report(&found, "stub_fake::send_email").fix,
         "implement `stub_fake::send_email` so that it uses `to`, `subject` and `body`; until then, make the placeholder fail loudly with `todo!()` or an error"
+    );
+}
+
+#[test]
+fn redundant_code_findings_say_why_what_to_change_and_when_it_is_fine() {
+    findings_that_say_why(
+        [
+            workspace("accessor_pub_pos", None),
+            workspace("synonym_pos", None),
+            workspace("synonym_fwd_pos", None),
+            workspace("shim_reexport_pos", None),
+            workspace("dependency_for_one_item_pos", None),
+            workspace("dup_body_pos", None),
+            workspace("forwarding_wrapper_pos", None),
+            workspace("single_instantiation_pos", None),
+            workspace("single_impl_bounds_pos", None),
+            workspace("needless_clone", None),
+            workspace("needless_owned_param", None),
+            workspace("unshared_pointer", None),
+        ],
+        &[
+            "accessor-beside-pub-field",
+            "dependency-for-one-item",
+            "duplicate-body",
+            "forwarding-wrapper",
+            "needless-clone",
+            "needless-owned-param",
+            "panic-reachable-from-pub",
+            "pub-without-workspace-user",
+            "shim-reexport",
+            "silent-error",
+            "single-impl-trait",
+            "single-instantiation-generic",
+            "synonym-function",
+            "tuple-return-indexed",
+            "unshared-pointer",
+            "unwired-code",
+        ],
     );
 }
 
@@ -6865,6 +6934,23 @@ mod tests {
     }
 }
 "#;
+
+/// The findings in `roots`, which must be of exactly these `rules` and worded well.
+fn findings_that_say_why<const N: usize>(
+    roots: [PathBuf; N],
+    rules: &[&str],
+) -> Vec<korsai::Diagnostic> {
+    let found: Vec<_> = roots.into_iter().flat_map(diagnostics).collect();
+    for diagnostic in &found {
+        assert_finding_quality(diagnostic);
+    }
+    let reported: BTreeSet<_> = found
+        .iter()
+        .map(|diagnostic| diagnostic.lint.name())
+        .collect();
+    assert_eq!(reported, rules.iter().copied().collect());
+    found
+}
 
 fn assert_finding_quality(diagnostic: &korsai::Diagnostic) {
     let name = diagnostic.lint.name();
