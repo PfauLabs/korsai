@@ -9,9 +9,12 @@ All notable changes to `korsai` are documented here. The format follows
 ### Changed
 
 - The bundled compiler is now Rust 1.103 (`nightly-2026-12-25`). If you installed korsai with Cargo, run `korsai setup` again after the update.
+- `panic-reachable-from-pub` no longer reports the `unwrap` of a `Mutex` or `RwLock` when nothing under the lock can panic. It still does when an atomic can replace the lock, and when arithmetic under it can overflow, with a fix for each. The advice to move the data behind a channel is gone.
 
 ### Fixed
 
+- `panic-reachable-from-pub` knows that `Option::take`, `Option::replace`, `mem::take`, `mem::replace` and `mem::swap` do not panic under a lock, and neither does the drop of a `String` or a `Vec<u32>`.
+- `panic-reachable-from-pub` follows the lock of a field into a private function that takes it as a `&Mutex<T>` or `&RwLock<T>`.
 - `unshared-pointer` sees that an `Arc<dyn Bus<E>>` is cloned when the trait has a type parameter.
 - `unshared-pointer` no longer reports an `Arc<OsSource>` passed as `Arc<dyn Source>` when another pointer passed that way, such as a test's `Arc<ManualSource>`, is cloned.
 

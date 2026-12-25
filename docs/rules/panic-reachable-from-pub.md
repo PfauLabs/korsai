@@ -59,18 +59,18 @@ An `unwrap` or `expect` on a lookup in a collection (`get`, `last`, `find`, ...)
 
 ### Poisoned locks: the fix follows the code under the guard
 
-A poisoned lock means that an earlier holder panicked while it held the lock. For each `lock()`, `read()` and `write()` call, korsai reads the code that runs while the guard lives, and gathers the sections of one lock from all crates. The finding never disappears. The fix names one of four design changes:
+A poisoned lock means that an earlier holder panicked while it held the lock. For each `lock()`, `read()` and `write()` call, korsai reads the code that runs while the guard lives, and gathers the sections of one lock from all crates. If nothing in them can panic, the lock is never poisoned and its `unwrap` is not reported, unless an atomic can replace the lock. Otherwise the fix depends on what korsai found:
 
 | What korsai finds in all sections of the lock | The fix |
 |---|---|
 | A section has a panic the compiler does not rule out: a panic site is inside it, or a workspace function that it calls reaches one | Make the critical section unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops; `expect` on the lock result can stay. The fix names the holder and the place. |
 | No section can panic, and the guarded data is only integers, `bool` and fieldless enums of at most 64 bits in total | The lock is not necessary: pack the fields into one atomic word and change it with `fetch_update`. |
-| No section can panic, and the guarded data is anything else | Move the data into one task or thread that owns it, and send requests to it through a channel. |
+| No section can panic, the guarded data is anything else, and a section has arithmetic that can overflow, which panics in a debug build | Say what an overflow does with a `checked_*`, `saturating_*` or `wrapping_*` method. The finding is then gone. |
 | korsai cannot see all the code under the lock | The fix names the reason and the place, then gives the general advice for a poisoned lock. |
 
-The lock is the field of a workspace struct that is not generic and not `pub`, of type `Mutex<T>` or `RwLock<T>` by value. A lock behind a reference, an `Arc` or a `static`, a lock that the code passes on, and a lock that is taken in another way than `unwrap`, `expect` or `unwrap_or_else(PoisonError::into_inner)` give the last row.
+The lock is the field of a workspace struct that is not generic and not `pub`, of type `Mutex<T>` or `RwLock<T>` by value. A private function that takes the lock as a `&Mutex<T>` or `&RwLock<T>` parameter counts as a section of the field when it only takes the guard and all of its callers pass that one field. Any other lock behind a reference, an `Arc` or a `static`, a lock that the code passes on, and a lock that is taken in another way than `unwrap`, `expect` or `unwrap_or_else(PoisonError::into_inner)` give the last row.
 
-A section is clean only when every expression is of a kind that cannot panic: reads and writes of `Copy` data, comparisons and arithmetic on primitive types (overflow is not tracked), `if`, `match`, loops that are not `for`, enum constructors, a short list of integer methods, and calls of workspace functions that are clean in the same way. Any other call, a closure, `?`, `.await`, indexing, a value with drop glue, an overloaded operator or a guard that is moved, returned or stored gives the last row. The evidence of the finding has one `lock analysis` line with the number of sections and the outcome.
+A section is clean only when every expression is of a kind that cannot panic: reads and writes of `Copy` data, comparisons and arithmetic on primitive types, `if`, `match`, loops that are not `for`, enum constructors, a short list of integer methods, `take`, `replace`, `as_ref` and `as_mut` of an `Option`, `mem::take` of a type of the standard library that is not a hash map or set, `mem::replace`, `mem::swap`, and calls of workspace functions that are clean in the same way. Any other call, a closure, `?`, `.await`, indexing, a value whose drop can run a `Drop` outside the standard library (a `String` or a `Vec<u32>` is fine), an overloaded operator or a guard that is moved, returned or stored gives the last row. The evidence of the finding has one `lock analysis` line with the number of sections and the outcome.
 
 ## Exemptions & limitations
 

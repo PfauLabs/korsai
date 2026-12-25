@@ -4250,7 +4250,7 @@ fn panic_reachable_from_pub_points_a_poisoned_lock_at_the_panics_under_it() {
     assert!(!other.fix.contains("parking_lot"), "{}", other.fix);
 }
 
-const LOCK_UNDECIDED: [(&str, &str); 22] = [
+const LOCK_UNDECIDED: [(&str, &str); 28] = [
     ("app::Deferred::run", "a closure"),
     ("app::Latent::run", "`late` runs a closure"),
     (
@@ -4303,6 +4303,18 @@ const LOCK_UNDECIDED: [(&str, &str); 22] = [
         "the lock is held through a pointer such as an `Arc`",
     ),
     ("app::by_reference", "the lock is behind a reference"),
+    ("app::either", "the lock is behind a reference"),
+    ("app::passes_on", "the lock is behind a reference"),
+    ("app::by_name", "the lock is behind a reference"),
+    ("app::from_outside", "the lock is behind a reference"),
+    (
+        "app::Passed::left",
+        "the lock is used other than by taking its guard",
+    ),
+    (
+        "app::Passed::public",
+        "the lock is used other than by taking its guard",
+    ),
 ];
 
 #[test]
@@ -4310,7 +4322,6 @@ fn poisoned_lock_fix_follows_the_code_under_the_guard() {
     let found = reports(workspace("lock_rows", None), "panic-reachable-from-pub");
     let fix = |key: &str| report(&found, key).fix.clone();
     let atomic = "this lock is not necessary: every holder only reads and writes `credits`, `closed`; pack them into one atomic word and change it with `fetch_update`";
-    let owner = |data: &str| format!("move `{data}` into one task or thread that owns it");
     let undecided = "korsai cannot see all code under this lock: ";
 
     for key in [
@@ -4321,14 +4332,40 @@ fn poisoned_lock_fix_follows_the_code_under_the_guard() {
     ] {
         assert!(fix(key).starts_with(atomic), "{key}: {}", fix(key));
     }
-    for (key, data) in [
-        ("app::Anchors::leader", "Anchor"),
-        ("app::Anchors::peer_count", "Anchor"),
-        ("app::Anchors::elect", "Anchor"),
-        ("app::Wires::sent", "Wide"),
-        ("app::Wires::ack", "Wide"),
+    // Nothing under these locks can panic, and no atomic can replace them.
+    for silent in ["Anchors", "Wires", "Silent"] {
+        let prefix = format!("app::{silent}::");
+        assert!(
+            !found.iter().any(|d| d.key.starts_with(&prefix)),
+            "{found:?}"
+        );
+    }
+    assert!(!found.iter().any(|d| d.key == "app::copied"), "{found:?}");
+    for key in [
+        "app::Tallies::hit",
+        "app::Tallies::names",
+        "app::Tallies::hit_by_call",
     ] {
-        assert!(fix(key).starts_with(&owner(data)), "{key}: {}", fix(key));
+        assert!(
+            fix(key).starts_with(
+                "only arithmetic that overflows can panic under this lock (`app/src/lib.rs:"
+            ),
+            "{key}: {}",
+            fix(key)
+        );
+    }
+    // The lock of a parameter is the field that all callers pass.
+    assert!(
+        fix("app::read_counter").starts_with("this lock is not necessary: "),
+        "{}",
+        fix("app::read_counter")
+    );
+    for key in ["app::Passed::check", "app::Passed::checked"] {
+        assert!(
+            fix(key).contains("`app::Passed::check` has a panic the compiler does not rule out while it holds this lock"),
+            "{key}: {}",
+            fix(key)
+        );
     }
     for key in ["app::Ledger::put", "app::Ledger::peek"] {
         let text = fix(key);
@@ -4364,12 +4401,7 @@ fn poisoned_lock_fix_follows_the_code_under_the_guard() {
         );
     }
 
-    let designs = [
-        "Credits::grant",
-        "Anchors::elect",
-        "Ledger::put",
-        "Wires::ack",
-    ];
+    let designs = ["Credits::grant", "Ledger::put", "Tallies::hit"];
     for key in designs {
         let text = fix(&format!("app::{key}"));
         for word in [

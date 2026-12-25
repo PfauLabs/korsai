@@ -285,6 +285,7 @@ pub struct LockSection {
     pub blocker: Option<(String, String)>,
     /// The workspace functions the code under the guard calls.
     pub callees: Vec<ItemId>,
+    pub overflow: Option<String>,
 }
 
 /// A place that panics on some input; fields as in `RawPanicSite`.

@@ -710,6 +710,7 @@ impl Merger {
                     scope: raw.scope,
                     blocker,
                     callees,
+                    overflow: raw.overflow.clone(),
                 });
             }
         }

@@ -4,7 +4,7 @@
 //! The analysis reads the HIR with the type checker's results. A shape it does not handle
 //! blocks the proof with a reason: an unknown shape is never taken for clean code.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rustc_attr_ir::LangItem;
 use rustc_hir::def::{DefKind, Res};
@@ -96,9 +96,25 @@ const CONDVAR_METHODS: &[&str] = &["std::sync::Condvar::*"];
 const POISON_INTO_INNER: &[&str] = &["std::sync::PoisonError::into_inner"];
 const MIN_MAX: &[&str] = &["core::cmp::min", "core::cmp::max"];
 
+pub const BEHIND_A_REFERENCE: &str = "the lock is behind a reference";
 const CONDITION_VARIABLE: &str = "a condition variable waits or notifies while this lock is held";
 
-const OPTION_METHODS: [&str; 4] = ["is_some", "is_none", "is_ok", "is_err"];
+/// Methods of `Option` and `Result` that look at the variant and nothing else.
+const VARIANT_METHODS: [&str; 6] = ["is_some", "is_none", "is_ok", "is_err", "as_ref", "as_mut"];
+
+/// Methods of `Option` that move a value out and drop nothing.
+const OPTION_MOVES: [&str; 2] = ["take", "replace"];
+
+/// Functions that move values and drop nothing.
+const MOVES: &[&str] = &["core::mem::replace", "core::mem::swap"];
+const MEM_TAKE: &[&str] = &["core::mem::take"];
+
+/// Types of the standard library, besides collections, that drop what they hold and run no
+/// other code for it.
+const DROPS_ITS_CONTENTS: [&str; 4] = ["Option", "Result", "Rc", "Arc"];
+
+/// How many types [`Scan::needs_drop`] looks at before it gives up.
+const MAX_DROPPED_TYPES: usize = 64;
 
 /// Code that stops the proof, and where it is.
 #[derive(Clone)]
@@ -113,6 +129,7 @@ pub enum Known {
     Done {
         blocker: Option<Blocker>,
         callees: Vec<DefId>,
+        overflow: Option<Span>,
     },
 }
 
@@ -124,7 +141,15 @@ pub enum Lock {
         name: String,
         data: WireLockData,
     },
+    Param(LockParam),
     Opaque(String),
+}
+
+/// A parameter of type `&Mutex<T>` or `&RwLock<T>`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LockParam {
+    pub function: LocalDefId,
+    pub index: usize,
 }
 
 /// The first and last statement or expression that runs under a lock guard.
@@ -143,6 +168,8 @@ pub struct Outcome {
     pub scope: Option<LockScope>,
     pub blocker: Option<Blocker>,
     pub callees: Vec<DefId>,
+    /// The first arithmetic under the guard that can overflow.
+    pub overflow: Option<Span>,
 }
 
 /// What runs while the guard is live.
@@ -193,6 +220,7 @@ pub fn acquisition<'a, 'tcx>(
                 span: call.span,
             }),
             callees: Vec::new(),
+            overflow: None,
         };
     };
     let mut outcome = Outcome {
@@ -201,6 +229,7 @@ pub fn acquisition<'a, 'tcx>(
         scope: None,
         blocker: None,
         callees: Vec::new(),
+        overflow: None,
     };
     let taken = match guard_expr(tcx, typeck, call) {
         Ok(taken) => taken,
@@ -237,6 +266,7 @@ pub fn acquisition<'a, 'tcx>(
         guard: Some(live.guard),
         blocker: None,
         callees: Vec::new(),
+        overflow: None,
     };
     for block in &live.drops_under {
         for stmt in block.stmts {
@@ -253,6 +283,7 @@ pub fn acquisition<'a, 'tcx>(
     }
     outcome.blocker = scan.blocker;
     outcome.callees = scan.callees;
+    outcome.overflow = scan.overflow;
     outcome
 }
 
@@ -270,20 +301,143 @@ fn is_collection(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
         })
 }
 
+/// Whether the drop of this type of the standard library drops its contents, frees memory and
+/// does nothing else.
+fn frees_only(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    tcx.is_lang_item(def_id, LangItem::OwnedBox)
+        || is_collection(tcx, def_id)
+        || tcx
+            .get_diagnostic_name(def_id)
+            .is_some_and(|name| DROPS_ITS_CONTENTS.contains(&name.as_str()))
+}
+
 /// Whether `expr` is a field of a lock type, by value, that is used other than to take a
 /// guard or with exclusive access: other code can then reach the lock.
 pub fn escapes<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &Expr<'tcx>) -> bool {
     matches!(expr.kind, ExprKind::Field(..))
         && matches!(typeck.expr_ty(expr).kind(), ty::Adt(adt, _) if is_std_lock(tcx, adt.did()))
-        && !matches!(
-            tcx.parent_hir_node(expr.hir_id),
-            Node::Expr(parent) if matches!(
-                parent.kind,
-                ExprKind::MethodCall(segment, receiver, _, _)
-                    if receiver.hir_id == expr.hir_id
-                        && IN_PLACE_USES.contains(&segment.ident.as_str())
-            )
+        && !used_in_place(tcx, expr)
+}
+
+fn used_in_place(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> bool {
+    matches!(
+        tcx.parent_hir_node(expr.hir_id),
+        Node::Expr(parent) if matches!(
+            parent.kind,
+            ExprKind::MethodCall(segment, receiver, _, _)
+                if receiver.hir_id == expr.hir_id
+                    && IN_PLACE_USES.contains(&segment.ident.as_str())
         )
+    )
+}
+
+/// The parameter behind the local variable `local`, when it is a reference to a lock.
+fn lock_param(tcx: TyCtxt<'_>, local: HirId) -> Option<LockParam> {
+    let Node::Param(param) = tcx.parent_hir_node(local) else {
+        return None;
+    };
+    let function = tcx.hir_enclosing_body_owner(param.hir_id);
+    if !matches!(tcx.def_kind(function), DefKind::Fn | DefKind::AssocFn) {
+        return None;
+    }
+    let index = tcx
+        .hir_maybe_body_owned_by(function)?
+        .params
+        .iter()
+        .position(|other| other.hir_id == param.hir_id)?;
+    is_lock_reference(tcx, function, index).then_some(LockParam { function, index })
+}
+
+fn is_lock_reference(tcx: TyCtxt<'_>, function: LocalDefId, index: usize) -> bool {
+    let signature = tcx
+        .fn_sig(function)
+        .instantiate_identity()
+        .skip_normalization()
+        .skip_binder();
+    signature.inputs().get(index).is_some_and(|input| {
+        matches!(
+            input.kind(),
+            ty::Ref(_, lock, _)
+                if matches!(lock.kind(), ty::Adt(adt, _) if is_std_lock(tcx, adt.did()))
+        )
+    })
+}
+
+/// The parameter that `expr` names, when it is used other than to take a guard: the lock can
+/// then go anywhere.
+pub fn leaked_param(
+    tcx: TyCtxt<'_>,
+    typeck: &TypeckResults<'_>,
+    expr: &Expr<'_>,
+) -> Option<LockParam> {
+    let ExprKind::Path(ref qpath) = expr.kind else {
+        return None;
+    };
+    let Res::Local(local) = typeck.qpath_res(qpath, expr.hir_id) else {
+        return None;
+    };
+    if used_in_place(tcx, expr) {
+        return None;
+    }
+    lock_param(tcx, local)
+}
+
+/// The function of this crate that `expr` names or calls. The walker visits a call, but not
+/// the path of its callee.
+pub fn named_function(typeck: &TypeckResults<'_>, expr: &Expr<'_>) -> Option<LocalDefId> {
+    match expr.kind {
+        ExprKind::Path(ref qpath) => match typeck.qpath_res(qpath, expr.hir_id) {
+            Res::Def(DefKind::Fn | DefKind::AssocFn, def_id) => def_id.as_local(),
+            _ => None,
+        },
+        ExprKind::Call(callee, _) if matches!(callee.kind, ExprKind::Path(_)) => {
+            named_function(typeck, callee)
+        }
+        ExprKind::MethodCall(..) => typeck.type_dependent_def_id(expr.hir_id)?.as_local(),
+        _ => None,
+    }
+}
+
+/// The parameter that gets the lock `field` in a call such as `read(&self.state)`, when only
+/// this crate can call the function.
+pub fn passed_to<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    field: &Expr<'tcx>,
+) -> Option<LockParam> {
+    let Node::Expr(borrow) = tcx.parent_hir_node(field.hir_id) else {
+        return None;
+    };
+    if !matches!(borrow.kind, ExprKind::AddrOf(hir::BorrowKind::Ref, ..)) {
+        return None;
+    }
+    let Node::Expr(call) = tcx.parent_hir_node(borrow.hir_id) else {
+        return None;
+    };
+    let position = |args: &[Expr<'_>]| args.iter().position(|arg| arg.hir_id == borrow.hir_id);
+    let index = match call.kind {
+        ExprKind::Call(_, args) => position(args)?,
+        ExprKind::MethodCall(_, _, args, _) => position(args)? + 1,
+        _ => return None,
+    };
+    let function = named_function(typeck, call)?;
+    let is_plain = tcx.def_kind(function) == DefKind::Fn
+        || tcx.inherent_impl_of_assoc(function.to_def_id()).is_some();
+    let binds_whole = tcx
+        .hir_maybe_body_owned_by(function)?
+        .params
+        .get(index)
+        .is_some_and(|param| {
+            matches!(
+                param.pat.kind,
+                PatKind::Wild | PatKind::Binding(hir::BindingMode(ByRef::No, _), _, _, None)
+            )
+        });
+    (is_plain
+        && binds_whole
+        && !tcx.visibility(function).is_public()
+        && is_lock_reference(tcx, function, index))
+    .then_some(LockParam { function, index })
 }
 
 /// The lock a receiver names, or why it names none.
@@ -294,9 +448,15 @@ pub fn identity<'a, 'tcx>(
     receiver: &'tcx Expr<'tcx>,
 ) -> Lock {
     let ty = typeck.expr_ty(receiver);
+    if let ExprKind::Path(ref qpath) = receiver.kind
+        && let Res::Local(local) = typeck.qpath_res(qpath, receiver.hir_id)
+        && let Some(param) = lock_param(tcx, local)
+    {
+        return Lock::Param(param);
+    }
     let ty::Adt(lock, lock_args) = ty.kind() else {
         let reason = if matches!(ty.kind(), ty::Ref(..)) {
-            "the lock is behind a reference"
+            BEHIND_A_REFERENCE
         } else {
             "the lock is not a plain field of a struct"
         };
@@ -367,7 +527,6 @@ fn field_lock<'a, 'tcx>(
         field: field.did,
         name: format!("{}::{}", tcx.def_path_str(owner.did()), field.name),
         data: WireLockData {
-            ty: guarded.to_string(),
             scalars: scalars(tcx, guarded),
         },
     }
@@ -831,6 +990,7 @@ struct Scan<'a, 'tcx> {
     guard: Option<GuardOrigin>,
     blocker: Option<Blocker>,
     callees: Vec<DefId>,
+    overflow: Option<Span>,
 }
 
 impl<'tcx> Scan<'_, 'tcx> {
@@ -852,12 +1012,43 @@ impl<'tcx> Scan<'_, 'tcx> {
         }
     }
 
+    /// Whether the drop of a `ty` may run code that korsai does not know: a `Drop` that
+    /// somebody wrote, or one of the standard library that does more than free memory.
     fn needs_drop(&self, ty: Ty<'tcx>) -> bool {
         if ty.has_param() || ty.has_infer() || ty.has_aliases() || ty.references_error() {
             return true;
         }
+        let tcx = self.tcx;
         let owner = self.typeck.hir_owner.to_def_id();
-        ty.needs_drop(self.tcx, ty::TypingEnv::non_body_analysis(self.tcx, owner))
+        let env = ty::TypingEnv::non_body_analysis(tcx, owner);
+        let mut seen = HashSet::new();
+        let mut stack = vec![ty];
+        while let Some(part) = stack.pop() {
+            if !part.needs_drop(tcx, env) || !seen.insert(part) {
+                continue;
+            }
+            if seen.len() > MAX_DROPPED_TYPES {
+                return true;
+            }
+            match part.kind() {
+                ty::Adt(adt, args) if frees_only(tcx, adt.did()) => stack.extend(args.types()),
+                ty::Adt(adt, args)
+                    if !adt.has_dtor(tcx) && !paths::is_std_crate(tcx, adt.did().krate) =>
+                {
+                    for field in adt.all_fields() {
+                        let field = field.ty(tcx, args);
+                        let Ok(field) = tcx.try_normalize_erasing_regions(env, field) else {
+                            return true;
+                        };
+                        stack.push(field);
+                    }
+                }
+                ty::Tuple(items) => stack.extend(items.iter()),
+                ty::Array(item, _) | ty::Slice(item) => stack.push(item),
+                _ => return true,
+            }
+        }
+        false
     }
 
     fn is_guard(&self, expr: &Expr<'_>) -> bool {
@@ -1077,9 +1268,10 @@ impl<'tcx> Scan<'_, 'tcx> {
             return match self_ty.kind() {
                 ty::Int(_) | ty::Uint(_) => INTEGER_METHODS.contains(&name),
                 ty::Adt(adt, _) => {
-                    (tcx.is_diagnostic_item(sym::Option, adt.did())
-                        || tcx.is_diagnostic_item(sym::Result, adt.did()))
-                        && OPTION_METHODS.contains(&name)
+                    let is_option = tcx.is_diagnostic_item(sym::Option, adt.did());
+                    is_option && OPTION_MOVES.contains(&name)
+                        || (is_option || tcx.is_diagnostic_item(sym::Result, adt.did()))
+                            && VARIANT_METHODS.contains(&name)
                         || LENGTH_METHODS.contains(&name) && is_collection(tcx, adt.did())
                 }
                 ty::Slice(_) | ty::Str => LENGTH_METHODS.contains(&name),
@@ -1102,14 +1294,36 @@ impl<'tcx> Scan<'_, 'tcx> {
             };
             return allowed && all_primitive();
         }
-        paths::matches(tcx, def_id, MIN_MAX) && all_primitive()
+        paths::matches(tcx, def_id, MOVES)
+            || paths::matches(tcx, def_id, MEM_TAKE)
+                && args.first().is_some_and(|place| {
+                    self.has_std_default(self.typeck.expr_ty_adjusted(place).peel_refs())
+                })
+            || paths::matches(tcx, def_id, MIN_MAX) && all_primitive()
+    }
+
+    /// Whether `ty::default()` is code of the standard library that only makes an empty value.
+    /// A hash map also makes a hasher, which can be anything.
+    fn has_std_default(&self, ty: Ty<'tcx>) -> bool {
+        Self::primitive(ty)
+            || matches!(ty.kind(), ty::Adt(adt, _) if {
+                let name = self.tcx.get_diagnostic_name(adt.did());
+                name == Some(sym::Option)
+                    || is_collection(self.tcx, adt.did())
+                        && !name.is_some_and(|name| name.as_str().starts_with("Hash"))
+            })
     }
 
     fn workspace_callee(&mut self, span: Span, local: LocalDefId) {
         self.callees.push(local.to_def_id());
         let found = match self.known.get(&local) {
-            Some(Known::Done { blocker, callees }) => {
+            Some(Known::Done {
+                blocker,
+                callees,
+                overflow,
+            }) => {
                 self.callees.extend_from_slice(callees);
+                self.overflow = self.overflow.or(*overflow);
                 blocker.clone()
             }
             Some(Known::Running) => Some(Blocker {
@@ -1118,7 +1332,8 @@ impl<'tcx> Scan<'_, 'tcx> {
             }),
             None => {
                 self.known.insert(local, Known::Running);
-                let (blocker, mut callees) = self.analyze_body(local);
+                let (blocker, mut callees, overflow) = self.analyze_body(local);
+                self.overflow = self.overflow.or(overflow);
                 callees
                     .sort_unstable_by_key(|def_id| (def_id.krate.as_u32(), def_id.index.as_u32()));
                 callees.dedup();
@@ -1128,6 +1343,7 @@ impl<'tcx> Scan<'_, 'tcx> {
                     Known::Done {
                         blocker: blocker.clone(),
                         callees,
+                        overflow,
                     },
                 );
                 blocker
@@ -1148,7 +1364,7 @@ impl<'tcx> Scan<'_, 'tcx> {
         }
     }
 
-    fn analyze_body(&mut self, local: LocalDefId) -> (Option<Blocker>, Vec<DefId>) {
+    fn analyze_body(&mut self, local: LocalDefId) -> (Option<Blocker>, Vec<DefId>, Option<Span>) {
         let tcx = self.tcx;
         let span = tcx.def_span(local);
         let refuse = |reason: &str| {
@@ -1158,6 +1374,7 @@ impl<'tcx> Scan<'_, 'tcx> {
                     span,
                 }),
                 Vec::new(),
+                None,
             )
         };
         if !matches!(tcx.def_kind(local), DefKind::Fn | DefKind::AssocFn) {
@@ -1180,12 +1397,13 @@ impl<'tcx> Scan<'_, 'tcx> {
             guard: None,
             blocker: None,
             callees: Vec::new(),
+            overflow: None,
         };
         for param in body.params {
             child.visit_pat(param.pat);
         }
         child.visit_expr(body.value);
-        (child.blocker, child.callees)
+        (child.blocker, child.callees, child.overflow)
     }
 
     fn operator(&mut self, expr: &'tcx Expr<'tcx>, operands: &[&'tcx Expr<'tcx>]) {
@@ -1204,6 +1422,7 @@ impl<'tcx> Scan<'_, 'tcx> {
         match expr.kind {
             ExprKind::Binary(op, left, right) => {
                 self.operator(expr, &[left, right]);
+                self.overflows(expr, op.node, left, right);
                 if matches!(op.node, BinOpKind::Div | BinOpKind::Rem)
                     && self.divides_by_unknown(left, right)
                 {
@@ -1213,6 +1432,7 @@ impl<'tcx> Scan<'_, 'tcx> {
             }
             ExprKind::AssignOp(op, left, right) => {
                 self.operator(expr, &[left, right]);
+                self.overflows(expr, op.node.into(), left, right);
                 if matches!(
                     op.node,
                     hir::AssignOpKind::DivAssign | hir::AssignOpKind::RemAssign
@@ -1231,7 +1451,13 @@ impl<'tcx> Scan<'_, 'tcx> {
                             self.block("a dereference through an overloaded `Deref`", expr.span);
                         }
                     }
-                    UnOp::Not | UnOp::Neg => self.operator(expr, &[operand]),
+                    UnOp::Not => self.operator(expr, &[operand]),
+                    UnOp::Neg => {
+                        self.operator(expr, &[operand]);
+                        if self.is_integer(operand) && !matches!(operand.kind, ExprKind::Lit(_)) {
+                            self.overflow.get_or_insert(expr.span);
+                        }
+                    }
                 }
                 intravisit::walk_expr(self, expr);
             }
@@ -1256,9 +1482,25 @@ impl<'tcx> Scan<'_, 'tcx> {
         }
     }
 
+    fn is_integer(&self, expr: &Expr<'_>) -> bool {
+        matches!(self.typeck.expr_ty(expr).kind(), ty::Int(_) | ty::Uint(_))
+    }
+
+    /// Notes arithmetic that panics on overflow in a build that checks for it. rustc rejects a
+    /// shift by a literal that is too large.
+    fn overflows(&mut self, expr: &Expr<'_>, op: BinOpKind, left: &Expr<'_>, right: &Expr<'_>) {
+        let can = match op {
+            BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul => true,
+            BinOpKind::Shl | BinOpKind::Shr => !matches!(right.kind, ExprKind::Lit(_)),
+            _ => false,
+        };
+        if can && self.is_integer(left) {
+            self.overflow.get_or_insert(expr.span);
+        }
+    }
+
     fn divides_by_unknown(&self, left: &Expr<'_>, right: &Expr<'_>) -> bool {
-        matches!(self.typeck.expr_ty(left).kind(), ty::Int(_) | ty::Uint(_))
-            && !matches!(right.kind, ExprKind::Lit(lit) if is_nonzero(lit.node))
+        self.is_integer(left) && !matches!(right.kind, ExprKind::Lit(lit) if is_nonzero(lit.node))
     }
 }
 
