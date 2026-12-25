@@ -216,11 +216,11 @@ korsai setup
 
 **Manual Windows ZIP:** download `korsai-<version>-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/PfauLabs/korsai/releases), unpack it, and put `bin/` on `PATH`.
 
-**Build from source with Cargo (requires `rustup`):** `korsai-driver` links against `rustc_private`, so source builds need the exact nightly pinned in [`rust-toolchain.toml`](../rust-toolchain.toml) (`nightly-2026-12-12`) with `rustc-dev` and `llvm-tools-preview`. Because `cargo install --git` ignores `rust-toolchain.toml`, pass the toolchain explicitly:
+**Build from source with Cargo (requires `rustup`):** `korsai-driver` links against `rustc_private`, so source builds need the exact nightly pinned in [`rust-toolchain.toml`](../rust-toolchain.toml) (`nightly-2026-12-25`) with `rustc-dev` and `llvm-tools-preview`. Because `cargo install --git` ignores `rust-toolchain.toml`, pass the toolchain explicitly:
 
 ```bash
-rustup toolchain install nightly-2026-12-12 --component rustc-dev llvm-tools-preview
-cargo +nightly-2026-12-12 install --git https://github.com/PfauLabs/korsai --locked korsai
+rustup toolchain install nightly-2026-12-25 --component rustc-dev llvm-tools-preview
+cargo +nightly-2026-12-25 install --git https://github.com/PfauLabs/korsai --locked korsai
 ```
 
 When running from a `cargo binstall` or source install (not a standalone bundle), `korsai setup` installs the minimal profile of the pinned nightly via `rustup` (without `rustc-dev` or `llvm-tools`, leaving your default toolchain unchanged), and `korsai setup --target <triple>` adds a cross-compilation target's standard library.
