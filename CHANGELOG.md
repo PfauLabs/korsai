@@ -9,6 +9,7 @@ All notable changes to `korsai` are documented here. The format follows
 ### Fixed
 
 - `install.ps1` no longer replaces variables such as `%JAVA_HOME%` in the user's `PATH` with their current values.
+- `single-impl-trait` counts a test double declared in production code when a test puts it behind `dyn Trait`, as in `store: Arc::new(FakeStore { .. })`.
 
 ## [0.21.1] - 2026-12-25
 

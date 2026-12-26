@@ -466,11 +466,8 @@ impl<'tcx> Instances<'tcx> {
     }
 
     /// Coercions of `expr` to `dyn Trait` of a workspace trait, by the type that becomes the
-    /// trait object.
+    /// trait object. Test code counts too: a test double may fill a `dyn Trait` only there.
     fn dyn_coercions(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
-        if !self.production {
-            return;
-        }
         let Some(typeck) = cx.scope.typeck_of(expr.hir_id) else {
             return;
         };

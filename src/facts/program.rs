@@ -126,6 +126,8 @@ pub struct Program {
     /// Places in production code that name a workspace trait as a bound, one per trait, kind
     /// and holder.
     pub bound_sites: Vec<BoundSite>,
+    /// The types test code coerces to `dyn Trait`, by the trait.
+    pub test_objects: FxHashMap<ItemId, BTreeSet<TyArg>>,
     /// Precomputed set of trait item IDs for O(1) trait membership checks.
     pub trait_ids: FxHashSet<ItemId>,
     /// Precomputed direct child items for each item, indexed by `ItemId::index()`.
