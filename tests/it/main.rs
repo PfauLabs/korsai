@@ -9252,6 +9252,38 @@ fn audit_b4_fp7_dyn_unit_structs_and_cfg_gated_single_impls() {
 }
 
 #[test]
+fn test_code_that_fills_a_dyn_trait_counts_for_single_impl_trait() {
+    let found = |root: PathBuf| {
+        keyed(
+            &run(&Configuration {
+                root,
+                only: vec![korsai::Lint::SingleImplTrait],
+                ..Configuration::default()
+            })
+            .unwrap(),
+        )
+    };
+    let root = workspace("dyn_test_doubles", None);
+    assert_eq!(
+        found(root.clone()),
+        BTreeSet::from(["single-impl-trait app::Printer".to_owned()])
+    );
+
+    fs::write(
+        root.join("korsai.toml"),
+        "[rules.single-impl-trait]\ncount_test_impls = false\n",
+    )
+    .unwrap();
+    assert_eq!(
+        found(root),
+        BTreeSet::from(
+            ["Clock", "Index", "Mailer", "Printer", "Queue", "Store"]
+                .map(|name| format!("single-impl-trait app::{name}"))
+        )
+    );
+}
+
+#[test]
 fn audit_b4_fp15b_and_fn10a_generics_parens_and_own_trait_impls() {
     let found = only_found(
         "audit_b4_generics",

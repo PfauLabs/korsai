@@ -354,6 +354,7 @@ impl Merger {
             }
             self.merge_bound_sites(krate, package, &mut seen_bounds);
         }
+        self.merge_test_objects(crates);
         instances::merge_test_instances(crates, &self.key_to_id, &mut self.program);
         self.program.bound_sites.sort_by(|a, b| {
             (a.trait_item, a.file, a.line, a.column, &a.kind).cmp(&(
@@ -403,6 +404,27 @@ impl Merger {
                     line: raw.line,
                     column: raw.column,
                 });
+            }
+        }
+    }
+
+    /// The coercions to `dyn Trait` in test code, dev-only packages included.
+    fn merge_test_objects(&mut self, crates: &[CrateFacts]) {
+        for krate in crates {
+            let package = self.package(&krate.package);
+            let all_test =
+                !krate.is_production_unit() || self.program.dev_only_packages.contains(&package);
+            for raw in krate.bound_sites.iter().filter(|raw| all_test || raw.test) {
+                if let WireBoundKind::Dyn(object) = &raw.kind
+                    && let Some(trait_item) = self.item_id(&raw.trait_key)
+                {
+                    let object = self.ty_arg(object);
+                    self.program
+                        .test_objects
+                        .entry(trait_item)
+                        .or_default()
+                        .insert(object);
+                }
             }
         }
     }

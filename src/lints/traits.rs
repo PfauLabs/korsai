@@ -205,6 +205,8 @@ struct Filled {
     selves: BTreeMap<u64, FilledArg>,
     /// Fieldless types that fill only this trait's bound sites and `Self`: no use of their own.
     fillers: BTreeMap<u64, FilledArg>,
+    /// The types that code coerces to `dyn Trait` itself, not through a type parameter.
+    objects: HashSet<u64>,
     reached: HashSet<ItemId>,
 }
 
@@ -356,11 +358,7 @@ impl<'p> Uses<'p> {
                 BoundKind::Dyn(TyArg::Type {
                     text, hash, key, ..
                 }) => {
-                    filled.reached.extend(*key);
-                    filled.selves.entry(*hash).or_insert_with(|| FilledArg {
-                        text: text.clone(),
-                        key: *key,
-                    });
+                    filled.add_object(text, *hash, *key);
                     filled.add_site(program, site);
                     continue;
                 }
@@ -409,6 +407,7 @@ impl<'p> Uses<'p> {
             for test in program.test_instances.get(&calls).into_iter().flatten() {
                 filled.reached.extend(test.1.key);
             }
+            filled.add_test_objects(program, trait_item)?;
         }
         self.set_fillers_apart(&mut filled, trait_item, sites);
         Some(filled)
@@ -419,14 +418,7 @@ impl<'p> Uses<'p> {
     /// `dyn Trait` (when two or more distinct concrete types coerce to `dyn Trait`) are kept, and
     /// so are types whose methods do real work without any state, such as parsers.
     fn set_fillers_apart(&self, filled: &mut Filled, trait_item: ItemId, sites: &[&BoundSite]) {
-        let dyn_types: HashSet<u64> = sites
-            .iter()
-            .filter_map(|site| match &site.kind {
-                BoundKind::Dyn(TyArg::Type { hash, .. }) => Some(*hash),
-                _ => None,
-            })
-            .collect();
-        if dyn_types.len() >= 2 {
+        if filled.objects.len() >= 2 {
             return;
         }
         let bounded: HashSet<GenericParam> = sites
@@ -581,6 +573,41 @@ impl Filled {
                 key: test.key,
             });
         }
+    }
+
+    fn add_object(&mut self, text: &str, hash: u64, key: Option<ItemId>) {
+        self.reached.extend(key);
+        self.objects.insert(hash);
+        self.selves.entry(hash).or_insert_with(|| FilledArg {
+            text: text.to_owned(),
+            key,
+        });
+    }
+
+    /// The types that test code coerces to `dyn Trait` of `trait_item`; `None` when one is out
+    /// of korsai's sight. They stand beside production sites only: a trait that production code
+    /// binds nowhere has no site to take one type.
+    fn add_test_objects(&mut self, program: &Program, trait_item: ItemId) -> Option<()> {
+        let bound = self.sites > 0;
+        for object in program.test_objects.get(&trait_item).into_iter().flatten() {
+            match object {
+                TyArg::Type {
+                    text, hash, key, ..
+                } if bound => self.add_object(text, *hash, *key),
+                TyArg::Type { key, .. } => self.reached.extend(*key),
+                TyArg::Param(param) => {
+                    let tests = program.test_instances.get(param);
+                    if bound {
+                        self.add_tests(tests);
+                    } else {
+                        self.reached
+                            .extend(tests.into_iter().flatten().filter_map(|test| test.1.key));
+                    }
+                }
+                TyArg::Opaque => return None,
+            }
+        }
+        Some(())
     }
 
     fn add_site(&mut self, program: &Program, site: &BoundSite) {
