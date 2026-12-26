@@ -15,16 +15,16 @@ Keep your normal stable `rules_rust` toolchain registered as usual, and add `kor
 
 ```starlark
 bazel_dep(name = "rules_rust", version = "0.76.1")
-bazel_dep(name = "korsai", version = "0.21.1")
+bazel_dep(name = "korsai", version = "0.22.0")
 archive_override(
     module_name = "korsai",
-    strip_prefix = "korsai-0.21.1",
-    urls = ["https://github.com/PfauLabs/korsai/archive/refs/tags/v0.21.1.tar.gz"],
+    strip_prefix = "korsai-0.22.0",
+    urls = ["https://github.com/PfauLabs/korsai/archive/refs/tags/v0.22.0.tar.gz"],
 )
 
 korsai = use_extension("@korsai//bazel:extensions.bzl", "korsai")
 korsai.download(
-    version = "0.21.1",
+    version = "0.22.0",
     # Optional: pin SHA-256 digests from GitHub Releases SHA256SUMS.txt
     # sha256s = {
     #     "x86_64-unknown-linux-gnu": "...",
