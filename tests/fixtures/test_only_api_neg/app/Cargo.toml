@@ -8,4 +8,5 @@ publish = false
 core-lib = { path = "../core", features = ["extra"] }
 
 [dev-dependencies]
+core-lib = { path = "../core", features = ["daemon"] }
 fixtures = { path = "../fixtures", features = ["sample"] }

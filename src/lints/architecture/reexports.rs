@@ -272,7 +272,8 @@ impl Shim<'_> {
 }
 
 /// `(package, item)` for each item named by an exported signature of that package (a function,
-/// `pub` field, `pub const`/`static`, `pub trait`/trait item, or exported type's generic bounds)
+/// `pub` field, `pub const`/`static`, type alias, `pub trait`/trait item, or exported type's
+/// generic bounds)
 /// that production code outside the package's library uses.
 fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
     let mut called_outside: HashSet<ItemId> = HashSet::new();
@@ -292,6 +293,12 @@ fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
     }
     let is_used_outside =
         |id: ItemId| ancestors(program, id).any(|up| called_outside.contains(&up));
+    // `pub type Codec = core_lib::Codec;` is the second name itself, not a signature.
+    let second_names: HashSet<ItemId> = program
+        .reexports
+        .iter()
+        .filter_map(|reexport| program.item_ids.get(reexport.alias.as_ref()?).copied())
+        .collect();
     let mut named = HashSet::new();
     for function in program
         .layer_fns
@@ -323,7 +330,7 @@ fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
         else {
             continue;
         };
-        if !is_used_outside(id) {
+        if second_names.contains(&id) || !is_used_outside(id) {
             continue;
         }
         let Some(package) = program.tree.package_of(item.owner) else {

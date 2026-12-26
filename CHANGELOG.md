@@ -10,6 +10,9 @@ All notable changes to `korsai` are documented here. The format follows
 
 - `install.ps1` no longer replaces variables such as `%JAVA_HOME%` in the user's `PATH` with their current values.
 - `single-impl-trait` counts a test double declared in production code when a test puts it behind `dyn Trait`, as in `store: Arc::new(FakeStore { .. })`.
+- `test-only-api` no longer reports the items of a feature that a `[[bin]]` target names in `required-features`.
+- `time-in-test` recognizes a bounded polling loop that sleeps and calls `continue` while the condition does not hold, and returns after that.
+- `pub-without-workspace-user` no longer reports an item that another crate reaches through a type alias, a trait method, a supertrait or a constant.
 
 ## [0.21.1] - 2026-12-25
 

@@ -8,7 +8,7 @@ Flags `pub` items in an unpublished or workspace-internal library that only the 
 
 - A crate-root-reachable `pub` function, method, type, or constant in a library package that is workspace-internal (`publish = false`, or in a workspace with a binary target, lacking crates.io `description` and `license` metadata) when only that library's production code uses it—no other workspace crate, and no binary, test, example, or bench target of the same package.
 - Unlike `rustc`'s single-crate `unreachable_pub`, this rule checks visibility across the whole workspace.
-- **External uses counted:** using a member of an item, a `pub use` in another workspace crate, a type in the signature of an externally used function, or the type of a `pub` field on an externally used type.
+- **External uses counted:** using a member of an item, a `pub use` in another workspace crate, a type in the signature of an externally used function or trait member, a supertrait of an externally used trait, and what an externally used type alias, `pub const`, `pub static` or `pub` field names.
 
 ```rust
 // crate `core-lib`, publish = false
@@ -54,7 +54,7 @@ warning[pub-without-workspace-user]: `core_lib::Engine::advance` is `pub`, but o
 - **Unused or test-only items:** Items used only by tests or not used at all are left to `unwired-code`.
 - **Macro-written items:** Items a macro writes are not reported, including those a proc macro gives the span of a token of its input (`quote_spanned!`), recognized by a name that is not written where its span points or by a `pub` that is not written where its span points; their uses of other items count.
 - **Unchecked items:** Trait members, trait impls, struct fields, and enum variants are not checked.
-- **Signature tracking:** Only functions and inherent methods with bodies count as signatures; a type named only by a trait method or a `pub const` of a used item is still reported.
+- **Signature tracking:** An associated constant of an inherent `impl` and an associated type of a trait `impl` do not count; a type named only there is still reported.
 
 ## When the finding is wrong
 

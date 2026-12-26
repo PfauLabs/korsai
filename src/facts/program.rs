@@ -101,7 +101,7 @@ pub struct Program {
     /// Every item, by its key.
     pub item_ids: FxHashMap<CanonicalKey, ItemId>,
     /// Workspace types named by exported non-body item signatures (fields, consts, statics,
-    /// traits, trait items, type generics), from production units.
+    /// type aliases, traits, trait items, type generics), from production units.
     pub item_sig_types: BTreeMap<ItemId, Vec<ItemId>>,
     /// `pub` names for definitions of another workspace package, from production units.
     pub reexports: Vec<Reexport>,

@@ -371,6 +371,7 @@ fn has_conditional_exit_block<'tcx>(
     let mut finder = ConditionalExit {
         skip_counters,
         in_branch: false,
+        may_continue: false,
         found: false,
     };
     finder.visit_block(block);
@@ -381,6 +382,7 @@ fn has_conditional_exit_expr<'tcx>(expr: &'tcx Expr<'tcx>, skip_counters: &HashS
     let mut finder = ConditionalExit {
         skip_counters,
         in_branch: false,
+        may_continue: false,
         found: false,
     };
     finder.visit_expr(expr);
@@ -390,6 +392,9 @@ fn has_conditional_exit_expr<'tcx>(expr: &'tcx Expr<'tcx>, skip_counters: &HashS
 struct ConditionalExit<'a> {
     skip_counters: &'a HashSet<HirId>,
     in_branch: bool,
+    /// Whether a branch before this point starts the next round, so what follows runs on a
+    /// condition too: `if busy { sleep; continue; } return answer;`.
+    may_continue: bool,
     found: bool,
 }
 
@@ -418,9 +423,10 @@ impl<'tcx> Visitor<'tcx> for ConditionalExit<'_> {
             return;
         }
         match expr.kind {
-            ExprKind::Break(..) | ExprKind::Ret(..) if self.in_branch => {
+            ExprKind::Break(..) | ExprKind::Ret(..) if self.in_branch || self.may_continue => {
                 self.found = true;
             }
+            ExprKind::Continue(..) if self.in_branch => self.may_continue = true,
             ExprKind::If(cond, then, otherwise) => {
                 self.visit_expr(cond);
                 let prev = self.in_branch;
