@@ -47,7 +47,7 @@ error[test-only-api]: `core_lib::engine::Engine::replace_state` exists only for 
 
 ## Exemptions & limitations
 
-- **Allowed test helpers:** Packages named only by `[dev-dependencies]`, features also enabled by at least one production dependency edge, and crate-internal `#[cfg(test)]` items (`pub` in a private module, `pub(crate)` items/methods/fields used for white-box unit tests).
+- **Allowed test helpers:** Packages named only by `[dev-dependencies]`, features also enabled by at least one production dependency edge or named in the `required-features` of a `[[bin]]` target, and crate-internal `#[cfg(test)]` items (`pub` in a private module, `pub(crate)` items/methods/fields used for white-box unit tests).
 - **Ungated test-only items:** Items without a feature or `#[cfg(test)]` gate that only tests use are reported by [`unwired-code`](unwired-code.md), not this rule (`#[doc(hidden)]` affects neither).
 - **Limitations:** The feature graph is the union across the workspace (any production edge makes a feature non-dev-only everywhere); a feature requested only by an optional dependency counts as enabled.
 

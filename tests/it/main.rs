@@ -3815,6 +3815,8 @@ fn pub_without_workspace_user() {
             None,
             &[
                 "pub-without-workspace-user core_lib::Engine::advance",
+                "pub-without-workspace-user core_lib::Sample",
+                "pub-without-workspace-user core_lib::Samples",
                 "pub-without-workspace-user core_lib::scale",
             ],
         ),
@@ -4829,7 +4831,61 @@ async fn bounded_poll_for_range() {
     }
 }
 
+#[tokio::test]
+async fn bounded_poll_timeout_continue() {
+    let answer = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let ready = ready();
+            if !ready {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            }
+            return ready;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(answer);
+}
+
+#[tokio::test]
+async fn bounded_poll_for_range_continue() {
+    for _ in 0..50 {
+        let Some(answer) = ready().then_some(7) else {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            continue;
+        };
+        assert_eq!(answer, 7);
+        return;
+    }
+    panic!("not ready");
+}
+
 // ---- still reported ----
+
+#[tokio::test]
+async fn unbounded_poll_continue() {
+    loop {
+        if !ready() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            continue;
+        }
+        break;
+    }
+}
+
+#[tokio::test]
+async fn counted_continue_loop() {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        if tries < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            continue;
+        }
+        break;
+    }
+}
 
 async fn mixed_caller_helper() {
     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -4955,6 +5011,7 @@ fn time_in_test_polls_skipped_paused_helpers_and_context() {
             "prec_clock::bare_sleep_with_pure_socket_addr".to_owned(),
             "prec_clock::bare_sleep_with_real_io".to_owned(),
             "prec_clock::bare_sleep_with_wall_clock_under_test".to_owned(),
+            "prec_clock::counted_continue_loop".to_owned(),
             "prec_clock::elapsed_assert_with_real_io".to_owned(),
             "prec_clock::env_helper_without_return".to_owned(),
             "prec_clock::env_panics_not_skipped".to_owned(),
@@ -4964,6 +5021,7 @@ fn time_in_test_polls_skipped_paused_helpers_and_context() {
             "prec_clock::non_env_helper_not_skipped".to_owned(),
             "prec_clock::pure_time_while_loop".to_owned(),
             "prec_clock::thread_sleep_in_paused_helper".to_owned(),
+            "prec_clock::unbounded_poll_continue".to_owned(),
             "prec_clock::unbounded_poll_loop".to_owned(),
             "prec_clock::unconditional_break_loop".to_owned(),
         ])

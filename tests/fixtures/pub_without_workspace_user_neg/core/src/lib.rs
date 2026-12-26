@@ -52,3 +52,69 @@ mod steps {
 pub fn stride(size: u32) -> u32 {
     steps::doubled(&steps::Step { size })
 }
+
+pub trait Startable {
+    fn start(&self) -> u32;
+}
+
+pub trait Stoppable {
+    fn stop(&self) -> u32;
+}
+
+/// The app names it only through the alias `JobRef`.
+pub trait Job: Startable + Stoppable {}
+
+impl<T: Startable + Stoppable> Job for T {}
+
+pub type JobRef = Box<dyn Job>;
+
+/// The app gets it only from a trait method.
+#[derive(Debug)]
+pub struct Reading {
+    pub level: u32,
+}
+
+pub trait Gauge {
+    fn reading(&self) -> Reading;
+}
+
+impl Gauge for Engine {
+    fn reading(&self) -> Reading {
+        Reading { level: self.ticks }
+    }
+}
+
+/// The app gets it only from a constant.
+#[derive(Debug)]
+pub struct Bounds {
+    pub high: u32,
+}
+
+pub const BOUNDS: Bounds = Bounds { high: 9 };
+
+/// The app gets it only through the alias in a field of what `Engine::plan` returns.
+pub struct Step {
+    pub size: u32,
+}
+
+pub type Steps = Vec<Step>;
+
+pub struct Plan {
+    pub steps: Steps,
+}
+
+impl Engine {
+    pub fn plan(&self) -> Plan {
+        Plan {
+            steps: vec![Step { size: self.ticks }],
+        }
+    }
+}
+
+impl Gauge for Plan {
+    fn reading(&self) -> Reading {
+        Reading {
+            level: self.steps.iter().map(|step| step.size).sum(),
+        }
+    }
+}

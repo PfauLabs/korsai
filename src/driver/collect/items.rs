@@ -423,9 +423,17 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             } => {
                 self.trait_items(local_did, &key, &written, generics, bounds, items);
             }
-            ItemKind::TyAlias(..) => {
+            ItemKind::TyAlias(_, _, ty) => {
                 self.alias_reexport(local_did, &key, &written);
                 let mut raw = self.raw(local_did, key, None, &written);
+                if self.out.production && written.exported {
+                    let aliased = self
+                        .tcx
+                        .type_of(local_did)
+                        .instantiate_identity()
+                        .skip_normalization();
+                    raw.sig_types = self.keys.ty_item_sig_types(aliased, ty);
+                }
                 self.set_dead_code(&mut raw, local_did);
                 self.out.items.push(raw);
             }

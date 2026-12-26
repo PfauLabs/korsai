@@ -846,8 +846,9 @@ enum EdgeKinds {
 }
 
 /// The `(crate name, feature)` pairs of workspace packages that some build switches on: each
-/// package's own `default`, the features its workspace dependents ask for, and what those
-/// features imply. A feature asked for through an optional dependency counts as switched on.
+/// package's own `default`, the features its binaries require and its workspace dependents ask
+/// for, and what those features imply. A feature asked for through an optional dependency counts
+/// as switched on.
 fn enabled_features<'a>(
     ws_members: &'a WorkspaceMembers<'a>,
     dev_only_packages: &BTreeSet<String>,
@@ -864,6 +865,19 @@ fn enabled_features<'a>(
             .get_key_value(name)
             .map(|(name, _)| (crate_name, name.as_str()))
     };
+    // What an entry of `[features]` or `required-features` of `pkg` switches on.
+    let switched_on = |crate_name: &'a str, pkg: &'a MetaPackage, entry: &str| {
+        let Some((dep_name, dep_feature)) = entry.split_once('/') else {
+            return Vec::from_iter(feature_of(crate_name, pkg, entry));
+        };
+        let dep_name = dep_name.trim_end_matches('?');
+        pkg.dependencies
+            .iter()
+            .filter(|dep| follows(dep) && dep.rename.as_deref().unwrap_or(&dep.name) == dep_name)
+            .filter_map(|dep| ws_members.get_by_name(&dep.name))
+            .filter_map(|(dep_pkg, dep_crate)| feature_of(dep_crate, dep_pkg, dep_feature))
+            .collect()
+    };
     let mut enabled: BTreeSet<(&str, &str)> = BTreeSet::new();
     let mut pending: Vec<(&str, &str)> = Vec::new();
     for (pkg, crate_name) in &ws_members.list {
@@ -871,6 +885,13 @@ fn enabled_features<'a>(
             continue;
         }
         pending.extend(feature_of(crate_name, pkg, "default"));
+        let binaries = pkg
+            .targets
+            .iter()
+            .filter(|target| target_kind(&target.kind) == TargetKind::Bin);
+        for required in binaries.flat_map(|target| &target.required_features) {
+            pending.extend(switched_on(crate_name, pkg, required));
+        }
         for dep in pkg.dependencies.iter().filter(|dep| follows(dep)) {
             let Some((dep_pkg, dep_crate)) = ws_members.get_by_name(&dep.name) else {
                 continue;
@@ -889,19 +910,7 @@ fn enabled_features<'a>(
             continue;
         };
         for implied in pkg.features.get(feature).into_iter().flatten() {
-            match implied.split_once('/') {
-                None => pending.extend(feature_of(crate_name, pkg, implied)),
-                Some((dep_name, dep_feature)) => {
-                    let dep_name = dep_name.trim_end_matches('?');
-                    for dep in pkg.dependencies.iter().filter(|dep| {
-                        follows(dep) && dep.rename.as_deref().unwrap_or(&dep.name) == dep_name
-                    }) {
-                        if let Some((dep_pkg, dep_crate)) = ws_members.get_by_name(&dep.name) {
-                            pending.extend(feature_of(dep_crate, dep_pkg, dep_feature));
-                        }
-                    }
-                }
-            }
+            pending.extend(switched_on(crate_name, pkg, implied));
         }
     }
     enabled

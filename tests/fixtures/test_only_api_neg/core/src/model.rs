@@ -14,6 +14,18 @@ pub fn boosted(state: &State) -> u32 {
     state.level * 2
 }
 
+/// The binary `daemon` requires the feature; no dependency but a dev-dependency asks for it.
+#[cfg(feature = "daemon")]
+pub fn serve(state: &State) -> u32 {
+    state.level + 1
+}
+
+/// `daemon` implies `signals`.
+#[cfg(feature = "signals")]
+pub fn on_signal(state: &State) -> u32 {
+    state.level + 2
+}
+
 #[cfg(test)]
 fn sample() -> State {
     State { level: 7 }

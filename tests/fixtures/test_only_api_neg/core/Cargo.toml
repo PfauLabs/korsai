@@ -4,5 +4,12 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[[bin]]
+name = "daemon"
+path = "src/bin/daemon.rs"
+required-features = ["daemon"]
+
 [features]
 extra = []
+daemon = ["signals"]
+signals = []

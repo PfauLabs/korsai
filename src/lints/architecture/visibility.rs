@@ -88,45 +88,43 @@ impl Uses {
         for target in program.reexports.iter().filter_map(|r| r.target) {
             uses.mark_outside(program, target);
         }
-        let named: Vec<ItemId> = program
-            .layer_fns
-            .iter()
-            .filter(|function| {
-                program
-                    .item_ids
-                    .get(&function.item)
-                    .is_some_and(|id| uses.outside.contains(id))
-            })
-            .flat_map(|function| &function.sig_types)
-            .filter_map(|key| program.item_ids.get(key).copied())
-            .collect();
-        for id in named {
-            uses.mark_outside(program, id);
-        }
-        uses.reach_through_fields(program);
+        uses.reach_through_signatures(program);
         uses
     }
 
-    /// Marks the types of the `pub` fields of types used outside, until nothing changes.
-    fn reach_through_fields(&mut self, program: &Program) {
-        let field_types: Vec<(ItemId, ItemId)> = program
-            .references
-            .iter()
-            .filter_map(|reference| Some((reference.holder?, reference.item)))
-            .filter(|&(holder, _)| {
-                program.item(holder).is_some_and(|field| {
-                    field.kind == ItemKind::Field && field.visibility == Visibility::Public
-                })
+    /// Marks the types that the signatures of items used outside name, until nothing changes: of
+    /// a function that is used itself, and of a type alias, a constant, a `pub` field, a trait or
+    /// a trait member when it or what it belongs to is used.
+    fn reach_through_signatures(&mut self, program: &Program) {
+        let functions = program.layer_fns.iter().filter_map(|function| {
+            let id = program.item_ids.get(&function.item)?;
+            Some((*id, function))
+        });
+        let of_functions: Vec<(ItemId, ItemId)> = functions
+            .flat_map(|(id, function)| {
+                let named = function.sig_types.iter();
+                named.filter_map(move |key| Some((id, *program.item_ids.get(key)?)))
             })
+            .collect();
+        let of_items: Vec<(ItemId, ItemId)> = program
+            .item_sig_types
+            .iter()
+            .flat_map(|(&id, named)| named.iter().map(move |&named| (id, named)))
             .collect();
         let mut changed = true;
         while changed {
             changed = false;
-            for &(field, target) in &field_types {
-                if !self.outside.contains(&target)
-                    && ancestors(program, field).any(|id| self.outside.contains(&id))
+            for &(function, named) in &of_functions {
+                if !self.outside.contains(&named) && self.outside.contains(&function) {
+                    self.mark_outside(program, named);
+                    changed = true;
+                }
+            }
+            for &(item, named) in &of_items {
+                if !self.outside.contains(&named)
+                    && ancestors(program, item).any(|id| self.outside.contains(&id))
                 {
-                    self.mark_outside(program, target);
+                    self.mark_outside(program, named);
                     changed = true;
                 }
             }
