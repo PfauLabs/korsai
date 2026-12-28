@@ -21,7 +21,8 @@ pub fn normalize_crate_name(name: &str) -> String {
 }
 
 /// Resolves all active built-in presets, user model files, and inline `[models]` rules into a
-/// single deterministic [`ActiveModels`] table.
+/// single deterministic [`ActiveModels`] table. Relative paths of model files count from the
+/// current directory; the settings give absolute ones.
 ///
 /// # Errors
 ///

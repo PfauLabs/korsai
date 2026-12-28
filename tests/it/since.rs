@@ -273,14 +273,45 @@ fn since_writes_through_no_link() {
             ("src/main.rs", "fn main() {}\n\nfn old() {}\n"),
         ],
     );
-    let assets = repository.root.join("assets");
-    std::os::unix::fs::symlink(&outside, &assets).unwrap();
-    repository.git(&["add", "-f", "assets"]);
+    for name in ["assets", "target"] {
+        std::os::unix::fs::symlink(&outside, repository.root.join(name)).unwrap();
+    }
+    repository.git(&["add", "-f", "assets", "target"]);
     repository.commit();
-    repository.git(&["rm", "-q", "assets"]);
+    repository.git(&["rm", "-q", "assets", "target"]);
     repository.write(&[("assets/page.css", "a {}\n")]);
     assert_eq!(repository.since("", "HEAD"), names(&[], 1));
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+/// An ignored link to a file, the tags of the repository, and a directory for temporary files that
+/// is an ignored one.
+#[cfg(unix)]
+#[test]
+fn since_gives_a_build_what_it_asks_for() {
+    let build = "fn main() {
+    let tag = std::process::Command::new(\"git\").args([\"describe\", \"--tags\"]).output().unwrap();
+    assert!(tag.status.success(), \"{tag:?}\");
+}
+";
+    let mut repository = Repository::new(
+        "since-asked",
+        &[
+            (".gitignore", "target\nsrc/linked.rs\ntmp\n"),
+            ("Cargo.toml", &manifest("")),
+            ("build.rs", build),
+            ("made/code.rs", "pub fn made() {}\n"),
+            (
+                "src/main.rs",
+                "mod linked;\n\nfn main() {\n    linked::made();\n}\n\nfn old() {}\n",
+            ),
+        ],
+    );
+    repository.git(&["tag", "v1"]);
+    std::os::unix::fs::symlink("../made/code.rs", repository.root.join("src/linked.rs")).unwrap();
+    repository.temp = repository.root.join("tmp");
+    fs::create_dir(&repository.temp).unwrap();
+    assert_eq!(repository.since("", "HEAD"), names(&[], 1));
 }
 
 /// The build script tells which ignored files it sees, and so which code there is.

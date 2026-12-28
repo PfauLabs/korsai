@@ -106,6 +106,9 @@ impl Base {
         let paths = run(git(&self.top)
             .args(["rev-parse", "--path-format=absolute"])
             .args(["--git-path", "objects", "--git-path", "shallow"]))?;
+        let tags = run(git(&self.top)
+            .args(["for-each-ref", "--format=%(objectname) %(refname)"])
+            .arg("refs/tags"))?;
         let mut paths = paths.lines();
         let own = tree.join(".git");
         let written = (|| {
@@ -115,6 +118,7 @@ impl Base {
                 info.join("alternates"),
                 format!("{}\n", paths.next().unwrap_or_default()),
             )?;
+            fs::write(own.join("packed-refs"), &tags)?;
             // The commits where the history of a shallow clone ends.
             match paths.next().map(Path::new) {
                 Some(shallow) if shallow.is_file() => {
@@ -223,6 +227,11 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         _ => Err(error),
     };
     let metadata = match from.symlink_metadata() {
+        // A build may read a file through a link. A directory would be copied twice.
+        Ok(link) if link.is_symlink() => match from.metadata() {
+            Ok(metadata) if metadata.is_file() => metadata,
+            _ => return Ok(()),
+        },
         Ok(metadata) => metadata,
         Err(error) => return readable(error),
     };
@@ -235,7 +244,8 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         }
         return fs::copy(from, to).map_or_else(readable, |_| Ok(()));
     }
-    if !metadata.is_dir() || left_out(from) || !make_dir(to)? {
+    // The directory for temporary files may be an ignored one.
+    if !metadata.is_dir() || to.starts_with(from) || left_out(from) || !make_dir(to)? {
         return Ok(());
     }
     let entries = match fs::read_dir(from) {
@@ -272,7 +282,14 @@ fn left_out(dir: &Path) -> bool {
 pub fn git(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir);
-    for variable in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"] {
+    for variable in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_PREFIX",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+    ] {
         command.env_remove(variable);
     }
     command

@@ -21,6 +21,13 @@ pub fn lend(now: &Path, then: &Path, members: &[WorkspaceMember]) -> Result<(), 
     let from = now.join(TARGET_DIR);
     let to = then.join(TARGET_DIR);
     let failed = |error| Error::io(format!("cannot copy from `{}`", from.display()), error);
+    // The older state may have a link there, which leads to the output of today.
+    let target = then.join("target");
+    if target.is_symlink() {
+        fs::remove_file(&target)
+            .or_else(|_| fs::remove_dir(&target))
+            .map_err(failed)?;
+    }
     let lockfile = then.join("Cargo.lock");
     if !lockfile.exists() {
         fs::copy(from.join("Cargo.lock"), lockfile).map_err(failed)?;
