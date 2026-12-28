@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-28
+
 ### Added
 
 - `korsai check --since origin/main` reports only the findings that a branch adds, also those in files that it did not touch. The GitHub Action has the input `since`, and JSON reports have the number `preexisting`.
@@ -698,7 +700,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.22.0...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/PfauLabs/korsai/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/PfauLabs/korsai/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/PfauLabs/korsai/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/PfauLabs/korsai/compare/v0.20.0...v0.21.0
