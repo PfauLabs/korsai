@@ -8,6 +8,8 @@ mod merge;
 pub mod models;
 mod neighbours;
 mod program;
+mod reuse;
+mod revision;
 mod toolchain;
 mod tree;
 
@@ -30,6 +32,8 @@ pub use program::{
     ParamDecl, Program, Reexport, ReexportKind, RefFlags, Reference, SourceErasure, StubFn,
     SwallowedError, TestInstance, TupleIndex, TyArg, UnsharedPointer, Visibility, Wrapper,
 };
+pub use reuse::lend;
+pub use revision::Base;
 pub(crate) use toolchain::rustc_path;
 pub use tree::{NodeId, NodeKind, Tree};
 

@@ -256,7 +256,7 @@ pub(super) fn load(
         &lockfile,
         configuration,
     )?;
-    let active_models = crate::models::resolve(&resolved_crates, models_config, &workspace_root)?;
+    let active_models = crate::models::resolve(&resolved_crates, models_config)?;
     let models_path = target_dir.join("models.json");
     let models_bytes = write_json(&models_path, &active_models, "crate models")?;
 

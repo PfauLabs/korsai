@@ -13,8 +13,11 @@ mod suppress;
 pub mod wire;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use baseline::{Fingerprint, fingerprint};
+use facts::{Base, Located, WorkspaceMember};
+use settings::Settings;
 use wire::EditedSources;
 
 pub use config::{Color, Configuration, Fixing, Format, Request, USAGE, parse};
@@ -36,6 +39,9 @@ pub struct Report {
     pub suppressed: usize,
     /// Findings hidden because the baseline records them.
     pub baselined: usize,
+    /// Findings hidden because the workspace had them at the revision `since`.
+    pub preexisting: usize,
+    pub since: Option<String>,
     /// Remarks that are not findings, such as unused suppressions.
     pub notes: Vec<Note>,
     /// The workspace root that locations are relative to.
@@ -115,21 +121,86 @@ fn whole(report: Report, act: &str) -> Result<Report, Error> {
 /// before the baseline step and then hides them all. When some packages do not compile, only
 /// the rules that hold on the facts of the others run, and [`Report::partial`] says so.
 ///
+/// `--since` checks the workspace a second time, as it was when `HEAD` left the history of the
+/// revision, and drops the findings of that run.
+///
 /// # Errors
 ///
 /// Returns an error when the settings or the baseline are invalid, the baseline
-/// cannot be written, Cargo or `korsai-driver` cannot analyze the workspace, or
-/// `--write-baseline` is given and some packages do not compile.
+/// cannot be written, Cargo or `korsai-driver` cannot analyze the workspace,
+/// `--write-baseline` is given and some packages do not compile, or the state at `--since`
+/// is not there or does not compile.
 pub fn check(configuration: &Configuration) -> Result<Report, Error> {
-    check_edited(configuration, &EditedSources::default())
+    let unedited = EditedSources::default();
+    let Some(revision) = &configuration.since else {
+        return check_edited(configuration, &unedited);
+    };
+    let located = facts::locate(configuration)?;
+    // A wrong revision should not take a whole check to notice.
+    let base = Base::find(located.workspace_root(), revision)?;
+    let members = located.workspace_members();
+    let settings = Settings::load(configuration, located.workspace_root(), &members)?;
+    let mut report = check_located(located, configuration, &settings, &unedited)?;
+    if !report.diagnostics.is_empty() {
+        let known = known(&base, &report.root, configuration, &settings, &members)?;
+        report.preexisting = baseline::hide(&mut report.diagnostics, &known);
+    }
+    report.since = Some(revision.clone());
+    Ok(report)
+}
+
+/// The fingerprints of the findings that the workspace had at `base`, by its settings of today:
+/// a rule that was just turned on has old findings too.
+fn known(
+    base: &Base,
+    now: &Path,
+    configuration: &Configuration,
+    settings: &Settings,
+    members: &[WorkspaceMember],
+) -> Result<BTreeSet<Fingerprint>, Error> {
+    let then = base.check_out()?;
+    let Some(root) = then.workspace() else {
+        return Ok(BTreeSet::new()); // it is new
+    };
+    facts::lend(now, root, members)?;
+    let configuration = Configuration {
+        root: root.to_path_buf(),
+        baseline: None,
+        temporary: true,
+        ..configuration.clone()
+    };
+    let report = facts::locate(&configuration)
+        .and_then(|located| {
+            check_located(located, &configuration, settings, &EditedSources::default())
+        })
+        .and_then(|report| whole(report, "analyze"))
+        .map_err(|error| {
+            Error::git(format!(
+                "--since: the workspace cannot be checked as it was then: {}",
+                then.explain(&error.to_string())
+            ))
+        })?;
+    Ok(report.diagnostics.iter().map(fingerprint).collect())
 }
 
 /// [`check`] of the workspace with `edits` in place of the files they name.
 fn check_edited(configuration: &Configuration, edits: &EditedSources) -> Result<Report, Error> {
     let located = facts::locate(configuration)?;
     let members = located.workspace_members();
+    let settings = Settings::load(configuration, located.workspace_root(), &members)?;
+    check_located(located, configuration, &settings, edits)
+}
+
+/// Checks the workspace that was `located` with `settings`, which may be those of another state
+/// of it.
+fn check_located(
+    located: Located,
+    configuration: &Configuration,
+    settings: &Settings,
+    edits: &EditedSources,
+) -> Result<Report, Error> {
+    let root = located.workspace_root().to_path_buf();
     let neighbours = located.neighbours();
-    let settings = settings::Settings::load(configuration, located.workspace_root(), &members)?;
     let known = match &configuration.baseline {
         Some(path) => baseline::read(path)?,
         None => BTreeSet::new(),
@@ -191,7 +262,7 @@ fn check_edited(configuration: &Configuration, edits: &EditedSources) -> Result<
         .map(|file| file.path.clone())
         .collect();
     let outcome = suppress::apply(
-        &settings.workspace,
+        &root,
         edits,
         &files,
         |file, lint| {
@@ -206,19 +277,17 @@ fn check_edited(configuration: &Configuration, edits: &EditedSources) -> Result<
         let count = diagnostics.len();
         diagnostics.clear();
         count
-    } else if known.is_empty() {
-        0
     } else {
-        let before = diagnostics.len();
-        diagnostics.retain(|diagnostic| !known.contains(&baseline::fingerprint(diagnostic)));
-        before - diagnostics.len()
+        baseline::hide(&mut diagnostics, &known)
     };
     Ok(Report {
         baselined,
         diagnostics,
         suppressed: outcome.suppressed,
+        preexisting: 0,
+        since: None,
         notes: outcome.notes,
-        root: settings.workspace,
+        root,
         neighbours,
         partial,
     })

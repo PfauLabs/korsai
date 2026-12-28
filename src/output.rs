@@ -186,9 +186,14 @@ fn summary(report: &Report, palette: &Palette) -> String {
         reset,
         ..
     } = *palette;
+    let not_new = format!(
+        "not new since {}",
+        report.since.as_deref().unwrap_or_default()
+    );
     let hidden: Vec<String> = [
         (report.suppressed, "suppressed"),
         (report.baselined, "baselined"),
+        (report.preexisting, not_new.as_str()),
     ]
     .into_iter()
     .filter(|&(count, _)| count > 0)
@@ -232,6 +237,7 @@ struct Json<'a> {
     count: usize,
     suppressed: usize,
     baselined: usize,
+    preexisting: usize,
     findings: Vec<JsonFinding<'a>>,
     notes: Vec<JsonNote<'a>>,
 }
@@ -318,6 +324,7 @@ pub fn json(report: &Report) -> Result<String, Error> {
         count: report.diagnostics.len(),
         suppressed: report.suppressed,
         baselined: report.baselined,
+        preexisting: report.preexisting,
         findings,
         notes,
     };
@@ -857,6 +864,16 @@ mod tests {
         assert_eq!(
             text(&clean, true),
             "\x1b[1mkorsai: no findings (1 baselined)\x1b[0m\n"
+        );
+        let nothing_new = Report {
+            suppressed: 1,
+            preexisting: 2,
+            since: Some("main".to_owned()),
+            ..Report::default()
+        };
+        assert_eq!(
+            text(&nothing_new, false),
+            "korsai: no findings (1 suppressed, 2 not new since main)\n"
         );
     }
 
