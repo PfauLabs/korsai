@@ -193,6 +193,7 @@ impl Drop for CheckOut {
 
 /// Creates a directory that other users of the machine cannot look into.
 fn create_private(dir: &Path) -> io::Result<()> {
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix has a mode"))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
