@@ -456,7 +456,7 @@ fn since_explains_what_it_cannot_check() {
     assert!(
         error.starts_with(
             "korsai: --since: the workspace cannot be checked as it was then: cargo check failed"
-        ) && error.contains("--> src/main.rs:1:13")
+        ) && error.replace('\\', "/").contains("--> src/main.rs:1:13")
             && !error.contains("korsai-since"),
         "{error}"
     );
