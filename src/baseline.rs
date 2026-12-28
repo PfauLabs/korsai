@@ -97,6 +97,13 @@ pub fn write(path: &Path, diagnostics: &[Diagnostic]) -> Result<(), Error> {
         .map_err(|error| Error::io(format!("cannot write baseline {}", path.display()), error))
 }
 
+/// Removes the findings whose fingerprints are `known` from `diagnostics` and counts them.
+pub fn hide(diagnostics: &mut Vec<Diagnostic>, known: &BTreeSet<Fingerprint>) -> usize {
+    let before = diagnostics.len();
+    diagnostics.retain(|diagnostic| !known.contains(&fingerprint(diagnostic)));
+    before - diagnostics.len()
+}
+
 /// Reads the fingerprints recorded in `path`.
 ///
 /// # Errors

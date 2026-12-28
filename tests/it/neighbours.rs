@@ -10,11 +10,7 @@ use korsai::{Configuration, Report, Request, check, fix, parse};
 /// Writes a repository; `git` also makes it one for git.
 fn repository(name: &str, git: bool, files: &[(&str, &str)]) -> PathBuf {
     let root = super::scratch(name);
-    for (path, text) in files {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
+    super::write_files(&root, files);
     if git {
         let status = Command::new("git")
             .arg("init")

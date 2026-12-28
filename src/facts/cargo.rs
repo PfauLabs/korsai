@@ -151,7 +151,9 @@ impl CargoCheck<'_> {
             // which is the user's workspace.
             cmd.env("RUSTC_ICE", &self.target_dir);
         }
-        if std::env::var_os("CARGO_INCREMENTAL").is_none() && std::env::var_os("CI").is_some() {
+        if configuration.temporary
+            || (std::env::var_os("CARGO_INCREMENTAL").is_none() && std::env::var_os("CI").is_some())
+        {
             cmd.env("CARGO_INCREMENTAL", "0");
         }
         cmd

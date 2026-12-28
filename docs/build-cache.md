@@ -77,6 +77,14 @@ worktrees when it knows these facts:
   workspace file that the unit reads. The variables are not set in a `korsai check`.
 - The facts file is an output of the unit, next to its metadata.
 
+## The older state of `--since`
+
+`korsai check --since <revision>` checks a copy of an earlier commit in a temporary directory,
+with a `target/korsai` of its own. korsai copies the compiled dependencies of the workspace
+into it, with the times of the files, and Cargo finds them fresh. The run writes nothing into
+the `target/korsai` of the workspace. It compiles the members of the workspace again, without
+incremental state, and the dependencies that have another version in the older commit.
+
 ## Not changed
 
 - The target directory stays `target/korsai`. With another toolchain, no unit of a normal

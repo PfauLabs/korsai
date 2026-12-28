@@ -189,4 +189,4 @@ An entry of `facts` can also be an object:
 - `test`: `true` for a unit of a test target. korsai then matches a `--test` build to the crate with the same root file, and treats any other as an integration test. Units extracted with a `KORSAI_PLAN` do not need it.
 - `compiler_output`: a text file with the compiler's messages, printed when the facts file is empty because the crate did not compile.
 
-All reporting and filtering flags (`--profile`, `--only`, `--ignore`, `--baseline`, `--write-baseline`, `--format text|json|sarif`, `--color`) work identically.
+All reporting and filtering flags (`--profile`, `--only`, `--ignore`, `--baseline`, `--write-baseline`, `--format text|json|sarif`, `--color`) work identically. `--since` does not work here, because korsai would need Cargo to check the older state; use `--baseline`.

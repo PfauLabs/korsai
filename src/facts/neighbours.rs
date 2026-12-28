@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
+use super::revision::git;
 use crate::wire::canonicalize;
 
 #[derive(Debug, Default)]
@@ -116,9 +116,7 @@ impl Manifest {
 /// The `Cargo.toml` files of the repository, as git lists them: tracked and new ones, but not
 /// ignored ones. Without git, or when it ignores the workspace, those under `workspace_root`.
 fn manifests(workspace_root: &Path) -> Vec<PathBuf> {
-    let listed = Command::new("git")
-        .arg("-C")
-        .arg(workspace_root)
+    let listed = git(workspace_root)
         .args(["ls-files", "-z", "--cached", "--others"])
         .args(["--exclude-standard", "--"])
         .args([":(top)Cargo.toml", ":(top)*/Cargo.toml"])

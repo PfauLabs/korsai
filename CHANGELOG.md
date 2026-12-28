@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `korsai check --since origin/main` reports only the findings that a branch adds, also those in files that it did not touch. The GitHub Action has the input `since`, and JSON reports have the number `preexisting`.
+
 ## [0.22.0] - 2026-12-26
 
 ### Fixed

@@ -103,6 +103,7 @@ pub enum Error {
     Toolchain(String),
     Fix(String),
     Baseline(String),
+    Git(String),
 }
 
 impl Error {
@@ -159,6 +160,11 @@ impl Error {
     pub fn baseline(message: impl Into<String>) -> Self {
         Self::Baseline(message.into())
     }
+
+    #[must_use]
+    pub fn git(message: impl Into<String>) -> Self {
+        Self::Git(message.into())
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -169,7 +175,8 @@ impl std::fmt::Display for Error {
             | Self::Cargo(message)
             | Self::Toolchain(message)
             | Self::Fix(message)
-            | Self::Baseline(message) => f.write_str(message),
+            | Self::Baseline(message)
+            | Self::Git(message) => f.write_str(message),
             Self::Io { context, source } => write!(f, "{context}: {source}"),
             Self::Toml {
                 source_name,
@@ -194,7 +201,8 @@ impl std::error::Error for Error {
             | Self::Cargo(_)
             | Self::Toolchain(_)
             | Self::Fix(_)
-            | Self::Baseline(_) => None,
+            | Self::Baseline(_)
+            | Self::Git(_) => None,
         }
     }
 }

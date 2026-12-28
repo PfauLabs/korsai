@@ -273,13 +273,20 @@ The GitHub Action pulls the pinned release, runs `korsai check`, and posts findi
     # only: silent-error,duplicate-body
     # ignore: time-in-test
     # baseline: korsai-baseline.json     # fail only on new findings
+    # since: HEAD^                       # report only what the pull request adds; needs fetch-depth: 2
     # sarif: korsai.sarif                # upload with github/codeql-action/upload-sarif
     # fail-on-findings: false            # annotate PR without failing the step
 ```
 
 Put shared rule settings in `Cargo.toml` or `korsai.toml` to keep local runs and CI in sync.
 
-On an existing codebase, record current findings once to fail CI only on new ones. Baseline entries key on resolved symbols instead of line numbers, which prevents diff churn when lines shift above a finding:
+On an existing codebase, `--since` reports only what a branch adds. korsai checks the whole workspace twice, now and as it was when the branch left `origin/main`, so it also sees that a change in one file leaves code in another one unused:
+
+```bash
+korsai check . --since origin/main
+```
+
+In a pull request, use `since: HEAD^` with `fetch-depth: 2` in `actions/checkout`. Without git history, record current findings once to fail CI only on new ones. Baseline entries key on resolved symbols instead of line numbers, which prevents diff churn when lines shift above a finding:
 
 ```bash
 korsai check . --write-baseline korsai-baseline.json

@@ -66,6 +66,14 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+fn write_files(root: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}
+
 fn workspace(fixture: &str, variant: Option<&str>) -> PathBuf {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let scratch = scratch(fixture);
@@ -2567,6 +2575,7 @@ fn exclude_and_setup_target_options() {
 
 mod models;
 mod neighbours;
+mod since;
 mod ux;
 
 fn located(found: &[korsai::Diagnostic]) -> BTreeSet<(String, String, String)> {

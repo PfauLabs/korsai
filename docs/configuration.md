@@ -155,9 +155,41 @@ A few rules also accept the suppression on a declaration instead of at a call or
 - `panic-reachable-from-pub` and `unwrap-on-lookup` on an `impl Index<I> for T` block (covers both `index` and `IndexMut::index_mut`)
 - `unwired-code` and `inert-config-field` also honor `#[allow(dead_code, reason = "...")]`
 
+## Only new findings
+
+`--since` leaves out the findings that the workspace had before a branch or a change:
+
+```bash
+korsai check . --since origin/main   # what this branch adds
+korsai check . --since HEAD          # what the uncommitted changes add
+```
+
+korsai checks the whole workspace a second time as it was, in a temporary directory, and hides the findings of that run. A comparison of changed lines would miss code that a change somewhere else leaves unused. If there are no findings now, the second run is skipped.
+
+- The older state is the commit where `HEAD` left the history of the revision, so later commits on `origin/main` do not matter.
+- Both runs use the settings and model files of today. Turning a rule on brings no old findings.
+- A finding is known by the rule and the names of the code, as in a baseline. Renaming the code makes it new. So does a second binary with a `main` of its own in a package: korsai then puts the name of the binary into the names of its items.
+- The older state has to compile too, with the features and the `--target` of the command line.
+- Dependencies that the first run compiled are used again. The packages of the workspace, and dependencies in other versions, are compiled each time. The copy and its build output need space in the temporary directory; `TMPDIR` (`TMP` on Windows) moves it.
+- Files that git ignores, such as generated code, `Cargo.lock` or an embedded web page, are copied as they are today. Build output, `node_modules` and hidden directories other than `.cargo` are left out, and so are single files above 64 MiB. Files in Git LFS are pointers in the older state. Without a `Cargo.lock` in the older state, the versions of today are used.
+- A path dependency outside of the repository only works with an absolute path.
+
+In GitHub Actions, `actions/checkout` fetches a single commit. For a pull request, two are enough:
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 2
+- uses: PfauLabs/korsai@vX.Y.Z
+  with:
+    since: HEAD^
+```
+
+`--since` needs Cargo, so it does not work with `--facts-manifest` (Bazel and Buck2). Use a baseline there.
+
 ## Baselines
 
-To adopt korsai on an existing codebase without stopping ongoing work, record current findings once and fail CI only on new ones:
+A baseline does the same with a file in place of the git history. Record current findings once and fail CI only on new ones:
 
 ```bash
 korsai check . --write-baseline korsai-baseline.json
@@ -185,6 +217,7 @@ korsai check . --ignore long-file,wide-directory
 korsai check . --exclude legacy-crate --all-features
 korsai check . --no-default-features -F feature_a,feature_b
 korsai check . --target x86_64-unknown-linux-gnu
+korsai check . --since origin/main
 korsai check . --format json
 korsai check . --format sarif > korsai.sarif
 korsai check . --color always   # auto (default), always, never

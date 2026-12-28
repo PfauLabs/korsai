@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -200,9 +200,6 @@ struct ParsedRules {
 
 /// What to run and what to drop, resolved from the command line and the settings.
 pub struct Settings {
-    /// Directory holding the workspace's root `Cargo.toml`; diagnostic paths are
-    /// relative to it.
-    pub workspace: PathBuf,
     selected: BTreeSet<Lint>,
     options: RuleOptions,
     models: ModelsConfig,
@@ -229,15 +226,18 @@ impl Settings {
         workspace: &Path,
         members: &[WorkspaceMember],
     ) -> Result<Self, Error> {
-        let workspace = workspace.to_path_buf();
-        let (file, source) = read(&workspace)?;
+        let (file, source) = read(workspace)?;
         let ParsedRules {
             switches,
             options,
             scopes: mut rule_scopes,
         } = rule_tables(file.rules).map_err(|error| prefix_source(&source, error))?;
-        let models = parse_models(file.models, &file.disable_models)
+        let mut models = parse_models(file.models, &file.disable_models)
             .map_err(|error| prefix_source(&source, error))?;
+        // An earlier state of the workspace is checked with the model files of today.
+        for file in models.files.iter_mut().chain(&mut models.inline.files) {
+            *file = workspace.join(&*file).to_string_lossy().into_owned();
+        }
         let selected = select(
             configuration,
             file.only.as_deref(),
@@ -267,7 +267,7 @@ impl Settings {
             .map(|pattern| GlobPattern::new(&pattern))
             .collect();
         load_member_settings(
-            &workspace,
+            workspace,
             members,
             &mut exclude_paths,
             &mut exclude_packages,
@@ -275,7 +275,6 @@ impl Settings {
             &mut generated,
         )?;
         Ok(Self {
-            workspace,
             selected,
             options,
             models,

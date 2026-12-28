@@ -39,6 +39,9 @@ Rule selection:
   flags override it.
 
 Findings:
+  --since <revision>       report only what is new since the branch left
+                           <revision>, such as origin/main; HEAD is the last
+                           commit
   --baseline <file>        hide findings recorded in <file>, report new ones
   --write-baseline <file>  record the current findings in <file> and pass
   --format <format>        text (default), json or sarif
@@ -105,7 +108,7 @@ impl Color {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Configuration {
     pub root: PathBuf,
     pub target: Option<String>,
@@ -122,6 +125,10 @@ pub struct Configuration {
     pub ignored: Vec<Lint>,
     pub baseline: Option<PathBuf>,
     pub write_baseline: Option<PathBuf>,
+    /// The git revision whose findings are left out (`--since`).
+    pub since: Option<String>,
+    /// Whether the workspace is a copy that is deleted after the check.
+    pub temporary: bool,
     /// Pre-extracted facts manifest JSON (`--facts-manifest`); bypasses Cargo completely.
     pub facts_manifest: Option<PathBuf>,
 }
@@ -224,6 +231,18 @@ where
     }
     if matches!(command, Some(Command::Fix(_))) && configuration.write_baseline.is_some() {
         return Err(Error::cli("`korsai fix` does not write a baseline"));
+    }
+    if configuration.since.is_some() {
+        if matches!(command, Some(Command::Fix(_))) || configuration.write_baseline.is_some() {
+            return Err(Error::cli(
+                "`--since` only works with `korsai check` that reports findings",
+            ));
+        }
+        if configuration.facts_manifest.is_some() {
+            return Err(Error::cli(
+                "`--since` cannot be used with `--facts-manifest`: korsai needs Cargo to check the older state; use `--baseline`",
+            ));
+        }
     }
     if configuration.facts_manifest.is_some() {
         if matches!(command, Some(Command::Fix(_))) {
@@ -354,6 +373,7 @@ enum LongOption {
     Only,
     Baseline,
     WriteBaseline,
+    Since,
     AllFeatures,
     NoDefaultFeatures,
     Features,
@@ -372,6 +392,7 @@ impl LongOption {
             "only" => Ok(Self::Only),
             "baseline" => Ok(Self::Baseline),
             "write-baseline" => Ok(Self::WriteBaseline),
+            "since" => Ok(Self::Since),
             "all-features" => Ok(Self::AllFeatures),
             "no-default-features" => Ok(Self::NoDefaultFeatures),
             "features" => Ok(Self::Features),
@@ -391,6 +412,7 @@ impl LongOption {
             Self::Only => "only",
             Self::Baseline => "baseline",
             Self::WriteBaseline => "write-baseline",
+            Self::Since => "since",
             Self::AllFeatures => "all-features",
             Self::NoDefaultFeatures => "no-default-features",
             Self::Features => "features",
@@ -434,6 +456,13 @@ fn apply_long_option(
         }
         LongOption::WriteBaseline => {
             configuration.write_baseline = Some(take_path(parser)?);
+        }
+        LongOption::Since => {
+            let revision = take_string(parser)?;
+            if revision.is_empty() {
+                return Err(Error::cli("--since needs a value"));
+            }
+            configuration.since = Some(revision);
         }
         LongOption::AllFeatures => {
             reject_inline_value(option.name(), parser)?;

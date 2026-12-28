@@ -9,7 +9,6 @@ mod semver;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
 
 use crate::diagnostic::Error;
 use schema::{ActiveModels, ModelFile, ModelsConfig};
@@ -22,7 +21,8 @@ pub fn normalize_crate_name(name: &str) -> String {
 }
 
 /// Resolves all active built-in presets, user model files, and inline `[models]` rules into a
-/// single deterministic [`ActiveModels`] table.
+/// single deterministic [`ActiveModels`] table. Relative paths of model files count from the
+/// current directory; the settings give absolute ones.
 ///
 /// # Errors
 ///
@@ -31,7 +31,6 @@ pub fn normalize_crate_name(name: &str) -> String {
 pub fn resolve(
     resolved_crates: &BTreeMap<String, BTreeSet<String>>,
     config: &ModelsConfig,
-    workspace_root: &Path,
 ) -> Result<ActiveModels, Error> {
     let parsed_crates = parse_resolved_versions(resolved_crates);
     let mut active = ActiveModels::default();
@@ -54,23 +53,13 @@ pub fn resolve(
     }
 
     let mut seen_files = BTreeSet::new();
-    for rel in config.files.iter().chain(&config.inline.files) {
-        if !seen_files.insert(rel.as_str()) {
+    for path in config.files.iter().chain(&config.inline.files) {
+        if !seen_files.insert(path.as_str()) {
             continue;
         }
-        let path = if Path::new(rel).is_absolute() {
-            Path::new(rel).to_path_buf()
-        } else {
-            workspace_root.join(rel)
-        };
-        let text = fs::read_to_string(&path).map_err(|error| {
-            Error::io(
-                format!("cannot read model file `{}`", path.display()),
-                error,
-            )
-        })?;
-        let source = path.display().to_string();
-        let file = parse_model_file(&source, &text)?;
+        let text = fs::read_to_string(path)
+            .map_err(|error| Error::io(format!("cannot read model file `{path}`"), error))?;
+        let file = parse_model_file(path, &text)?;
         apply_model_file(&file, &parsed_crates, None, &mut active);
     }
 
@@ -195,9 +184,8 @@ mod tests {
     #[test]
     fn hmac_activates_only_in_supported_semver_range() {
         let config = ModelsConfig::default();
-        let dir = Path::new(".");
 
-        let matched = resolve(&resolved(&[("hmac", "0.12.1")]), &config, dir).unwrap();
+        let matched = resolve(&resolved(&[("hmac", "0.12.1")]), &config).unwrap();
         assert!(
             matched
                 .panics
@@ -205,10 +193,10 @@ mod tests {
                 .contains("hmac::Hmac::new_from_slice")
         );
 
-        let too_new = resolve(&resolved(&[("hmac", "0.13.0")]), &config, dir).unwrap();
+        let too_new = resolve(&resolved(&[("hmac", "0.13.0")]), &config).unwrap();
         assert!(too_new.panics.infallible.is_empty());
 
-        let too_old = resolve(&resolved(&[("hmac", "0.10.1")]), &config, dir).unwrap();
+        let too_old = resolve(&resolved(&[("hmac", "0.10.1")]), &config).unwrap();
         assert!(too_old.panics.infallible.is_empty());
     }
 
@@ -223,7 +211,7 @@ mod tests {
             ("tokio", "1.40.0"),
             ("tokio-util", "0.7.12"),
         ]);
-        let active = resolve(&crates, &config, Path::new(".")).unwrap();
+        let active = resolve(&crates, &config).unwrap();
         assert!(active.panics.infallible.is_empty());
         assert!(active.time_in_test.sleep.contains("tokio::time::sleep"));
         assert!(
@@ -282,7 +270,7 @@ infallible = ["bar::ok"]
             files: vec!["does-not-exist-model.toml".to_owned()],
             ..ModelsConfig::default()
         };
-        let err = resolve(&BTreeMap::new(), &config, Path::new(".")).unwrap_err();
+        let err = resolve(&BTreeMap::new(), &config).unwrap_err();
         assert!(err.to_string().contains("cannot read model file"), "{err}");
     }
 }
