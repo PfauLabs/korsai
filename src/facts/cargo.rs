@@ -12,7 +12,7 @@ use crate::BUG_REPORT_URL;
 use crate::config::Configuration;
 use crate::diagnostic::Error;
 use crate::models::normalize_crate_name;
-use crate::units::DRIVER_VARIABLE;
+use crate::units::{self, DRIVER_VARIABLE};
 use crate::wire::{
     CrateFacts, EditedSources, Role, StableHash, TargetInfo, WIRE_VERSION, WorkspacePlan,
     edit_variable, facts_file_name, unit_dir,
@@ -37,6 +37,7 @@ pub(super) struct CargoCheck<'a> {
     pub(super) plan_hash: String,
     pub(super) models_path: PathBuf,
     pub(super) models_hash: String,
+    pub(super) macros_path: PathBuf,
     pub(super) driver_stamp: String,
     pub(super) lockfile: PathBuf,
     /// Text the driver reads in place of workspace files, and the file that holds it.
@@ -55,6 +56,13 @@ impl CargoCheck<'_> {
         plan: &WorkspacePlan,
         members: &HashMap<String, String>,
     ) -> Result<Compiled, Error> {
+        let kept = units_dir(&self.target_dir);
+        units::drop_outdated(&kept, &self.workspace_root).map_err(|e| {
+            Error::io(
+                format!("failed to remove stale output in `{}`", kept.display()),
+                e,
+            )
+        })?;
         let build = self.run()?;
         let units = build.units(
             plan,
@@ -135,6 +143,7 @@ impl CargoCheck<'_> {
             .env("KORSAI_PLAN_HASH", &self.plan_hash)
             .env("KORSAI_MODELS", &self.models_path)
             .env("KORSAI_MODELS_HASH", &self.models_hash)
+            .env(units::macros::VARIABLE, &self.macros_path)
             .env("KORSAI_DRIVER_STAMP", &self.driver_stamp)
             .env("KORSAI_RUNTIME_SYSROOT", &self.sysroot)
             .env("CARGO_TERM_COLOR", "never");
@@ -1068,6 +1077,7 @@ mod tests {
             target_dir: PathBuf::from("/ws/target/korsai"),
             plan_path: PathBuf::from("/ws/target/korsai/plan.json"),
             plan_hash: String::new(),
+            macros_path: PathBuf::new(),
             models_path: PathBuf::from("/ws/target/korsai/models.json"),
             models_hash: String::new(),
             driver_stamp: String::new(),

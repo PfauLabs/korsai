@@ -9,6 +9,7 @@
 //! A record that is wrong hides a finding, so whatever cannot be told for certain means no record.
 
 pub mod invocation;
+pub mod macros;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -110,7 +111,16 @@ struct Record {
     externs: Vec<Extern>,
     /// The other compiled crates that the dep-info lists, which `-Zbinary-dep-depinfo` asks for.
     loaded: Vec<Extern>,
+    /// The crates of the procedural macros that the unit loaded.
+    macros: Vec<String>,
+    /// Files that would be read, or make a module ambiguous, if they were there.
+    absent: Vec<PathBuf>,
+    /// Cleared when something that this record cannot tell may have been read. The interface is
+    /// still right then.
+    is_complete: bool,
     interface: Option<String>,
+    /// Where Cargo expects the metadata.
+    output: PathBuf,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -123,6 +133,16 @@ struct Source {
 struct Extern {
     path: PathBuf,
     file: Identity,
+    /// The content of a dynamic library: Cargo links a procedural macro again when anything in the
+    /// plan changes, and gets the same bytes.
+    digest: Option<u64>,
+}
+
+/// The digest of a dynamic library, kept beside it, since many units load the same one.
+#[derive(Serialize, Deserialize)]
+struct Digest {
+    file: Identity,
+    digest: u64,
 }
 
 /// Tells that a file is the very one seen before. The compiled crates below a unit are too large
@@ -138,6 +158,8 @@ struct Identity {
 /// What a compilation tells about the crate it compiled.
 pub struct Compiled {
     pub crates: BTreeSet<String>,
+    /// The procedural macros that it loaded: the name of the crate and the library.
+    pub macros: Vec<(String, PathBuf)>,
     pub interface: Option<String>,
     /// The kept metadata still describes the crate, and rustc wrote none.
     pub same_interface: bool,
@@ -244,10 +266,13 @@ impl Unit {
     }
 
     fn holds(&self, record: &Record) -> bool {
-        record
-            .variables
-            .iter()
-            .all(|(name, value)| std::env::var(name).ok() == *value)
+        record.is_complete
+            && are_pure(&record.macros)
+            && !record.absent.iter().any(|path| path.exists())
+            && record
+                .variables
+                .iter()
+                .all(|(name, value)| std::env::var(name).ok() == *value)
             && record.externs.len() == self.externs.len()
             && record
                 .externs
@@ -282,20 +307,34 @@ impl Unit {
         let dep_info = DepInfo::parse(&fs::read_to_string(&self.dep_info).ok()?)?;
         let mut paths = dep_info.sources;
         // Macros read the manifests without telling rustc, for one to find how a crate is named.
-        if let Some(package) = std::env::var_os("CARGO_MANIFEST_DIR") {
-            paths.insert(Path::new(&package).join("Cargo.toml"));
-        }
+        let package = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+        let published = package.as_ref().map(|dir| dir.join("Cargo.toml.orig"));
+        paths.extend(package.map(|dir| dir.join("Cargo.toml")));
         let workspace = PathBuf::from("Cargo.toml");
         if workspace.is_file() {
             paths.insert(workspace);
         }
+        let absent: Vec<PathBuf> = paths
+            .iter()
+            .filter_map(|path| other_module(path))
+            .chain(published)
+            .collect();
+        // Another file for a module that was not there when the compiler looked.
+        let is_ambiguous = absent
+            .iter()
+            .any(|path| path.exists() && !paths.contains(path));
+        let mut is_complete = !is_ambiguous;
         let mut sources = Vec::with_capacity(paths.len());
-        let mut loaded = Vec::new();
+        let (macros, libraries): (Vec<_>, Vec<_>) = compiled.macros.into_iter().unzip();
+        let mut loaded = libraries
+            .into_iter()
+            .map(Extern::new)
+            .collect::<Option<Vec<_>>>()?;
         for path in paths {
             let is_searched = path.parent().is_some_and(|dir| self.searched.contains(dir));
             // Cargo starts the unit as soon as the crates below it are written.
             if !(is_compiled(&path) && is_searched || self.is_settled(&path)) {
-                return None;
+                is_complete = false;
             }
             if is_compiled(&path) {
                 loaded.push(Extern::new(path)?);
@@ -322,7 +361,11 @@ impl Unit {
             sources,
             externs,
             loaded,
+            macros,
+            absent: absent.into_iter().filter(|path| !path.exists()).collect(),
+            is_complete,
             interface: compiled.interface,
+            output: self.metadata.clone(),
         })
     }
 
@@ -334,11 +377,7 @@ impl Unit {
         }
         link(&self.facts, &self.kept.join(FACTS))?;
         fs::copy(&self.dep_info, self.kept.join(DEP_INFO))?;
-        let temporary = self
-            .kept
-            .join(format!("{RECORD}.{}.tmp", std::process::id()));
-        fs::write(&temporary, serde_json::to_vec(record)?)?;
-        fs::rename(&temporary, self.kept.join(RECORD))
+        replace(&self.kept.join(RECORD), &serde_json::to_vec(record)?)
     }
 
     /// Whether the file has the content that the compiler read: it was last written before this
@@ -363,7 +402,13 @@ impl Unit {
     /// Hashes the part of the plan that the driver uses for this unit: its own targets and
     /// package, and the packages of the crates it loads.
     fn plan(&self, crates: &BTreeSet<String>) -> Option<u64> {
-        let plan: WorkspacePlan = serde_json::from_slice(&fs::read(&self.plan).ok()?).ok()?;
+        let bytes = fs::read(&self.plan).ok()?;
+        // Another korsai in the same workspace may have written its own plan.
+        let hash = format!("{:016x}", StableHash::new().bytes(&bytes).finish());
+        if plan_hash()? != hash {
+            return None;
+        }
+        let plan: WorkspacePlan = serde_json::from_slice(&bytes).ok()?;
         let named = |path: &Path| -> Vec<&TargetInfo> {
             plan.targets
                 .iter()
@@ -401,11 +446,39 @@ impl Unit {
 impl Extern {
     fn new(path: PathBuf) -> Option<Self> {
         let file = Identity::of(&path)?;
-        Some(Self { path, file })
+        let digest = if is_dynamic(&path) {
+            Some(Digest::of(&path)?)
+        } else {
+            None
+        };
+        Some(Self { path, file, digest })
     }
 
     fn holds(&self) -> bool {
         Identity::of(&self.path).is_some_and(|file| file == self.file)
+            || self.digest.is_some() && Digest::of(&self.path) == self.digest
+    }
+}
+
+impl Digest {
+    fn of(library: &Path) -> Option<u64> {
+        let file = Identity::of(library)?;
+        let mut kept = library.as_os_str().to_owned();
+        kept.push(".digest");
+        let kept = Path::new(&kept);
+        let known: Option<Self> = fs::read(kept)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if let Some(known) = known
+            && known.file == file
+        {
+            return Some(known.digest);
+        }
+        let digest = hash_file(library).ok()?;
+        let bytes = serde_json::to_vec(&Self { file, digest }).ok()?;
+        // korsai-ignore[silent-error]: the next unit reads the library again
+        let _ = replace(kept, &bytes);
+        Some(digest)
     }
 }
 
@@ -496,9 +569,17 @@ fn named_paths(args: &[String], flag: &str) -> Vec<PathBuf> {
 }
 
 fn is_compiled(path: &Path) -> bool {
+    is_dynamic(path) || has_extension(path, &["rmeta", "rlib"])
+}
+
+fn is_dynamic(path: &Path) -> bool {
+    has_extension(path, &["so", "dylib", "dll"])
+}
+
+fn has_extension(path: &Path, any: &[&str]) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| matches!(extension, "rmeta" | "rlib" | "so" | "dylib" | "dll"))
+        .is_some_and(|extension| any.contains(&extension))
 }
 
 fn plan_hash() -> Option<String> {
@@ -583,6 +664,79 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
 fn link(from: &Path, to: &Path) -> io::Result<()> {
     remove(to)?;
     fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(drop))
+}
+
+/// Writes a file that is there as a whole or not at all.
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let new = beside(path);
+    fs::write(&new, bytes)?;
+    fs::rename(&new, path)
+}
+
+fn beside(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{}.tmp", std::process::id()));
+    PathBuf::from(name)
+}
+
+/// The other place that rustc looks for the module at `path`: a module with two is an error.
+fn other_module(path: &Path) -> Option<PathBuf> {
+    if path.extension()? != "rs" {
+        return None;
+    }
+    if path.file_name()? == "mod.rs" {
+        Some(path.parent()?.with_extension("rs"))
+    } else {
+        Some(path.with_extension("").join("mod.rs"))
+    }
+}
+
+/// Whether all of these macros give the same output for the same call, see [`macros`].
+fn are_pure(loaded: &[String]) -> bool {
+    if loaded.is_empty() {
+        return true;
+    }
+    let pure: BTreeSet<String> = std::env::var_os(macros::VARIABLE)
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    loaded.iter().all(|name| pure.contains(name))
+}
+
+/// Removes the metadata of each unit in `units`, which has the kept units, that Cargo would take
+/// for current and that is not: a second file for one of its modules has appeared. Returns whether it removed any.
+///
+/// # Errors
+///
+/// Returns an error when an output cannot be removed.
+pub fn drop_outdated(units: &Path, root: &Path) -> io::Result<bool> {
+    let kept = directories(units)?;
+    let dropped = crate::parallel_map(&kept, |unit| -> io::Result<bool> {
+        let Some(record) = fs::read(unit.join(RECORD))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+        else {
+            return Ok(false);
+        };
+        let is_outdated = record.absent.iter().any(|path| root.join(path).exists());
+        if is_outdated {
+            remove(&unit.join(RECORD))?;
+            remove(&record.output)?;
+            return Ok(true);
+        }
+        Ok(false)
+    });
+    dropped
+        .into_iter()
+        .try_fold(false, |any, dropped| Ok(any | dropped?))
+}
+
+fn directories(units: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::read_dir(units) {
+        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
 }
 
 fn remove(path: &Path) -> io::Result<()> {

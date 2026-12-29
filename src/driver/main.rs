@@ -179,6 +179,7 @@ impl Callbacks for ExtractCallbacks {
                 .iter()
                 .map(|&krate| tcx.crate_name(krate).to_string())
                 .collect(),
+            macros: loaded_macros(tcx),
             interface,
             same_interface,
         });
@@ -188,6 +189,19 @@ impl Callbacks for ExtractCallbacks {
             Compilation::Continue
         }
     }
+}
+
+/// The procedural macros that the compiler loaded for this crate. A dynamic library that is not
+/// one counts as one, except the standard library.
+fn loaded_macros(tcx: TyCtxt<'_>) -> Vec<(String, PathBuf)> {
+    let sysroot = tcx.sess.opts.sysroot.path();
+    tcx.crates(())
+        .iter()
+        .filter_map(|&krate| {
+            let library = tcx.used_crate_source(krate).dylib.clone()?;
+            (!library.starts_with(sysroot)).then(|| (tcx.crate_name(krate).to_string(), library))
+        })
+        .collect()
 }
 
 impl ExtractCallbacks {
