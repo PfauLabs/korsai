@@ -182,7 +182,12 @@ impl CargoCheck<'_> {
         if let Some(stdout) = child.stdout.take() {
             for line in BufReader::new(stdout).lines() {
                 match line {
-                    Ok(line) => build.record(&line, &mut progress),
+                    Ok(line) => {
+                        build.record(&line, &mut progress);
+                        if build.finished {
+                            break;
+                        }
+                    }
                     Err(error) => {
                         read_error = Some(error);
                         break;
@@ -191,6 +196,14 @@ impl CargoCheck<'_> {
             }
         }
         progress.finish();
+        if build.finished && read_error.is_none() {
+            // Every unit is compiled and recorded. What Cargo does next, writing a `.d` file for
+            // each target, reads the dep-info of all the units below each of them, which takes
+            // seconds in a large workspace, and nothing reads those files.
+            child
+                .kill()
+                .map_err(|e| Error::io("failed to stop cargo check", e))?;
+        }
         let status = child
             .wait()
             .map_err(|e| Error::io("failed to wait for cargo check", e))?;
@@ -201,7 +214,7 @@ impl CargoCheck<'_> {
         if let Some(error) = read_error {
             return Err(Error::io("failed to read cargo output", error));
         }
-        build.success = status.success();
+        build.success = build.finished || status.success();
         Ok(build)
     }
 }
@@ -218,6 +231,8 @@ struct CargoMessage {
     #[serde(default)]
     filenames: Vec<PathBuf>,
     message: Option<RustcDiagnostic>,
+    #[serde(default)]
+    success: bool,
 }
 
 #[derive(Deserialize)]
@@ -266,6 +281,8 @@ struct CompileError {
 #[derive(Default)]
 struct Build {
     success: bool,
+    /// Cargo said that it compiled everything.
+    finished: bool,
     artifacts: Vec<Artifact>,
     errors: Vec<CompileError>,
     stderr: String,
@@ -311,6 +328,7 @@ impl Build {
                     missing_std,
                 });
             }
+            "build-finished" => self.finished = message.success,
             _ => {}
         }
     }
