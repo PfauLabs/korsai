@@ -215,7 +215,9 @@ pub fn scan(root: &Path, cfg: &Cfg, packages: &mut Packages) -> Result<Vec<Hidde
     for file in files {
         let text = read(&file)?;
         for region in regions(&text, &judge) {
-            for (path, whole) in module_files(&file, &region.modules, TestModules::Follow, read)? {
+            for (path, whole) in
+                module_files((&file, &text), &region.modules, TestModules::Follow, read)?
+            {
                 let (package, manifest) = packages.owner(&path);
                 hidden.push(Hidden {
                     file: path,

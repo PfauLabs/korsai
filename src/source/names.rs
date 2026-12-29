@@ -81,15 +81,23 @@ fn collect(text: &str, names: &mut BTreeSet<NameUse>) {
     let clean = code_only(text);
     let tokens = tokens(&clean);
     let mut in_standard = false;
-    // The locals of a function, from the end of the `let` on.
-    let mut locals: BTreeSet<&str> = BTreeSet::new();
-    let mut bound: BTreeSet<&str> = BTreeSet::new();
+    // Each local with the depth of its block, and whether its `let` has ended.
+    let mut locals: Vec<(&str, usize, bool)> = Vec::new();
+    let mut depth = 0usize;
     for (at, &token) in tokens.iter().enumerate() {
         let before = |back: usize| at.checked_sub(back).and_then(|at| tokens.get(at)).copied();
         let after = tokens.get(at + 1).copied();
         match token {
-            "fn" => locals.clear(),
-            ";" => locals.append(&mut bound),
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                depth = depth.saturating_sub(1);
+                locals.retain(|&(_, at, _)| at <= depth);
+            }
+            ";" => {
+                for (_, at, ended) in &mut locals {
+                    *ended |= *at == depth;
+                }
+            }
             _ => {}
         }
         if !is_name(token) {
@@ -100,7 +108,7 @@ fn collect(text: &str, names: &mut BTreeSet<NameUse>) {
         }
         // Not the `Some` of `let Some(name)`.
         if matches!(before(1), Some("let" | "mut")) && matches!(after, Some("=" | ":" | ";")) {
-            bound.insert(token);
+            locals.push((token, depth, false));
             continue;
         }
         // `name: value` is a field, a parameter or a binding.
@@ -116,7 +124,12 @@ fn collect(text: &str, names: &mut BTreeSet<NameUse>) {
                 Some(">") => NameUse::InType(name),
                 _ => NameUse::Bare(name),
             },
-            _ if locals.contains(token) => continue,
+            _ if locals
+                .iter()
+                .any(|&(local, _, ended)| ended && local == token) =>
+            {
+                continue;
+            }
             _ => NameUse::Bare(name),
         });
     }

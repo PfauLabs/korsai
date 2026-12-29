@@ -75,10 +75,16 @@ impl<'tcx> Collector<'tcx> for Offloads {
 
     /// `let work = work;`, which is also how the body of an `async fn` takes its parameters.
     fn stmt(&mut self, cx: &mut Cx<'_, 'tcx>, stmt: &'tcx Stmt<'tcx>) {
-        // An item in a closure can run outside it; what it blocks is not told apart by place.
+        // An item in a closure can run outside it.
         if matches!(stmt.kind, StmtKind::Item(_)) {
-            for (at, _) in cx.tcx.hir_parent_iter(stmt.hir_id) {
-                self.handed.retain(|(closure, _)| *closure != at);
+            for around in cx.tcx.hir_parent_id_iter(stmt.hir_id) {
+                for (code, handed) in &mut self.handed {
+                    if *code == around
+                        && let Some(item) = cx.position(stmt.span)
+                    {
+                        handed.items.push(((item.line, item.column), item.end));
+                    }
+                }
             }
         }
         if let StmtKind::Let(local) = stmt.kind
@@ -179,6 +185,7 @@ impl Offloads {
                 file: site.file,
                 start: (site.line, site.column),
                 end: site.end,
+                items: Vec::new(),
                 callee: callee.clone(),
                 index,
             };

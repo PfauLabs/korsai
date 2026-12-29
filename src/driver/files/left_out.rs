@@ -46,7 +46,7 @@ pub fn names(tcx: TyCtxt<'_>, paths: &FilePathCache) -> BTreeSet<NameUse> {
                 paths.track_unloaded(tcx, path);
                 Ok(paths.text(path).unwrap_or_default().into_owned())
             };
-            let Ok(files) = module_files(&path, &region.modules, TestModules::Skip, read);
+            let Ok(files) = module_files((&path, text), &region.modules, TestModules::Skip, read);
             for (_, text) in files {
                 names.extend(production_names(&text));
             }

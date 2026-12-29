@@ -658,6 +658,9 @@ pub struct RawHandedCode {
     pub start: (u32, u32),
     /// The last line and the 1-based column after it.
     pub end: (u32, u32),
+    /// Where the items declared in it start and end: they can run elsewhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<((u32, u32), (u32, u32))>,
     pub callee: CanonicalKey,
     /// The position of the parameter it is for, `self` included.
     pub index: u32,

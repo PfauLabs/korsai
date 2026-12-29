@@ -717,13 +717,17 @@ mod tests {
             "fn pick() { cfg_select! { unix => { third() } _ => { fourth() } } }\n",
             "fn local() { let fifth = fifth; register(fifth); }\n",
             "fn shadow() { let gone = 1; gone.max(2); }\n",
+            "fn nested() { let sixth = { let n = 1; sixth }; register(sixth); }\n",
+            "fn block() { { let seventh = 1; } seventh(); }\n",
             "fn pattern() { let Pair(a, b) = pair; }\n",
             "#[tokio::test(flavor = \"multi_thread\")]\nasync fn t() { only_in_tests(); }\n",
             "#[test]\n#[should_panic]\nfn u() { only_in_tests(); }\n",
         );
         let names = production_names(text);
         let has = |name: &str| names.contains(&NameUse::Bare(name.to_owned()));
-        for name in ["first", "second", "third", "fourth", "fifth", "Pair"] {
+        for name in [
+            "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "Pair",
+        ] {
             assert!(has(name), "{name}");
         }
         assert!(!has("only_in_tests") && !has("gone"));

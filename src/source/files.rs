@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::scan::{code_chars, string_literal_len};
@@ -84,6 +85,15 @@ impl Loaded {
         })
     }
 
+    /// The files of `modules`, but for those declared in the stretches `skipped`.
+    fn children(&self, modules: &[ModuleFile], skipped: &[Range<usize>]) -> Vec<Self> {
+        modules
+            .iter()
+            .filter(|module| !skipped.iter().any(|skipped| skipped.contains(&module.at)))
+            .filter_map(|module| self.child(module))
+            .collect()
+    }
+
     fn child(&self, module: &ModuleFile) -> Option<Self> {
         let below = |dir: &Path| {
             module
@@ -114,14 +124,14 @@ impl Loaded {
     }
 }
 
-/// The files of `modules`, which `file` declares, and of the modules below them, each with its
+/// The files of `modules`, which `file` with its `text` declares, and of the modules below them, each with its
 /// text.
 ///
 /// # Errors
 ///
 /// Returns the first error of `read`.
 pub fn module_files<E>(
-    file: &Path,
+    (file, text): (&Path, &str),
     modules: &[ModuleFile],
     tests: TestModules,
     mut read: impl FnMut(&Path) -> Result<String, E>,
@@ -129,27 +139,19 @@ pub fn module_files<E>(
     let Some(file) = Loaded::known(file) else {
         return Ok(Vec::new());
     };
+    let skipped = |text: &str| match tests {
+        TestModules::Follow => Vec::new(),
+        TestModules::Skip => test_stretches(text),
+    };
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut open: Vec<Loaded> = modules
-        .iter()
-        .filter_map(|module| file.child(module))
-        .collect();
+    let mut open = file.children(modules, &skipped(text));
     while let Some(next) = open.pop() {
         if !seen.insert(next.path.clone()) {
             continue;
         }
         let text = read(&next.path)?;
-        let skipped = match tests {
-            TestModules::Follow => Vec::new(),
-            TestModules::Skip => test_stretches(&text),
-        };
-        open.extend(
-            declarations(&text)
-                .iter()
-                .filter(|module| !skipped.iter().any(|tests| tests.contains(&module.at)))
-                .filter_map(|module| next.child(module)),
-        );
+        open.extend(next.children(&declarations(&text), &skipped(&text)));
         found.push((next.path, text));
     }
     found.sort();

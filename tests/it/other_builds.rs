@@ -62,6 +62,9 @@ mod outer {
         fn beside_production_code() {}
     }
 
+    #[cfg(test)]
+    mod checks;
+
     fn run() {
         crate::beside_a_test();
     }
@@ -182,6 +185,10 @@ fn an_item_that_another_build_uses_is_not_unwired() {
             (
                 "src/outer/inner.rs",
                 "fn run() {\n    crate::in_an_inline_module();\n}\n",
+            ),
+            (
+                "src/outer/checks.rs",
+                "fn helper() {\n    crate::dead_outside_tests();\n}\n",
             ),
             ("src/deep/imp.rs", "mod below;\n"),
             (

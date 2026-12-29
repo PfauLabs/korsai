@@ -132,6 +132,14 @@ pub async fn a_future() {
     pool::drive(Box::pin(async { drop(std::fs::read("users.txt")) }));
 }
 
+pub async fn beside_an_item(pool: &Pool) {
+    pool.run(true, || {
+        fn helper() {}
+        helper();
+        drop(std::fs::read("users.txt"));
+    });
+}
+
 pub async fn bad_inline() {
     pool::inline(|| drop(std::fs::read("users.txt")));
 }
