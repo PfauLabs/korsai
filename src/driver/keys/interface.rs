@@ -309,9 +309,6 @@ fn evaluated(
     }
     def.stable_hash(state, hasher);
     bodies.stable_hash(state, hasher);
-    if is_coroutine(tcx, def) {
-        tcx.mir_coroutine_witnesses(def).stable_hash(state, hasher);
-    }
 }
 
 fn is_coroutine(tcx: TyCtxt<'_>, def: LocalDefId) -> bool {
