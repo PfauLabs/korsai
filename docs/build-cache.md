@@ -93,7 +93,7 @@ was made from:
 - the variables that the dep-info lists, and `KORSAI_DRIVER_STAMP` and `KORSAI_MODELS_HASH`
 - the content of each file that the dep-info lists, and of the manifests of the package and the
   workspace
-- the content of each `--extern` file
+- the identity of each `--extern` file: its size, its time and its inode
 - the part of the plan that the driver uses for the unit: its targets, its package and the
   packages of the crates that it loads
 - the time of the last run of the build script, when the package has one
@@ -114,13 +114,21 @@ the crate and has no attribute.
 
 When the facts change and the interface does not, the driver writes the new facts and puts the
 old metadata back. rustc then stops before it writes metadata. The records of the dependents
-hold, because the content of their `--extern` file did not change.
+hold, because their `--extern` file is still the same file.
 
 The driver writes no record when an input is newer than the start of the compilation. It does
 not use the cache for `korsai fix` and for the older state of `--since`.
 
 The outputs are hard links to the files of Cargo, so the cache needs almost no more space. Each
 unit has one record, the last one.
+
+## The findings of the last run
+
+The rules read only the facts, the settings and the data of `cargo metadata`. `korsai` keeps the
+findings of the last full run in `target/korsai/findings.json`, with a hash of this input and of
+the `korsai` executable. When the hash is the same, `korsai` does not parse the facts and does
+not run the rules. It always applies the suppressions, the excluded paths and the baseline
+again, because these read other files. A run in which a package did not compile keeps nothing.
 
 ## The older state of `--since`
 

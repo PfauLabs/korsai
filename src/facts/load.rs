@@ -5,7 +5,7 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use super::cargo::{BuildFailure, CargoCheck, toml_string};
+use super::cargo::{BuildFailure, CargoCheck, Compiled, toml_string};
 use super::neighbours::{self, Neighbours};
 use super::toolchain::{HOST, cargo_path, find_driver, resolve_sysroot, tool_path};
 use crate::BUG_REPORT_URL;
@@ -87,7 +87,7 @@ pub(super) struct LoadedWorkspace {
     pub(super) packages: WorkspacePackages,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct WorkspacePackages {
     pub(super) publishable_packages: BTreeSet<String>,
     /// Publishable libraries that a registry would accept: `publish` names a registry, or the
@@ -206,12 +206,12 @@ pub(super) fn locate(configuration: &Configuration) -> Result<CargoLocated, Erro
     })
 }
 
-pub(super) fn load(
+pub(super) fn compile<'a>(
     located: CargoLocated,
-    configuration: &Configuration,
+    configuration: &'a Configuration,
     models_config: &ModelsConfig,
-    edits: &EditedSources,
-) -> Result<LoadedWorkspace, Error> {
+    edits: &'a EditedSources,
+) -> Result<CompiledCargo<'a>, Error> {
     let CargoLocated {
         sysroot,
         cargo_bin,
@@ -289,36 +289,77 @@ pub(super) fn load(
         configuration,
     };
 
-    let mut found = check.facts(&plan, &members)?;
-    if !found.stale.is_empty() {
-        // A fresh unit without valid facts (deleted facts dir, facts from another
-        // wire version): drop its outputs so Cargo runs the driver on it again.
-        for unit in &found.stale {
-            unit.invalidate(&check.target_dir)?;
+    let packages = WorkspacePackages {
+        publishable_packages,
+        registry_packages,
+        dev_only_packages,
+        build_only_packages,
+        has_binary_target,
+        uncompiled_bin_packages: BTreeSet::new(),
+        dependencies,
+    };
+    let compiled = check.compile(&plan, &members)?;
+    Ok(CompiledCargo {
+        check,
+        plan,
+        members,
+        packages,
+        feature_gated_bins,
+        compiled,
+    })
+}
+
+/// A workspace that Cargo compiled, with what it takes to compile a part of it again.
+pub(super) struct CompiledCargo<'a> {
+    check: CargoCheck<'a>,
+    plan: WorkspacePlan,
+    members: HashMap<String, String>,
+    /// Without the binaries that did not compile, which follow from the facts.
+    packages: WorkspacePackages,
+    feature_gated_bins: Vec<(String, String)>,
+    compiled: Compiled,
+}
+
+impl CompiledCargo<'_> {
+    /// Hashes the facts and the packages; `None` when some units did not compile.
+    pub(super) fn input(&self) -> Option<u64> {
+        let packages = format!("{:?} {:?}", self.packages, self.feature_gated_bins);
+        self.compiled
+            .hash()
+            .map(|hash| hash.field(packages.as_bytes()).finish())
+    }
+
+    /// Parses the facts, and gives them with the hash of the input that they are of.
+    pub(super) fn load(mut self) -> Result<(LoadedWorkspace, Option<u64>), Error> {
+        let mut input = self.input();
+        let mut found = self.compiled.parse();
+        if !found.stale.is_empty() {
+            // A fresh unit without valid facts (deleted facts dir, facts from another
+            // wire version): drop its outputs so Cargo runs the driver on it again.
+            for unit in &found.stale {
+                unit.invalidate(&self.check.target_dir)?;
+            }
+            self.compiled = self.check.compile(&self.plan, &self.members)?;
+            input = self.input();
+            found = self.compiled.parse();
         }
-        found = check.facts(&plan, &members)?;
         if let Some(unit) = found.stale.first() {
             return Err(Error::cargo(format!(
                 "korsai-driver wrote no valid facts for `{}` ({}); please report this at {BUG_REPORT_URL}",
                 unit.crate_name, unit.target_src
             )));
         }
+        self.packages.uncompiled_bin_packages =
+            uncompiled_bin_packages(self.feature_gated_bins, &found.crates);
+        Ok((
+            LoadedWorkspace {
+                crates: found.crates,
+                failure: found.failure,
+                packages: self.packages,
+            },
+            input,
+        ))
     }
-    let uncompiled_bin_packages = uncompiled_bin_packages(feature_gated_bins, &found.crates);
-
-    Ok(LoadedWorkspace {
-        crates: found.crates,
-        failure: found.failure,
-        packages: WorkspacePackages {
-            publishable_packages,
-            registry_packages,
-            dev_only_packages,
-            build_only_packages,
-            has_binary_target,
-            uncompiled_bin_packages,
-            dependencies,
-        },
-    })
 }
 
 /// Writes `value` for the driver to read, and returns the bytes.
@@ -603,16 +644,20 @@ fn manifest_dir(pkg: &MetaPackage, workspace_root: &Path) -> Result<PathBuf, Err
 }
 
 fn driver_stamp(driver_bin: &Path) -> String {
-    let Ok(meta) = fs::metadata(driver_bin) else {
-        return env!("CARGO_PKG_VERSION").to_owned();
-    };
+    file_stamp(driver_bin).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+}
+
+/// Tells one build of an executable of korsai from another; `None` when it cannot be read.
+#[must_use]
+pub fn file_stamp(executable: &Path) -> Option<String> {
+    let meta = fs::metadata(executable).ok()?;
     let len = meta.len();
     let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    format!("{}-{len}-{mtime}", env!("CARGO_PKG_VERSION"))
+    Some(format!("{}-{len}-{mtime}", env!("CARGO_PKG_VERSION")))
 }
 
 fn run_cargo_metadata<T: serde::de::DeserializeOwned>(

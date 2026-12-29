@@ -45,15 +45,15 @@ pub(super) struct CargoCheck<'a> {
 }
 
 impl CargoCheck<'_> {
-    /// Runs `cargo check` and reads the facts of exactly the units it reported, so
+    /// Runs `cargo check` and reads the facts files of exactly the units it reported, so
     /// leftovers of an earlier run never stand in for code that no longer compiles.
-    /// When some units failed, the facts of the others come with the failure; fails
+    /// When some units failed, the files of the others come with the failure; fails
     /// when no workspace unit compiled or the standard library is missing.
-    pub(super) fn facts(
+    pub(super) fn compile(
         &self,
         plan: &WorkspacePlan,
         members: &HashMap<String, String>,
-    ) -> Result<Facts, Error> {
+    ) -> Result<Compiled, Error> {
         let build = self.run()?;
         let units = build.units(
             plan,
@@ -63,7 +63,7 @@ impl CargoCheck<'_> {
             self.configuration.target.as_deref(),
         )?;
         if build.success {
-            return Ok(read_facts(units, None));
+            return Ok(Compiled::read(units, None));
         }
         if units.is_empty() || build.errors.iter().any(|e| e.missing_std.is_some()) {
             return Err(Error::cargo(build.failure(members, self.configuration)));
@@ -72,7 +72,7 @@ impl CargoCheck<'_> {
             packages: build.failed_packages(),
             errors: build.errors(members),
         };
-        Ok(read_facts(units, Some(failure)))
+        Ok(Compiled::read(units, Some(failure)))
     }
 
     fn command(&self) -> Command {
@@ -631,7 +631,67 @@ fn facts_file(crate_name: &str, artifact: &Path) -> Option<PathBuf> {
     Some(out_dir.join(facts_file_name(crate_name, extra)))
 }
 
-pub(super) struct Facts {
+/// The compiled units, each with the content of its facts file and the hash of it. A file that
+/// is not there has no content.
+pub(super) struct Compiled {
+    units: Vec<(Unit, Vec<u8>, u64)>,
+    /// Set when `cargo check` failed for some units: the facts are of the others.
+    failure: Option<BuildFailure>,
+}
+
+impl Compiled {
+    fn read(units: Vec<Unit>, failure: Option<BuildFailure>) -> Self {
+        let contents = crate::parallel_map(&units, |unit| {
+            // korsai-ignore[silent-error]: a unit whose facts cannot be read is stale, and compiled again
+            let bytes = fs::read(&unit.facts_file).unwrap_or_default();
+            let hash = StableHash::new().field(&bytes).finish();
+            (bytes, hash)
+        });
+        Self {
+            units: units
+                .into_iter()
+                .zip(contents)
+                .map(|(unit, (bytes, hash))| (unit, bytes, hash))
+                .collect(),
+            failure,
+        }
+    }
+
+    /// Hashes which units there are and all their facts; `None` when some did not compile.
+    pub(super) fn hash(&self) -> Option<StableHash> {
+        if self.failure.is_some() {
+            return None;
+        }
+        let mut whole = StableHash::new();
+        for (unit, _, hash) in &self.units {
+            whole = whole
+                .field(unit.package.as_bytes())
+                .field(unit.target_src.as_bytes())
+                .field(&[u8::from(unit.test)])
+                .field(&hash.to_le_bytes());
+        }
+        Some(whole)
+    }
+
+    pub(super) fn parse(self) -> ParsedFacts {
+        let loaded = crate::parallel_map(&self.units, |(unit, bytes, _)| parse_facts(unit, bytes));
+        let mut crates = Vec::new();
+        let mut stale = Vec::new();
+        for ((unit, ..), maybe_facts) in self.units.into_iter().zip(loaded) {
+            match maybe_facts {
+                Some(crate_facts) => crates.push(crate_facts),
+                None => stale.push(unit),
+            }
+        }
+        ParsedFacts {
+            crates,
+            stale,
+            failure: self.failure,
+        }
+    }
+}
+
+pub(super) struct ParsedFacts {
     pub(super) crates: Vec<CrateFacts>,
     pub(super) stale: Vec<Unit>,
     /// Set when `cargo check` failed for some units: the facts are of the others.
@@ -647,29 +707,11 @@ pub struct BuildFailure {
     pub errors: String,
 }
 
-fn read_facts(units: Vec<Unit>, failure: Option<BuildFailure>) -> Facts {
-    let loaded = crate::parallel_map(&units, read_unit_facts);
-    let mut crates = Vec::new();
-    let mut stale = Vec::new();
-    for (unit, maybe_facts) in units.into_iter().zip(loaded) {
-        match maybe_facts {
-            Some(crate_facts) => crates.push(crate_facts),
-            None => stale.push(unit),
-        }
-    }
-    Facts {
-        crates,
-        stale,
-        failure,
-    }
-}
-
-/// Reads a unit's facts, or `None` when they are missing, unreadable, from
+/// Parses a unit's facts, or `None` when they are missing, unreadable, from
 /// another wire version or about another target: Cargo considered the unit
 /// fresh, but korsai has nothing it can trust for it.
-fn read_unit_facts(unit: &Unit) -> Option<CrateFacts> {
-    let bytes = fs::read(&unit.facts_file).ok()?;
-    let facts: CrateFacts = serde_json::from_slice(&bytes).ok()?;
+fn parse_facts(unit: &Unit, bytes: &[u8]) -> Option<CrateFacts> {
+    let facts: CrateFacts = serde_json::from_slice(bytes).ok()?;
     (facts.wire_version == WIRE_VERSION
         && facts.package == unit.package
         && facts.target_src == unit.target_src

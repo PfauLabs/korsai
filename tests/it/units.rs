@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::{copy, diagnostics, facts_files, scratch, write_files};
 
-const BASE: &str = r"use std::rc::Rc;
+const BASE: &str = "use std::rc::Rc;
 
 #[macro_export]
 macro_rules! first {
@@ -58,7 +58,7 @@ pub fn keeps(value: Rc<u32>) -> u32 {
 }
 ";
 
-const USER: &str = r"use base::Shape;
+const USER: &str = "use base::Shape;
 
 pub fn sizes() -> [u8; base::length()] {
     [base::plain(1) as u8; base::length()]
@@ -168,6 +168,12 @@ fn only_what_a_dependent_cannot_see_keeps_the_metadata() {
             false,
         ),
         ("    3\n", "    4\n", false),
+        // Rust sees an `impl` everywhere, also one inside a function.
+        (
+            "    x + 1\n",
+            "    impl From<usize> for Plain {\n        fn from(size: usize) -> Self {\n            Self { size }\n        }\n    }\n    x + 1\n",
+            false,
+        ),
         (
             "let shared = 1;\n    move || shared",
             "let shared = Rc::new(1);\n    move || *shared",
@@ -283,4 +289,23 @@ fn a_new_package_leaves_the_others_as_they_are() {
     );
     check_as_if_new(&root, "more");
     assert_eq!(metadata(&root), before);
+}
+
+#[test]
+fn kept_findings_are_of_the_settings_of_the_run() {
+    let root = workspace();
+    let found = diagnostics(root.clone());
+    assert_ne!(found, []);
+    assert_eq!(diagnostics(root.clone()), found);
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    for settings in [
+        "only = [\"panic-reachable-from-pub\"]",
+        "generated = [\"base/**\"]",
+    ] {
+        let text = format!("{manifest}\n[workspace.metadata.korsai]\n{settings}\n");
+        write_files(&root, &[("Cargo.toml", text.as_str())]);
+        check_as_if_new(&root, settings);
+    }
+    write_files(&root, &[("Cargo.toml", manifest.as_str())]);
+    assert_eq!(diagnostics(root), found);
 }
