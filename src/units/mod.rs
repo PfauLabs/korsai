@@ -832,7 +832,6 @@ pub fn drop_outdated(units: &Path, root: &Path, borrowed: bool) -> io::Result<bo
         };
         let is_outdated = record.absent.iter().any(|path| root.join(path).exists());
         if is_outdated || borrowed && record.is_borrowed {
-            remove(&unit.join(RECORD))?;
             let is_inside = record
                 .output
                 .components()
@@ -840,6 +839,8 @@ pub fn drop_outdated(units: &Path, root: &Path, borrowed: bool) -> io::Result<bo
             if is_inside {
                 remove(&target_dir.join(&record.output))?;
             }
+            // Last: without the record no later run knows that the metadata has to go.
+            remove(&unit.join(RECORD))?;
             return Ok(true);
         }
         Ok(false)

@@ -702,6 +702,33 @@ fn a_damaged_unit_is_not_used() {
     }
 }
 
+/// Cargo takes the unit for current, so what korsai could not remove must not be forgotten.
+#[test]
+#[cfg(unix)]
+fn a_unit_that_could_not_be_removed_is_removed_later() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = workspace(&[
+        ("base/src/lib.rs", "mod k;\npub use k::plain;\n"),
+        ("base/src/k.rs", "pub fn plain() -> u8 { 1 }\n"),
+    ]);
+    warm(&root, Reuse::Fast);
+    let allow = |mode| {
+        for facts in facts_files(&root) {
+            let permissions = fs::Permissions::from_mode(mode);
+            fs::set_permissions(facts.parent().unwrap(), permissions).unwrap();
+        }
+    };
+    write_files(
+        &root,
+        &[("base/src/k/mod.rs", "pub fn plain() -> u8 { 1 }\n")],
+    );
+    allow(0o555);
+    outcome(&root, Reuse::Fast);
+    allow(0o755);
+    assert!(!compare(&root, Reuse::Fast, "a second file for a module"));
+}
+
 /// rustc does not look at the module, so the directory in its place is no error.
 #[test]
 fn a_directory_with_the_name_of_a_module_left_out_is_not_its_file() {
