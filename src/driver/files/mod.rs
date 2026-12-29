@@ -253,6 +253,8 @@ fn lines_with_code(text: &str) -> Vec<bool> {
 }
 
 fn file_stats(text: &str) -> (LineCount, bool) {
+    // rustc drops a byte order mark too; the lexer alone takes it for code.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines = count_prod_lines(text);
     let generated = text.lines().take(10).any(|line| {
         let trimmed = line.trim();
@@ -394,7 +396,7 @@ mod tests {
 
     use korsai::wire::LineCount;
 
-    use super::{count_prod_lines, normalize_lexical, split_comments};
+    use super::{count_prod_lines, file_stats, normalize_lexical, split_comments};
 
     #[test]
     fn normalize_lexical_resolves_dots_without_following_symlinks() {
@@ -441,6 +443,17 @@ mod tests {
             count_prod_lines(&src.replace('\n', "\r\n")),
             count_prod_lines(src)
         );
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_change_the_stats_of_a_file() {
+        for src in [
+            "// comment\nfn f() {}\n",
+            "//! docs\nfn f() {}\n",
+            "// @generated\nfn f() {}\n",
+        ] {
+            assert_eq!(file_stats(&format!("\u{feff}{src}")), file_stats(src));
+        }
     }
 
     #[test]
