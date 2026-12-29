@@ -14,7 +14,7 @@ use crate::diagnostic::Error;
 use crate::models::normalize_crate_name;
 use crate::wire::{
     CrateFacts, EditedSources, Role, StableHash, TargetInfo, WIRE_VERSION, WorkspacePlan,
-    edit_variable, facts_file_name,
+    edit_variable, facts_file_name, unit_dir,
 };
 
 /// rustc errors printed for a failed `cargo check`; a workspace missing a
@@ -136,6 +136,11 @@ impl CargoCheck<'_> {
             .env("KORSAI_DRIVER_STAMP", &self.driver_stamp)
             .env("KORSAI_RUNTIME_SYSROOT", &self.sysroot)
             .env("CARGO_TERM_COLOR", "never");
+        if self.edits.is_empty() && !configuration.temporary {
+            cmd.env("KORSAI_UNITS", units_dir(&self.target_dir));
+        } else {
+            cmd.env_remove("KORSAI_UNITS");
+        }
         if !self.edits.is_empty() {
             cmd.env("KORSAI_EDITS", &self.edits_path);
             for (file, text) in self.edits.iter() {
@@ -537,9 +542,20 @@ pub(super) struct Unit {
 }
 
 impl Unit {
-    /// Removes the unit's outputs, which makes Cargo compile it (and so run
-    /// the driver) again on the next `cargo check`.
+    /// Removes the unit's outputs, also those that the driver keeps, which makes Cargo compile
+    /// it (and so extract the facts) again on the next `cargo check`.
     pub(super) fn invalidate(&self, target_dir: &Path) -> Result<(), Error> {
+        if let Some(facts) = self.facts_file.file_name().and_then(|name| name.to_str()) {
+            let kept = unit_dir(&units_dir(target_dir), facts);
+            if kept.is_dir() {
+                fs::remove_dir_all(&kept).map_err(|e| {
+                    Error::io(
+                        format!("failed to remove stale output `{}`", kept.display()),
+                        e,
+                    )
+                })?;
+            }
+        }
         for file in &self.filenames {
             if !file.starts_with(target_dir) || !file.is_file() {
                 continue;
@@ -553,6 +569,10 @@ impl Unit {
         }
         Ok(())
     }
+}
+
+fn units_dir(target_dir: &Path) -> PathBuf {
+    target_dir.join("units")
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]

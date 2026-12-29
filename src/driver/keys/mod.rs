@@ -12,6 +12,7 @@ use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt};
 
 use korsai::wire::{CanonicalKey, StableHash, TargetInfo, WireItemKind, WorkspacePlan};
 
+pub mod interface;
 mod moved;
 
 use moved::MovedBodies;

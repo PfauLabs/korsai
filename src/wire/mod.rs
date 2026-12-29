@@ -13,7 +13,7 @@ use crate::source::NameUse;
 pub use code::*;
 pub use edits::{EditedSources, edit_variable};
 pub use facts::*;
-pub use hash::{StableHash, canonicalize, facts_file_name};
+pub use hash::{StableHash, canonicalize, facts_file_name, unit_dir};
 
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts

@@ -77,6 +77,51 @@ worktrees when it knows these facts:
   workspace file that the unit reads. The variables are not set in a `korsai check`.
 - The facts file is an output of the unit, next to its metadata.
 
+## The unit cache
+
+A member unit reads the metadata of each crate below it. rustc writes new metadata after each
+edit, because the metadata holds the position of each item and a hash of the full HIR. Cargo
+then compiles all dependents again. In mcrs, an edit in one function body of a base crate
+compiled 871 units again, and the facts of 869 of them did not change.
+
+`korsai-driver` keeps the last outputs of each checked unit in `target/korsai/units`. The
+outputs are the metadata, the facts and the dep-info. A record beside them lists what the unit
+was made from:
+
+- the arguments of rustc, the working directory and the `CARGO_*`, `RUSTC_*` and `OUT_DIR`
+  variables
+- the variables that the dep-info lists, and `KORSAI_DRIVER_STAMP` and `KORSAI_MODELS_HASH`
+- the content of each file that the dep-info lists, and of the manifests of the package and the
+  workspace
+- the content of each `--extern` file
+- the part of the plan that the driver uses for the unit: its targets, its package and the
+  packages of the crates that it loads
+- the time of the last run of the build script, when the package has one
+
+When the record holds, the driver puts the outputs back and does not start the compiler. A new
+package or target changes the plan, but it does not change the record of the other units.
+
+For a library, the record also has a hash of the interface. The interface is all that a
+dependent can see: the HIR of each item without positions, the attributes, the macros with their
+text and position, and the loaded crates. It does not include the body of a function when these
+conditions are true:
+
+- the function is not `const`, not `async`, and not a member of a `const` trait or `impl`
+- the function defines no opaque type (`impl Trait`)
+
+It does not include such a function at all when the function is outside an `impl`, is private to
+the crate and has no attribute.
+
+When the facts change and the interface does not, the driver writes the new facts and puts the
+old metadata back. rustc then stops before it writes metadata. The records of the dependents
+hold, because the content of their `--extern` file did not change.
+
+The driver writes no record when an input is newer than the start of the compilation. It does
+not use the cache for `korsai fix` and for the older state of `--since`.
+
+The outputs are hard links to the files of Cargo, so the cache needs almost no more space. Each
+unit has one record, the last one.
+
 ## The older state of `--since`
 
 `korsai check --since <revision>` checks a copy of an earlier commit in a temporary directory,

@@ -43,6 +43,17 @@ pub fn facts_file_name(crate_name: &str, extra_filename: &str) -> String {
     }
 }
 
+/// Where `korsai-driver` keeps the outputs of a unit for the next run, under the directory that
+/// `KORSAI_UNITS` names. `korsai` removes it to have the unit compiled for certain.
+#[must_use]
+pub fn unit_dir(units: &Path, facts_file_name: &str) -> PathBuf {
+    units.join(
+        facts_file_name
+            .strip_suffix(".korsai.json")
+            .unwrap_or(facts_file_name),
+    )
+}
+
 /// 64-bit FNV-1a. Unlike `DefaultHasher`, whose algorithm may change between Rust releases, it
 /// gives the same value on every platform, build and run, so it can name files that `korsai`
 /// and `korsai-driver` both compute, and values Cargo records between runs.

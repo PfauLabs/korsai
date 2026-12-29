@@ -1,0 +1,497 @@
+//! The last compilation of each unit, kept to answer the next one.
+//!
+//! Cargo compiles a unit again when anything below it was compiled again, also when the result
+//! is the same. The driver keeps the outputs of each checked unit beside a record of everything
+//! they were made from. When the record still holds, it puts the outputs back and starts no
+//! compiler. When only the inside of a library changed, it writes new facts and puts the old
+//! metadata back, so that the records of the dependents hold too.
+//!
+//! A record that is wrong hides a finding, so whatever cannot be told for certain means no record.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+use std::{fs, io};
+
+use korsai::wire::{StableHash, TargetInfo, WorkspacePlan, facts_file_name, unit_dir};
+use serde::{Deserialize, Serialize};
+
+use crate::{codegen_option, flag_value};
+
+const RECORD: &str = "record";
+const METADATA: &str = "metadata";
+const FACTS: &str = "facts";
+const DEP_INFO: &str = "dep-info";
+
+/// Compared by content (`Record::plan`) and not by value: most changes of the plan are about
+/// other packages.
+const PLAN_HASH: &str = "KORSAI_PLAN_HASH";
+
+/// One unit of this run, with where its outputs go and where they are kept.
+pub struct Unit {
+    invocation: u64,
+    source: PathBuf,
+    externs: Vec<PathBuf>,
+    kept: PathBuf,
+    metadata: PathBuf,
+    facts: PathBuf,
+    dep_info: PathBuf,
+    plan: PathBuf,
+    started: SystemTime,
+}
+
+/// What the kept outputs of a unit were made from.
+#[derive(Serialize, Deserialize)]
+struct Record {
+    invocation: u64,
+    /// The variables that the compilation read, as its dep-info lists them.
+    variables: BTreeMap<String, Option<String>>,
+    plan_hash: Option<String>,
+    plan: u64,
+    /// The crates that the unit loaded, whose packages it looks up in the plan.
+    crates: BTreeSet<String>,
+    sources: Vec<Source>,
+    externs: Vec<Extern>,
+    interface: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Source {
+    path: PathBuf,
+    hash: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Extern {
+    path: PathBuf,
+    file: Identity,
+}
+
+/// Tells that a file is the very one seen before. The compiled crates below a unit are too large
+/// to read for each unit, and nothing writes into one of them in place.
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct Identity {
+    length: u64,
+    written: Duration,
+    /// The device and the inode, on Unix.
+    place: [u64; 2],
+}
+
+/// What a compilation tells about the crate it compiled.
+pub struct Compiled {
+    pub crates: BTreeSet<String>,
+    pub interface: Option<String>,
+    /// The kept metadata still describes the crate, and rustc wrote none.
+    pub same_interface: bool,
+}
+
+impl Unit {
+    /// `None` for a unit that is not kept: one that is not only checked, or that korsai does not
+    /// ask to keep.
+    pub fn new(args: &[String], source: &Path, started: SystemTime) -> Option<Self> {
+        let units = PathBuf::from(std::env::var_os("KORSAI_UNITS")?);
+        let plan = PathBuf::from(std::env::var_os("KORSAI_PLAN")?);
+        if std::env::var_os("KORSAI_FACTS_OUT").is_some() {
+            return None;
+        }
+        let emits = flag_value(args, "--emit")?;
+        if emits
+            .split(',')
+            .any(|kind| kind != "dep-info" && kind != "metadata")
+        {
+            return None;
+        }
+        let out_dir = PathBuf::from(flag_value(args, "--out-dir")?);
+        let crate_name = flag_value(args, "--crate-name")?;
+        let extra = codegen_option(args, "extra-filename")?;
+        let id = extra.strip_prefix('-').filter(|id| !id.is_empty())?;
+        let facts = facts_file_name(&crate_name, id);
+        Some(Self {
+            invocation: invocation(args)?,
+            source: source.to_owned(),
+            externs: externs(args),
+            kept: unit_dir(&units, &facts),
+            metadata: out_dir.join(format!("lib{crate_name}{extra}.rmeta")),
+            facts: out_dir.join(facts),
+            dep_info: out_dir.join(format!("{crate_name}{extra}.d")),
+            plan,
+            started,
+        })
+    }
+
+    pub const fn invocation(&self) -> u64 {
+        self.invocation
+    }
+
+    /// Puts the outputs of the last compilation back when nothing it was made from changed.
+    pub fn restore(&self) -> bool {
+        let Some(record) = self.record() else {
+            return false;
+        };
+        self.holds(&record) && self.put_back(&record).is_ok()
+    }
+
+    /// The interface of the crate that the kept metadata describes.
+    pub fn interface(&self) -> Option<String> {
+        self.kept
+            .join(METADATA)
+            .is_file()
+            .then(|| self.record())
+            .flatten()?
+            .interface
+    }
+
+    /// Puts the kept metadata in the place of the one that rustc did not write.
+    pub fn restore_metadata(&self) -> io::Result<()> {
+        link(&self.kept.join(METADATA), &self.metadata)
+    }
+
+    /// Keeps the outputs of the compilation that just ended, unless an input may have changed
+    /// while it ran.
+    pub fn keep(&self, compiled: Compiled) {
+        let record = self.new_record(compiled);
+        // Without its record a kept output is never used.
+        if remove(&self.kept.join(RECORD)).is_err() {
+            return;
+        }
+        if let Some(record) = record {
+            // korsai-ignore[silent-error]: the next run compiles a unit that was not kept
+            let _ = self.write(&record);
+        }
+    }
+
+    fn record(&self) -> Option<Record> {
+        let bytes = fs::read(self.kept.join(RECORD)).ok()?;
+        let record: Record = serde_json::from_slice(&bytes).ok()?;
+        (record.invocation == self.invocation).then_some(record)
+    }
+
+    fn holds(&self, record: &Record) -> bool {
+        record
+            .variables
+            .iter()
+            .all(|(name, value)| std::env::var(name).ok() == *value)
+            && record.externs.len() == self.externs.len()
+            && record
+                .externs
+                .iter()
+                .zip(&self.externs)
+                .all(|(seen, path)| {
+                    seen.path == *path && Identity::of(path).is_some_and(|file| file == seen.file)
+                })
+            && record
+                .sources
+                .iter()
+                .all(|source| hash_file(&source.path).is_ok_and(|hash| hash == source.hash))
+            && (record.plan_hash == plan_hash()
+                || self
+                    .plan(&record.crates)
+                    .is_some_and(|plan| plan == record.plan))
+    }
+
+    fn put_back(&self, record: &Record) -> io::Result<()> {
+        let dep_info = fs::read_to_string(self.kept.join(DEP_INFO))?;
+        let plan_hash = plan_hash();
+        self.restore_metadata()?;
+        link(&self.kept.join(FACTS), &self.facts)?;
+        let dep_info = if record.plan_hash == plan_hash {
+            dep_info
+        } else {
+            with_plan_hash(&dep_info, plan_hash.as_deref())
+        };
+        fs::write(&self.dep_info, dep_info)
+    }
+
+    fn new_record(&self, compiled: Compiled) -> Option<Record> {
+        let dep_info = DepInfo::parse(&fs::read_to_string(&self.dep_info).ok()?)?;
+        let mut paths = dep_info.sources;
+        // Macros read the manifests without telling rustc, for one to find how a crate is named.
+        if let Some(package) = std::env::var_os("CARGO_MANIFEST_DIR") {
+            paths.insert(Path::new(&package).join("Cargo.toml"));
+        }
+        let workspace = PathBuf::from("Cargo.toml");
+        if workspace.is_file() {
+            paths.insert(workspace);
+        }
+        let mut sources = Vec::with_capacity(paths.len());
+        for path in paths {
+            if !self.is_settled(&path) {
+                return None;
+            }
+            sources.push(Source {
+                hash: hash_file(&path).ok()?,
+                path,
+            });
+        }
+        let externs = self
+            .externs
+            .iter()
+            .map(|path| {
+                Some(Extern {
+                    file: Identity::of(path)?,
+                    path: path.clone(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut variables = dep_info.variables;
+        variables.remove(PLAN_HASH);
+        Some(Record {
+            invocation: self.invocation,
+            variables,
+            plan_hash: plan_hash(),
+            plan: self.plan(&compiled.crates)?,
+            crates: compiled.crates,
+            sources,
+            externs,
+            interface: compiled.interface,
+        })
+    }
+
+    fn write(&self, record: &Record) -> io::Result<()> {
+        fs::create_dir_all(&self.kept)?;
+        let metadata = self.kept.join(METADATA);
+        if !is_same_file(&self.metadata, &metadata) {
+            link(&self.metadata, &metadata)?;
+        }
+        link(&self.facts, &self.kept.join(FACTS))?;
+        fs::copy(&self.dep_info, self.kept.join(DEP_INFO))?;
+        let temporary = self
+            .kept
+            .join(format!("{RECORD}.{}.tmp", std::process::id()));
+        fs::write(&temporary, serde_json::to_vec(record)?)?;
+        fs::rename(&temporary, self.kept.join(RECORD))
+    }
+
+    /// Whether the file has the content that the compiler read: it was last written before this
+    /// process started. A file system that counts whole seconds needs a wider margin.
+    fn is_settled(&self, path: &Path) -> bool {
+        let Ok(modified) = fs::metadata(path).and_then(|metadata| metadata.modified()) else {
+            return false;
+        };
+        let is_coarse = modified
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .is_ok_and(|time| time.subsec_nanos() == 0);
+        let margin = if is_coarse {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(10)
+        };
+        modified
+            .checked_add(margin)
+            .is_some_and(|end| end < self.started)
+    }
+
+    /// Hashes the part of the plan that the driver uses for this unit: its own targets and
+    /// package, and the packages of the crates it loads.
+    fn plan(&self, crates: &BTreeSet<String>) -> Option<u64> {
+        let plan: WorkspacePlan = serde_json::from_slice(&fs::read(&self.plan).ok()?).ok()?;
+        let named = |path: &Path| -> Vec<&TargetInfo> {
+            plan.targets
+                .iter()
+                .filter(|target| Path::new(&target.src_path) == path)
+                .collect()
+        };
+        let mut targets = named(&self.source);
+        if targets.is_empty() {
+            // The plan has the real paths, relative to the root of the workspace.
+            let root = korsai::wire::canonicalize(&std::env::current_dir().ok()?).ok()?;
+            let source = korsai::wire::canonicalize(&self.source).ok()?;
+            targets = named(source.strip_prefix(root).unwrap_or(&source));
+        }
+        if targets.is_empty() {
+            return None;
+        }
+        let packages: Vec<_> = plan
+            .packages
+            .iter()
+            .filter(|package| {
+                targets
+                    .iter()
+                    .any(|target| target.package == package.package)
+                    || package
+                        .lib_crate
+                        .as_ref()
+                        .is_some_and(|name| crates.contains(name))
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&(targets, packages)).ok()?;
+        Some(StableHash::new().bytes(&bytes).finish())
+    }
+}
+
+impl Identity {
+    fn of(path: &Path) -> Option<Self> {
+        let metadata = fs::metadata(path).ok()?;
+        Some(Self {
+            length: metadata.len(),
+            written: metadata
+                .modified()
+                .ok()?
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .ok()?,
+            place: place(&metadata),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn place(metadata: &fs::Metadata) -> [u64; 2] {
+    use std::os::unix::fs::MetadataExt as _;
+
+    [metadata.dev(), metadata.ino()]
+}
+
+#[cfg(not(unix))]
+const fn place(_metadata: &fs::Metadata) -> [u64; 2] {
+    [0; 2]
+}
+
+/// Hashes what Cargo gives the compiler: the arguments, the directory and the variables that
+/// describe the package. `None` when a build script ran for the unit and its run cannot be told
+/// from another one, since macros read what it wrote without telling rustc.
+fn invocation(args: &[String]) -> Option<u64> {
+    let mut hash = StableHash::new();
+    let directory = std::env::current_dir().ok()?;
+    hash = hash.field(directory.as_os_str().as_encoded_bytes());
+    for arg in args {
+        hash = hash.field(arg.as_bytes());
+    }
+    let variables: BTreeMap<_, _> = std::env::vars_os()
+        .filter(|(name, _)| {
+            name.to_str().is_some_and(|name| {
+                // The jobserver and the progress bar differ between runs.
+                name.starts_with("CARGO_")
+                    && name != "CARGO_MAKEFLAGS"
+                    && !name.starts_with("CARGO_TERM_")
+                    || name.starts_with("RUSTC_")
+                    || name == "OUT_DIR"
+            })
+        })
+        .collect();
+    for (name, value) in &variables {
+        hash = hash
+            .field(name.as_encoded_bytes())
+            .field(value.as_encoded_bytes());
+    }
+    // The driver reads these two, and its dep-info lists them only for a unit of the plan.
+    for name in ["KORSAI_DRIVER_STAMP", "KORSAI_MODELS_HASH"] {
+        hash = hash.field(std::env::var(name).ok()?.as_bytes());
+    }
+    if let Some(out_dir) = std::env::var_os("OUT_DIR") {
+        let run = Path::new(&out_dir).parent()?;
+        let modified = ["run/stdout", "output"]
+            .iter()
+            .find_map(|file| fs::metadata(run.join(file)).ok()?.modified().ok())?;
+        let time = modified.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        hash = hash.field(&time.as_nanos().to_le_bytes());
+    }
+    Some(hash.finish())
+}
+
+/// The files that `--extern name=path` names.
+fn externs(args: &[String]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let value = if arg == "--extern" {
+            args.next().map(String::as_str)
+        } else {
+            arg.strip_prefix("--extern=")
+        };
+        if let Some((_, path)) = value.and_then(|value| value.split_once('=')) {
+            found.push(PathBuf::from(path));
+        }
+    }
+    found
+}
+
+fn plan_hash() -> Option<String> {
+    std::env::var(PLAN_HASH).ok()
+}
+
+fn with_plan_hash(dep_info: &str, hash: Option<&str>) -> String {
+    let prefix = format!("# env-dep:{PLAN_HASH}");
+    let mut text = String::with_capacity(dep_info.len());
+    for line in dep_info.lines() {
+        if line.starts_with(&prefix) {
+            text.push_str(&prefix);
+            if let Some(hash) = hash {
+                text.push('=');
+                text.push_str(hash);
+            }
+        } else {
+            text.push_str(line);
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// The inputs that rustc lists for Cargo, without the driver, which `KORSAI_DRIVER_STAMP` stands
+/// for.
+struct DepInfo {
+    sources: BTreeSet<PathBuf>,
+    variables: BTreeMap<String, Option<String>>,
+}
+
+impl DepInfo {
+    fn parse(text: &str) -> Option<Self> {
+        let driver = std::env::current_exe().ok()?;
+        let mut sources = BTreeSet::new();
+        let mut variables = BTreeMap::new();
+        for line in text.lines() {
+            if let Some(variable) = line.strip_prefix("# env-dep:") {
+                let (name, value) = match variable.split_once('=') {
+                    Some((name, value)) => (name, Some(unescape(value)?)),
+                    None => (variable, None),
+                };
+                variables.insert(name.to_owned(), value);
+            } else if !line.starts_with('#')
+                // rustc ends the list with one empty rule for each input.
+                && let Some(path) = line.strip_suffix(':')
+            {
+                sources.insert(PathBuf::from(path.replace("\\ ", " ")));
+            }
+        }
+        sources.remove(&driver);
+        (!sources.is_empty()).then_some(Self { sources, variables })
+    }
+}
+
+fn unescape(value: &str) -> Option<String> {
+    let mut text = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        text.push(match c {
+            '\\' => match chars.next()? {
+                'n' => '\n',
+                'r' => '\r',
+                '\\' => '\\',
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    Some(text)
+}
+
+fn hash_file(path: &Path) -> io::Result<u64> {
+    Ok(StableHash::new().field(&fs::read(path)?).finish())
+}
+
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    Identity::of(a).is_some_and(|file| Some(file) == Identity::of(b))
+}
+
+/// Makes `to` the file at `from`: nothing writes into one of them in place.
+fn link(from: &Path, to: &Path) -> io::Result<()> {
+    remove(to)?;
+    fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(drop))
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}

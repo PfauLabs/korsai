@@ -31,6 +31,7 @@ mod panics;
 mod passes;
 mod paths;
 mod types;
+mod units;
 mod walk;
 
 use std::collections::BTreeSet;
@@ -38,6 +39,7 @@ use std::fs;
 use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::{Compiler, Config};
@@ -54,6 +56,7 @@ use crate::discover::Discovery;
 use crate::extract::Unit;
 use crate::files::{EditedFiles, FilePathCache, normalize_lexical};
 use crate::passes::copies::{self, Copies};
+use crate::units::Compiled;
 
 const BUILD_SYSROOT: &str = env!("KORSAI_BUILD_SYSROOT");
 
@@ -94,6 +97,10 @@ struct ExtractCallbacks {
     /// Found before the analysis, which uses up what they are read from.
     copies: Copies,
     left_out_names: BTreeSet<NameUse>,
+    /// The unit whose outputs are kept for the next run.
+    unit: Option<units::Unit>,
+    /// What the analysis told about it; `None` until the analysis succeeds.
+    compiled: Option<Compiled>,
 }
 
 impl Callbacks for ExtractCallbacks {
@@ -153,11 +160,48 @@ impl Callbacks for ExtractCallbacks {
             // next run extracts it again instead of trusting a missing file.
             tcx.dcx().fatal(format!("korsai-driver: {error}"));
         }
-        match self.plan {
-            PlanSource::File { .. } => Compilation::Continue,
+        if matches!(self.plan, PlanSource::Discover(_)) {
             // The facts took the place of the metadata, which rustc must not write over them.
-            PlanSource::Discover(_) => Compilation::Stop,
+            return Compilation::Stop;
         }
+        let Some(unit) = &self.unit else {
+            return Compilation::Continue;
+        };
+        // An error that did not stop the analysis must fail the unit, not end up in a record.
+        tcx.dcx().abort_if_errors();
+        let interface = keys::interface::hash(tcx, unit.invocation());
+        let same_interface = interface.is_some() && interface == unit.interface();
+        self.compiled = Some(Compiled {
+            crates: tcx
+                .crates(())
+                .iter()
+                .map(|&krate| tcx.crate_name(krate).to_string())
+                .collect(),
+            interface,
+            same_interface,
+        });
+        if same_interface {
+            Compilation::Stop
+        } else {
+            Compilation::Continue
+        }
+    }
+}
+
+impl ExtractCallbacks {
+    /// Keeps the outputs of the unit after rustc ended without an error.
+    fn finish(self) -> ExitCode {
+        let (Some(unit), Some(compiled)) = (self.unit, self.compiled) else {
+            return ExitCode::SUCCESS;
+        };
+        if compiled.same_interface
+            && let Err(error) = unit.restore_metadata()
+        {
+            eprintln!("korsai-driver: failed to put the metadata of the crate back: {error}");
+            return ExitCode::FAILURE;
+        }
+        unit.keep(compiled);
+        ExitCode::SUCCESS
     }
 }
 
@@ -177,6 +221,7 @@ fn track_driver(sess: &Session) {
 }
 
 fn main() -> ExitCode {
+    let started = SystemTime::now();
     let mut rustc_args = driver_args(std::env::args().collect());
     let discover = match discover::take_flags(&mut rustc_args) {
         Ok(discover) => discover,
@@ -197,7 +242,17 @@ fn main() -> ExitCode {
         rustc_args.push(sysroot);
     }
 
-    let callbacks = match load_context(&inspected_args, probe, discover) {
+    let unit = if probe || discover.is_some() {
+        None
+    } else {
+        find_source_arg(&inspected_args)
+            .and_then(|source| units::Unit::new(&inspected_args, &source, started))
+    };
+    if unit.as_ref().is_some_and(units::Unit::restore) {
+        return ExitCode::SUCCESS;
+    }
+
+    let mut callbacks = match load_context(&inspected_args, probe, discover) {
         Ok(callbacks) => callbacks,
         Err(error) => {
             eprintln!("korsai-driver: {error}");
@@ -215,14 +270,19 @@ fn main() -> ExitCode {
     }
 
     rustc_driver::install_ice_hook(BUG_REPORT_URL, |_| ());
-    rustc_driver::catch_with_exit_code(|| {
-        if let Some(mut callbacks) = callbacks {
-            rustc_driver::compiler_entrypoint(&rustc_args, &mut callbacks);
+    let exit = rustc_driver::catch_with_exit_code(|| {
+        if let Some(callbacks) = &mut callbacks {
+            callbacks.unit = unit;
+            rustc_driver::compiler_entrypoint(&rustc_args, callbacks);
         } else {
             let mut callbacks = DefaultCallbacks;
             rustc_driver::compiler_entrypoint(&rustc_args, &mut callbacks);
         }
-    })
+    });
+    match callbacks {
+        Some(callbacks) if exit == ExitCode::SUCCESS => callbacks.finish(),
+        _ => exit,
+    }
 }
 
 /// Supports both Cargo's `RUSTC_WORKSPACE_WRAPPER` mode (`korsai-driver /path/to/rustc ...`)
@@ -359,6 +419,8 @@ fn load_context(
         is_test_harness,
         copies: Copies::default(),
         left_out_names: BTreeSet::new(),
+        unit: None,
+        compiled: None,
     }))
 }
 
@@ -375,6 +437,8 @@ fn discover_context(args: &[String], third_party: Vec<String>) -> Result<Extract
         is_test_harness: is_test_build(args),
         copies: Copies::default(),
         left_out_names: BTreeSet::new(),
+        unit: None,
+        compiled: None,
     })
 }
 
