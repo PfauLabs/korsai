@@ -438,6 +438,15 @@ fn workspace(files: &[(&str, &str)]) -> PathBuf {
     root
 }
 
+/// The first run in `root`, after which the units are kept.
+fn warm(root: &Path, reuse: Reuse) -> String {
+    let found = outcome(root, reuse);
+    let compiles = !found.starts_with("error:") && !found.contains("could not compile");
+    assert!(compiles, "{found}");
+    assert_ne!(facts(root), BTreeMap::new());
+    found
+}
+
 /// Checks `root` and a copy without anything kept. Returns whether it compiles.
 fn compare(root: &Path, reuse: Reuse, edit: &str) -> bool {
     let new = scratch("incremental-new");
@@ -460,7 +469,7 @@ fn edits_that_leak_through_an_interface_are_seen() {
                 for (sequence, reuse) in part.iter().flat_map(|part| MODES.map(|mode| (part, mode)))
                 {
                     let root = workspace(sequence.files);
-                    outcome(&root, reuse);
+                    warm(&root, reuse);
                     for (at, edit) in sequence.edits.iter().enumerate() {
                         write(&root, edit);
                         compare(&root, reuse, &format!("{}, edit {at}", sequence.name));
@@ -507,7 +516,7 @@ fn a_macro_that_reads_on_its_own_is_asked_again() {
         ],
     );
     let touch = || write_files(&root, &[("base/src/lib.rs", "embed::data!();\n")]);
-    outcome(&root, Reuse::Fast);
+    warm(&root, Reuse::Fast);
     for data in ["pub fn one() -> u8 { 1 }", "pub fn two() -> u8 { 2 }"] {
         write_files(&root, &[("base/data.txt", data)]);
         // Cargo does not know the file, so nothing else would have the unit compiled.
@@ -585,7 +594,7 @@ fn a_link_that_goes_elsewhere_is_seen() {
         write_files(&root, &[("Cargo.toml", &format!("{manifest}\n{settings}"))]);
         let src = root.join("base/src");
         before(&src);
-        let first = outcome(&root, reuse);
+        let first = warm(&root, reuse);
         after(&src);
         write_files(&root, &[("base/src/lib.rs", lib)]);
         let found = outcome(&root, reuse);
@@ -600,7 +609,7 @@ fn a_damaged_unit_is_not_used() {
     let base = "pub fn first(list: &[u8]) -> u8 { *list.first().unwrap() }\n";
     let user = "pub fn go() -> u8 { base::first(&[1]) }\n";
     let root = workspace(&[("base/src/lib.rs", base), ("user/src/lib.rs", user)]);
-    outcome(&root, Reuse::Fast);
+    warm(&root, Reuse::Fast);
     for (at, name) in ["record", "metadata", "facts", "dep-info"]
         .iter()
         .enumerate()
@@ -626,7 +635,7 @@ fn old_units_do_not_pile_up() {
         ("base/src/lib.rs", "pub fn plain() -> u8 { 1 }\n"),
         ("user/src/lib.rs", "pub fn go() -> u8 { base::plain() }\n"),
     ]);
-    let found = outcome(&root, Reuse::Fast);
+    let found = warm(&root, Reuse::Fast);
     let units = root.join("target/korsai/units");
     let count = || fs::read_dir(&units).unwrap().count();
     let current = count();
@@ -700,9 +709,10 @@ fn a_directory_that_is_replaced_during_a_compilation_is_seen() {
         } else {
             fs::rename(&old, &module).unwrap();
         }
+        let gate = module.join("gate");
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let gate = fs::File::options().write(true).open(module.join("gate"));
+            let worker = scope.spawn(|| {
+                let gate = fs::File::options().write(true).open(&gate);
                 if is_link {
                     fs::remove_file(&module).unwrap();
                     std::os::unix::fs::symlink(&new, &module).unwrap();
@@ -712,8 +722,12 @@ fn a_directory_that_is_replaced_during_a_compilation_is_seen() {
                 }
                 drop(gate.unwrap());
             });
-            let found = outcome(&root, reuse);
-            assert!(!found.contains("could not compile"), "{found}");
+            // A compilation that ends before it opens the pipe leaves the other thread waiting.
+            let found = std::panic::catch_unwind(|| warm(&root, reuse));
+            let pipe = fs::File::options().read(true).write(true).open(&gate);
+            worker.join().unwrap();
+            drop(pipe);
+            found.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         });
         let name = if is_link { "a link" } else { "a directory" };
         fs::remove_dir_all(&old).unwrap();
@@ -738,7 +752,7 @@ fn a_copy_of_a_workspace_leaves_the_original_alone() {
         ("base/src/k.rs", "pub fn plain() -> u8 { 1 }\n"),
         ("user/src/lib.rs", "pub fn go() -> u8 { base::plain() }\n"),
     ]);
-    outcome(&root, Reuse::Fast);
+    warm(&root, Reuse::Fast);
     let copied = scratch("incremental-copy").join("workspace");
     let status = std::process::Command::new("cp")
         .arg("-Rp")
@@ -782,7 +796,7 @@ fn a_strict_run_takes_nothing_from_a_fast_one() {
             .map(|path| fs::metadata(path).unwrap().modified().unwrap())
             .collect::<Vec<_>>()
     };
-    outcome(&root, Reuse::Fast);
+    warm(&root, Reuse::Fast);
     let first = written("libuser");
     let edit = |text| write_files(&root, &[("base/src/lib.rs", text)]);
     edit("pub fn plain() -> u8 {\n    let one = 1;\n    one\n}\n");
@@ -925,7 +939,7 @@ fn random_edits(seed: u64, edits: usize, reuse: Reuse) {
         ("base/src/lib.rs", &text(BASE, &crates[0].2)),
         ("user/src/lib.rs", &text(USER, &crates[1].2)),
     ]);
-    outcome(&root, reuse);
+    warm(&root, reuse);
     // Most edits of code that does not compile show nothing new, so such an edit is taken back.
     let mut broken = None;
     for edit in 0..edits {
