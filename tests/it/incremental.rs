@@ -392,11 +392,17 @@ const SEQUENCES: &[Sequence] = &[
 const MODES: [Reuse; 2] = [Reuse::Fast, Reuse::Strict];
 
 fn outcome(root: &Path, reuse: Reuse) -> String {
+    run(root, reuse).0
+}
+
+/// What a run tells, and whether every crate compiled.
+fn run(root: &Path, reuse: Reuse) -> (String, bool) {
     let report = check(&Configuration {
         root: root.to_path_buf(),
         reuse,
         ..Configuration::default()
     });
+    let compiles = report.as_ref().is_ok_and(|report| report.partial.is_none());
     let text = match report {
         Ok(report) => {
             let errors = report
@@ -416,8 +422,10 @@ fn outcome(root: &Path, reuse: Reuse) -> String {
     lines.append(&mut ends);
     let text = lines.join("\n");
     let real = fs::canonicalize(root).unwrap();
-    text.replace(real.to_str().unwrap(), "ROOT")
-        .replace(root.to_str().unwrap(), "ROOT")
+    let text = text
+        .replace(real.to_str().unwrap(), "ROOT")
+        .replace(root.to_str().unwrap(), "ROOT");
+    (text, compiles)
 }
 
 fn facts(root: &Path) -> BTreeMap<String, String> {
@@ -475,8 +483,7 @@ fn workspace(files: &[(&str, &str)]) -> PathBuf {
 
 /// The first run in `root`, after which the units are kept.
 fn warm(root: &Path, reuse: Reuse) -> String {
-    let found = outcome(root, reuse);
-    let compiles = !found.starts_with("error:") && !found.contains("could not compile");
+    let (found, compiles) = run(root, reuse);
     assert!(compiles, "{found}");
     assert_ne!(facts(root), BTreeMap::new());
     found
@@ -486,10 +493,10 @@ fn warm(root: &Path, reuse: Reuse) -> String {
 fn compare(root: &Path, reuse: Reuse, edit: &str) -> bool {
     let new = scratch("incremental-new");
     copy(root, &new);
-    let found = outcome(root, reuse);
-    assert_eq!(found, outcome(&new, reuse), "{reuse:?}, {edit}");
+    let found = run(root, reuse);
+    assert_eq!(found, run(&new, reuse), "{reuse:?}, {edit}");
     // A crate that did not compile leaves the facts of its last version.
-    let compiles = !found.contains("could not compile");
+    let compiles = found.1;
     if compiles {
         assert_eq!(facts(root), facts(&new), "{edit}");
     }
