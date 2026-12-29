@@ -46,9 +46,11 @@ An earlier version set `RUSTC_WRAPPER` to the empty string. The commit that adde
 gives no reason. Cargo starts the wrapper with the full path of the rustc of korsai, so a
 wrapper that keys on its compiler stays correct.
 
-`RUSTC_WORKSPACE_WRAPPER` stays `korsai-driver`. A wrapper above it sees the call
-`<wrapper> korsai-driver rustc ...` for a workspace member. A cache that does not know
-the driver must pass this call through uncached.
+`RUSTC_WORKSPACE_WRAPPER` is the `korsai` beside `korsai-driver`. It answers a unit from the
+unit cache (see below), or it runs the driver that `KORSAI_UNIT_DRIVER` names. The start of the
+driver loads the compiler, and the start of `korsai` does not. A wrapper above it sees the call
+`<wrapper> korsai rustc ...` for a workspace member. A cache that does not know `korsai` must
+pass this call through uncached. When no `korsai` is beside the driver, the driver is the wrapper.
 
 ## The member units are the same in each checkout
 
@@ -98,7 +100,7 @@ was made from:
   packages of the crates that it loads
 - the time of the last run of the build script, when the package has one
 
-When the record holds, the driver puts the outputs back and does not start the compiler. A new
+When the record holds, `korsai` puts the outputs back and does not start the driver. A new
 package or target changes the plan, but it does not change the record of the other units.
 
 For a library, the record also has a hash of the interface. The interface is all that a

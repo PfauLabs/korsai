@@ -23,6 +23,9 @@ fn exit_for(report: &korsai::Report) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = korsai::units::answer() {
+        return code;
+    }
     let mut args = std::env::args_os().peekable();
     let cargo_subcommand = args.next().is_some_and(|argv0| {
         Path::new(&argv0)

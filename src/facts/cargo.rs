@@ -12,6 +12,7 @@ use crate::BUG_REPORT_URL;
 use crate::config::Configuration;
 use crate::diagnostic::Error;
 use crate::models::normalize_crate_name;
+use crate::units::DRIVER_VARIABLE;
 use crate::wire::{
     CrateFacts, EditedSources, Role, StableHash, TargetInfo, WIRE_VERSION, WorkspacePlan,
     edit_variable, facts_file_name, unit_dir,
@@ -128,7 +129,8 @@ impl CargoCheck<'_> {
         // The caller's `RUSTC_WRAPPER` stays: a compile cache keys each unit on the
         // `RUSTC` below, so it can serve the dependency units (docs/build-cache.md).
         cmd.env("RUSTC", &self.rustc_bin)
-            .env("RUSTC_WORKSPACE_WRAPPER", &self.driver_bin)
+            .env("RUSTC_WORKSPACE_WRAPPER", self.wrapper())
+            .env(DRIVER_VARIABLE, &self.driver_bin)
             .env("KORSAI_PLAN", &self.plan_path)
             .env("KORSAI_PLAN_HASH", &self.plan_hash)
             .env("KORSAI_MODELS", &self.models_path)
@@ -162,6 +164,18 @@ impl CargoCheck<'_> {
             cmd.env("CARGO_INCREMENTAL", "0");
         }
         cmd
+    }
+
+    /// The `korsai` beside the driver, which starts the driver only for a unit that changed.
+    fn wrapper(&self) -> PathBuf {
+        let korsai = self
+            .driver_bin
+            .with_file_name(format!("korsai{}", std::env::consts::EXE_SUFFIX));
+        if korsai.is_file() {
+            korsai
+        } else {
+            self.driver_bin.clone()
+        }
     }
 
     fn run(&self) -> Result<Build, Error> {

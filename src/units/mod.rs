@@ -8,15 +8,21 @@
 //!
 //! A record that is wrong hides a finding, so whatever cannot be told for certain means no record.
 
+pub mod invocation;
+
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
-use korsai::wire::{StableHash, TargetInfo, WorkspacePlan, facts_file_name, unit_dir};
+use crate::wire::{StableHash, TargetInfo, WorkspacePlan, facts_file_name, unit_dir};
 use serde::{Deserialize, Serialize};
 
-use crate::{codegen_option, flag_value};
+use invocation::{
+    codegen_option, driver_args, expand_argfiles, find_source_arg, flag_value, is_probe,
+};
 
 const RECORD: &str = "record";
 const METADATA: &str = "metadata";
@@ -26,6 +32,54 @@ const DEP_INFO: &str = "dep-info";
 /// Compared by content (`Record::plan`) and not by value: most changes of the plan are about
 /// other packages.
 const PLAN_HASH: &str = "KORSAI_PLAN_HASH";
+
+/// Names the driver for [`answer`], which `korsai` runs as when Cargo starts it as the compiler.
+pub const DRIVER_VARIABLE: &str = "KORSAI_UNIT_DRIVER";
+
+/// Compiles one unit in the place of rustc: with the kept outputs when they hold, else with the
+/// driver. The start of the driver alone, which loads the compiler, takes longer than the look
+/// at the record, and an edit in a base crate asks for hundreds of units. `None` when this
+/// process was not started for a unit.
+#[must_use]
+pub fn answer() -> Option<ExitCode> {
+    let driver = std::env::var_os(DRIVER_VARIABLE)?;
+    let given: Vec<OsString> = std::env::args_os().collect();
+    if Path::new(given.get(1)?).file_stem()? != "rustc" {
+        return None;
+    }
+    let started = SystemTime::now();
+    // The driver reports arguments that are not UTF-8.
+    let args: Option<Vec<String>> = given
+        .iter()
+        .map(|arg| arg.to_str().map(str::to_owned))
+        .collect();
+    if args
+        .and_then(|args| Unit::new(&expand_argfiles(&driver_args(args)), started))
+        .is_some_and(|unit| unit.restore())
+    {
+        return Some(ExitCode::SUCCESS);
+    }
+    let ended = compile(Command::new(&driver).args(given.get(1..)?));
+    Some(ended.unwrap_or_else(|error| {
+        eprintln!("korsai: failed to run `{}`: {error}", driver.display());
+        ExitCode::FAILURE
+    }))
+}
+
+#[cfg(unix)]
+fn compile(driver: &mut Command) -> io::Result<ExitCode> {
+    use std::os::unix::process::CommandExt as _;
+
+    Err(driver.exec())
+}
+
+#[cfg(not(unix))]
+fn compile(driver: &mut Command) -> io::Result<ExitCode> {
+    let code = driver.status()?.code();
+    Ok(code
+        .and_then(|code| u8::try_from(code).ok())
+        .map_or(ExitCode::FAILURE, ExitCode::from))
+}
 
 /// One unit of this run, with where its outputs go and where they are kept.
 pub struct Unit {
@@ -88,7 +142,12 @@ pub struct Compiled {
 impl Unit {
     /// `None` for a unit that is not kept: one that is not only checked, or that korsai does not
     /// ask to keep.
-    pub fn new(args: &[String], source: &Path, started: SystemTime) -> Option<Self> {
+    #[must_use]
+    pub fn new(args: &[String], started: SystemTime) -> Option<Self> {
+        if is_probe(args) {
+            return None;
+        }
+        let source = find_source_arg(args)?;
         let units = PathBuf::from(std::env::var_os("KORSAI_UNITS")?);
         let plan = PathBuf::from(std::env::var_os("KORSAI_PLAN")?);
         if std::env::var_os("KORSAI_FACTS_OUT").is_some() {
@@ -108,7 +167,7 @@ impl Unit {
         let facts = facts_file_name(&crate_name, id);
         Some(Self {
             invocation: invocation(args)?,
-            source: source.to_owned(),
+            source,
             externs: externs(args),
             kept: unit_dir(&units, &facts),
             metadata: out_dir.join(format!("lib{crate_name}{extra}.rmeta")),
@@ -119,11 +178,13 @@ impl Unit {
         })
     }
 
+    #[must_use]
     pub const fn invocation(&self) -> u64 {
         self.invocation
     }
 
     /// Puts the outputs of the last compilation back when nothing it was made from changed.
+    #[must_use]
     pub fn restore(&self) -> bool {
         let Some(record) = self.record() else {
             return false;
@@ -132,6 +193,7 @@ impl Unit {
     }
 
     /// The interface of the crate that the kept metadata describes.
+    #[must_use]
     pub fn interface(&self) -> Option<String> {
         self.kept
             .join(METADATA)
@@ -142,6 +204,10 @@ impl Unit {
     }
 
     /// Puts the kept metadata in the place of the one that rustc did not write.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the kept metadata cannot be linked or copied.
     pub fn restore_metadata(&self) -> io::Result<()> {
         link(&self.kept.join(METADATA), &self.metadata)
     }
@@ -294,8 +360,8 @@ impl Unit {
         let mut targets = named(&self.source);
         if targets.is_empty() {
             // The plan has the real paths, relative to the root of the workspace.
-            let root = korsai::wire::canonicalize(&std::env::current_dir().ok()?).ok()?;
-            let source = korsai::wire::canonicalize(&self.source).ok()?;
+            let root = crate::wire::canonicalize(&std::env::current_dir().ok()?).ok()?;
+            let source = crate::wire::canonicalize(&self.source).ok()?;
             targets = named(source.strip_prefix(root).unwrap_or(&source));
         }
         if targets.is_empty() {

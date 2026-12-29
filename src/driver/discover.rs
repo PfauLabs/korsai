@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::{CrateNum, LOCAL_CRATE};
 
+use korsai::units::invocation::flag_value;
 use korsai::wire::{
     PackageInfo, Role, TargetInfo, TargetKind, UNMATCHED_TEST_PREFIX, WorkspacePlan,
 };
@@ -89,7 +90,7 @@ impl Discovery {
         args: &[String],
         source: &str,
     ) -> Result<Self, DiscoverError> {
-        let facts_file = crate::flag_value(args, "--emit")
+        let facts_file = flag_value(args, "--emit")
             .as_deref()
             .and_then(|emit| emit.strip_prefix("metadata="))
             .map(PathBuf::from)
@@ -98,7 +99,7 @@ impl Discovery {
             third_party,
             facts_file,
             package_dir: package_dir(args, source),
-            is_bin: crate::flag_value(args, "--crate-type").as_deref() == Some("bin"),
+            is_bin: flag_value(args, "--crate-type").as_deref() == Some("bin"),
         })
     }
 

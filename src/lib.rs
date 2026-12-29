@@ -9,6 +9,7 @@ mod output;
 mod rules;
 mod settings;
 pub mod source;
+pub mod units;
 pub mod wire;
 
 use std::collections::BTreeSet;
