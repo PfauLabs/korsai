@@ -123,6 +123,8 @@ struct Record {
     kept: Option<[Identity; 3]>,
     /// Where Cargo expects the metadata.
     output: PathBuf,
+    /// The metadata is of an earlier compilation with the same interface.
+    is_borrowed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -382,6 +384,7 @@ impl Unit {
             // Known once they are written.
             kept: None,
             output: self.metadata.clone(),
+            is_borrowed: compiled.same_interface,
         })
     }
 
@@ -728,12 +731,14 @@ fn are_pure(loaded: &[String]) -> bool {
 }
 
 /// Removes the metadata of each unit in `units`, which has the kept units, that Cargo would take
-/// for current and that is not: a second file for one of its modules has appeared. Returns whether it removed any.
+/// for current and that is not: a second file for one of its modules has appeared. With
+/// `borrowed`, also the metadata of an earlier compilation, in which the places of the items are
+/// old. Returns whether it removed any.
 ///
 /// # Errors
 ///
 /// Returns an error when an output cannot be removed.
-pub fn drop_outdated(units: &Path, root: &Path) -> io::Result<bool> {
+pub fn drop_outdated(units: &Path, root: &Path, borrowed: bool) -> io::Result<bool> {
     let kept = directories(units)?;
     let dropped = crate::parallel_map(&kept, |unit| -> io::Result<bool> {
         let Some(record) = fs::read(unit.join(RECORD))
@@ -743,7 +748,7 @@ pub fn drop_outdated(units: &Path, root: &Path) -> io::Result<bool> {
             return Ok(false);
         };
         let is_outdated = record.absent.iter().any(|path| root.join(path).exists());
-        if is_outdated {
+        if is_outdated || borrowed && record.is_borrowed {
             remove(&unit.join(RECORD))?;
             remove(&record.output)?;
             return Ok(true);

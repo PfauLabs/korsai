@@ -57,13 +57,21 @@ impl CargoCheck<'_> {
         members: &HashMap<String, String>,
     ) -> Result<Compiled, Error> {
         let kept = units_dir(&self.target_dir);
-        units::drop_outdated(&kept, &self.workspace_root).map_err(|e| {
-            Error::io(
-                format!("failed to remove stale output in `{}`", kept.display()),
-                e,
-            )
-        })?;
-        let build = self.run()?;
+        let drop_outdated = |borrowed| {
+            units::drop_outdated(&kept, &self.workspace_root, borrowed).map_err(|e| {
+                Error::io(
+                    format!("failed to remove stale output in `{}`", kept.display()),
+                    e,
+                )
+            })
+        };
+        drop_outdated(false)?;
+        let mut build = self.run()?;
+        // rustc names places and private items of the crates below in an error. The metadata of
+        // an earlier compilation has the old ones.
+        if !build.success && drop_outdated(true)? {
+            build = self.run()?;
+        }
         let units = build.units(
             plan,
             members,
