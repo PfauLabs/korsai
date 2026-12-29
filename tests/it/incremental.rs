@@ -639,6 +639,44 @@ fn a_link_that_goes_elsewhere_is_seen() {
     }
 }
 
+/// Cargo names crates.io as the source of a package also when a directory stands in for it.
+#[test]
+fn a_macro_from_a_replaced_registry_is_asked_again() {
+    let root = workspace(&[("base/src/lib.rs", "mutants::data!();\n")]);
+    write_files(
+        &root,
+        &[
+            (
+                ".cargo/config.toml",
+                "[source.crates-io]\nreplace-with = \"mine\"\n\n[source.mine]\ndirectory = \"vendor\"\n",
+            ),
+            (
+                "base/Cargo.toml",
+                "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nmutants = \"0.0.3\"\n",
+            ),
+            ("base/data.txt", "pub fn one() -> u8 { 1 }"),
+            (
+                "vendor/mutants/Cargo.toml",
+                "[package]\nname = \"mutants\"\nversion = \"0.0.3\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
+            ),
+            ("vendor/mutants/.cargo-checksum.json", "{\"files\":{}}"),
+            (
+                "vendor/mutants/src/lib.rs",
+                "use proc_macro::TokenStream;\n\n#[proc_macro]\npub fn data(_: TokenStream) -> TokenStream {\n    let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    std::fs::read_to_string(dir + \"/data.txt\").unwrap().parse().unwrap()\n}\n",
+            ),
+        ],
+    );
+    warm(&root, Reuse::Fast);
+    write_files(
+        &root,
+        &[
+            ("base/data.txt", "pub fn two() -> u8 { missing }"),
+            ("base/src/lib.rs", "mutants::data!();\n"),
+        ],
+    );
+    assert!(!compare(&root, Reuse::Fast, "a macro from a directory"));
+}
+
 #[test]
 fn a_damaged_unit_is_not_used() {
     let base = "pub fn first(list: &[u8]) -> u8 { *list.first().unwrap() }\n";

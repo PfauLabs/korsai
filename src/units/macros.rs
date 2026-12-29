@@ -6,6 +6,7 @@
 //! another one is always compiled.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 /// The variable that names the file with the pure macros, for the driver.
 pub const VARIABLE: &str = "KORSAI_PURE_MACROS";
@@ -100,6 +101,7 @@ pub struct Package {
     pub version: String,
     /// Where Cargo got it from; `None` for a directory.
     pub source: Option<String>,
+    pub manifest: PathBuf,
     pub features: BTreeSet<String>,
     /// The crate name of its library or procedural macro.
     pub library: Option<String>,
@@ -146,10 +148,26 @@ fn linked<'a>(
 fn is_reviewed(package: &Package) -> bool {
     let (name, version) = (package.name.as_str(), package.version.as_str());
     package.source.as_deref() == Some(CRATES_IO)
+        && is_unpacked_from_crates_io(&package.manifest)
         && (REVIEWED.contains(&(name, version))
             || REVIEWED_WITHOUT.iter().any(|&(reviewed, at, feature)| {
                 (reviewed, at) == (name, version) && !package.features.contains(feature)
             }))
+}
+
+/// Whether the package is where Cargo unpacks what it downloads from crates.io, with the checksum of
+/// the index. The source names crates.io also when a `[source]` of the configuration replaces it
+/// with a directory or another registry, which can have other code.
+fn is_unpacked_from_crates_io(manifest: &Path) -> bool {
+    let mut above = manifest
+        .ancestors()
+        .skip(2)
+        .map_while(|dir| dir.file_name()?.to_str());
+    above
+        .next()
+        .is_some_and(|name| name.starts_with("index.crates.io-"))
+        && above.next() == Some("src")
+        && above.next() == Some("registry")
 }
 
 #[cfg(test)]
@@ -161,6 +179,8 @@ mod tests {
             name: name.to_owned(),
             version: version.to_owned(),
             source: Some(CRATES_IO.to_owned()),
+            manifest: Path::new("/cargo/registry/src/index.crates.io-1949cf8c6b5b557f")
+                .join(format!("{name}-{version}/Cargo.toml")),
             features: BTreeSet::new(),
             library: Some(name.replace('-', "_")),
             is_macro: links != ["none"],
@@ -172,13 +192,16 @@ mod tests {
     #[test]
     fn only_a_reviewed_version_from_the_registry_is_pure() {
         type Change = fn(&mut BTreeMap<String, Package>);
-        let changes: [(&str, bool, Change); 5] = [
+        let changes: [(&str, bool, Change); 6] = [
             ("as it was reviewed", true, |_| {}),
             ("another version", false, |packages| {
                 packages.get_mut("zerocopy-derive").unwrap().version = "0.8.40".to_owned();
             }),
             ("a directory of that name", false, |packages| {
                 packages.get_mut("zerocopy-derive").unwrap().source = None;
+            }),
+            ("a directory in the place of crates.io", false, |packages| {
+                packages.get_mut("quote").unwrap().manifest = "/ws/vendor/quote/Cargo.toml".into();
             }),
             ("another version below", false, |packages| {
                 packages.get_mut("quote").unwrap().version = "1.0.43".to_owned();

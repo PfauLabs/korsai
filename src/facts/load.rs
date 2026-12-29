@@ -752,6 +752,7 @@ struct ResolvedPackage {
     version: String,
     #[serde(default)]
     source: Option<String>,
+    manifest_path: PathBuf,
     #[serde(default)]
     targets: Vec<ResolvedTarget>,
 }
@@ -854,6 +855,7 @@ fn linkable(resolved: &ResolvedMetadata) -> BTreeMap<String, macros::Package> {
                 name: package.name.clone(),
                 version: package.version.clone(),
                 source: package.source.clone(),
+                manifest: package.manifest_path.clone(),
                 features: node.features.clone(),
                 is_macro: package.targets.iter().any(is_macro),
                 library: library.map(|target| normalize_crate_name(&target.name)),

@@ -137,7 +137,8 @@ unit again, so a strict run uses nothing that a fast run made.
 A procedural macro can read a file, a variable or the clock and not tell rustc. A macro is pure only
 when `src/units/macros.rs` lists its package and all packages that it links, each with the exact
 version that a person examined, and Cargo got each one from crates.io. A macro of the workspace, of
-a Git repository or of a patched directory is never pure. `korsai` does not restore a unit that
+a Git repository or of a patched directory is never pure. The same is true for a macro from a
+directory or a mirror that replaces crates.io in the configuration of Cargo, as `cargo vendor` does. `korsai` does not restore a unit that
 calls another macro. A unit that only loads such a macro, because a crate below calls it, can be
 restored: each call has an expansion in rustc, and the driver reads these.
 
