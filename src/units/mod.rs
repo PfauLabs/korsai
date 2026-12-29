@@ -37,6 +37,9 @@ const PLAN_HASH: &str = "KORSAI_PLAN_HASH";
 /// Names the driver for [`answer`], which `korsai` runs as when Cargo starts it as the compiler.
 pub const DRIVER_VARIABLE: &str = "KORSAI_UNIT_DRIVER";
 
+/// Set in a strict run: new metadata of a crate always has its dependents compiled again.
+pub const STRICT_VARIABLE: &str = "KORSAI_STRICT";
+
 /// Compiles one unit in the place of rustc: with the kept outputs when they hold, else with the
 /// driver. The start of the driver alone, which loads the compiler, takes longer than the look
 /// at the record, and an edit in a base crate asks for hundreds of units. `None` when this
@@ -227,6 +230,12 @@ impl Unit {
             return false;
         };
         self.holds(&record) && self.put_back(&record).is_ok()
+    }
+
+    /// Whether the kept metadata may stand for a crate whose inside changed.
+    #[must_use]
+    pub fn compares_interfaces(&self) -> bool {
+        std::env::var_os(STRICT_VARIABLE).is_none()
     }
 
     /// The interface of the crate that the kept metadata describes.

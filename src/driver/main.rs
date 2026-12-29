@@ -171,7 +171,11 @@ impl Callbacks for ExtractCallbacks {
         };
         // An error that did not stop the analysis must fail the unit, not end up in a record.
         tcx.dcx().abort_if_errors();
-        let interface = keys::interface::hash(tcx, unit.invocation());
+        let interface = if unit.compares_interfaces() {
+            keys::interface::hash(tcx, unit.invocation())
+        } else {
+            None
+        };
         let same_interface = interface.is_some() && interface == unit.interface();
         self.compiled = Some(Compiled {
             crates: tcx

@@ -161,6 +161,11 @@ impl CargoCheck<'_> {
             .env("KORSAI_DRIVER_STAMP", &self.driver_stamp)
             .env("KORSAI_RUNTIME_SYSROOT", &self.sysroot)
             .env("CARGO_TERM_COLOR", "never");
+        if configuration.reuse.is_strict() {
+            cmd.env(units::STRICT_VARIABLE, "1");
+        } else {
+            cmd.env_remove(units::STRICT_VARIABLE);
+        }
         if self.edits.is_empty() && !configuration.temporary {
             cmd.env("KORSAI_UNITS", units_dir(&self.target_dir));
         } else {

@@ -280,7 +280,7 @@ pub(super) fn compile<'a>(
         models_path,
         macros_path,
         models_hash: format!("{:016x}", hash_bytes(&models_bytes)),
-        driver_stamp: driver_stamp(&driver_bin),
+        driver_stamp: driver_stamp(&driver_bin, configuration.reuse.is_strict()),
         sysroot,
         cargo_bin,
         rustc_bin,
@@ -647,8 +647,15 @@ fn manifest_dir(pkg: &MetaPackage, workspace_root: &Path) -> Result<PathBuf, Err
         .map_or_else(|| Ok(workspace_root.to_path_buf()), canonical)
 }
 
-fn driver_stamp(driver_bin: &Path) -> String {
-    file_stamp(driver_bin).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+/// Differs between the two modes, so that Cargo compiles each unit of the workspace again after a
+/// change of the mode: a strict run uses nothing that a fast one made.
+fn driver_stamp(driver_bin: &Path, is_strict: bool) -> String {
+    let stamp = file_stamp(driver_bin).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    if is_strict {
+        format!("{stamp}-strict")
+    } else {
+        stamp
+    }
 }
 
 /// Tells one build of an executable of korsai from another; `None` when it cannot be read.
@@ -794,7 +801,7 @@ fn query_resolved_crates(
         .target
         .as_deref()
         .is_none_or(|target| target.is_empty() || target == HOST);
-    let pure_macros = if is_host {
+    let pure_macros = if is_host && !configuration.reuse.is_strict() {
         macros::pure(&linkable(&resolved))
     } else {
         BTreeSet::new()

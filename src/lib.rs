@@ -21,7 +21,7 @@ use findings::{Findings, Kept, suppress};
 use settings::Settings;
 use wire::EditedSources;
 
-pub use config::{Color, Configuration, Fixing, Format, Request, USAGE, parse};
+pub use config::{Color, Configuration, Fixing, Format, Request, Reuse, USAGE, parse};
 pub use diagnostic::{Change, Diagnostic, Edit, Error, Lint, Location, Note};
 pub use facts::models;
 pub use fix::{Fixed, fix, render as render_fixed};

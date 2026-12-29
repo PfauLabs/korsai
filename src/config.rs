@@ -56,6 +56,10 @@ Build:
   --no-default-features
   --exclude <packages>     leave these workspace packages out; repeat or
                            separate with commas
+  --reuse <mode>           what an unchanged crate keeps when one below it
+                           changed: strict compiles it again, fast does not
+                           when korsai finds that it cannot see the change;
+                           auto (default) is strict when CI is set
   --facts-manifest <file>  analyze pre-extracted `korsai-driver` facts without
                            running Cargo (for Bazel and other build systems)
 
@@ -110,6 +114,29 @@ impl Color {
     }
 }
 
+/// When korsai uses what an earlier run compiled (`docs/build-cache.md`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Reuse {
+    /// Strict when the variable `CI` is set, else fast.
+    #[default]
+    Auto,
+    /// Also when a crate below changed in a way that korsai finds to be out of sight.
+    Fast,
+    /// Only when the compiler would read the very same input.
+    Strict,
+}
+
+impl Reuse {
+    #[must_use]
+    pub fn is_strict(self) -> bool {
+        match self {
+            Self::Auto => std::env::var_os("CI").is_some(),
+            Self::Fast => false,
+            Self::Strict => true,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Configuration {
     pub root: PathBuf,
@@ -118,6 +145,7 @@ pub struct Configuration {
     pub all_features: bool,
     pub no_default_features: bool,
     pub exclude: Vec<String>,
+    pub reuse: Reuse,
     pub format: Format,
     pub color: Color,
     /// Profiles chosen on the command line; they replace the settings' choice.
@@ -371,6 +399,7 @@ enum LongOption {
     Json,
     Format,
     Color,
+    Reuse,
     Profile,
     Only,
     Baseline,
@@ -390,6 +419,7 @@ impl LongOption {
             "json" => Ok(Self::Json),
             "format" => Ok(Self::Format),
             "color" => Ok(Self::Color),
+            "reuse" => Ok(Self::Reuse),
             "profile" => Ok(Self::Profile),
             "only" => Ok(Self::Only),
             "baseline" => Ok(Self::Baseline),
@@ -410,6 +440,7 @@ impl LongOption {
             Self::Json => "json",
             Self::Format => "format",
             Self::Color => "color",
+            Self::Reuse => "reuse",
             Self::Profile => "profile",
             Self::Only => "only",
             Self::Baseline => "baseline",
@@ -440,6 +471,9 @@ fn apply_long_option(
         }
         LongOption::Color => {
             configuration.color = parse_color(&take_string(parser)?)?;
+        }
+        LongOption::Reuse => {
+            configuration.reuse = parse_reuse(&take_string(parser)?)?;
         }
         LongOption::Profile => {
             for name in names(&take_string(parser)?) {
@@ -516,6 +550,17 @@ fn parse_color(name: &str) -> Result<Color, Error> {
     }
 }
 
+fn parse_reuse(name: &str) -> Result<Reuse, Error> {
+    match name {
+        "auto" => Ok(Reuse::Auto),
+        "fast" => Ok(Reuse::Fast),
+        "strict" => Ok(Reuse::Strict),
+        other => Err(Error::cli(format!(
+            "unknown reuse mode `{other}` (known modes: auto, fast, strict)"
+        ))),
+    }
+}
+
 fn names(list: &str) -> impl Iterator<Item = &str> {
     list.split(',')
         .map(str::trim)
@@ -541,6 +586,20 @@ mod tests {
             err.to_string().contains("unknown command or path `fix`"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn reuse_takes_a_known_mode() {
+        for (mode, expected) in [
+            ("auto", Reuse::Auto),
+            ("fast", Reuse::Fast),
+            ("strict", Reuse::Strict),
+        ] {
+            let (_, config) = parse(args(&["--reuse", mode])).unwrap();
+            assert_eq!(config.reuse, expected);
+        }
+        let err = parse(args(&["--reuse", "loose"])).unwrap_err();
+        assert!(err.to_string().contains("unknown reuse mode"), "{err}");
     }
 
     #[test]
