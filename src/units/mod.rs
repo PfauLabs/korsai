@@ -360,7 +360,7 @@ impl Unit {
         for path in paths {
             let is_searched = path.parent().is_some_and(|dir| self.searched.contains(dir));
             // Cargo starts the unit as soon as the crates below it are written.
-            if !(is_compiled(&path) && is_searched || self.is_settled(&path)) {
+            if !(is_compiled(&path) && is_searched || is_settled(&path, self.started)) {
                 is_complete = false;
             }
             if is_compiled(&path) {
@@ -412,25 +412,6 @@ impl Unit {
             ..record
         };
         replace(&self.kept.join(RECORD), &serde_json::to_vec(&record)?)
-    }
-
-    /// Whether the file has the content that the compiler read: it was last written before this
-    /// process started. A file system that counts whole seconds needs a wider margin.
-    fn is_settled(&self, path: &Path) -> bool {
-        let Ok(modified) = fs::metadata(path).and_then(|metadata| metadata.modified()) else {
-            return false;
-        };
-        let is_coarse = modified
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .is_ok_and(|time| time.subsec_nanos() == 0);
-        let margin = if is_coarse {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_millis(10)
-        };
-        modified
-            .checked_add(margin)
-            .is_some_and(|end| end < self.started)
     }
 
     /// Hashes the part of the plan that the driver uses for this unit: its own targets and
@@ -541,6 +522,41 @@ fn place(metadata: &fs::Metadata) -> [u64; 2] {
 #[cfg(not(unix))]
 const fn place(_metadata: &fs::Metadata) -> [u64; 2] {
     [0; 2]
+}
+
+/// Whether the file has the content that a compiler that ran since `started` read: it was last
+/// written, and put in its place, before.
+fn is_settled(path: &Path, started: SystemTime) -> bool {
+    let is_before = |time: SystemTime| {
+        // A file system that counts whole seconds needs a wider margin.
+        let is_coarse = time
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .is_ok_and(|time| time.subsec_nanos() == 0);
+        let margin = if is_coarse {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(10)
+        };
+        time.checked_add(margin).is_some_and(|end| end < started)
+    };
+    fs::metadata(path).is_ok_and(|metadata| {
+        metadata.modified().is_ok_and(is_before) && placed(&metadata).is_some_and(is_before)
+    })
+}
+
+/// When the file got its content or its name. `cp -p` and `rsync` set the other time back.
+#[cfg(unix)]
+fn placed(metadata: &fs::Metadata) -> Option<SystemTime> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let seconds = Duration::from_secs(metadata.ctime().try_into().ok()?);
+    let rest = Duration::from_nanos(metadata.ctime_nsec().try_into().ok()?);
+    SystemTime::UNIX_EPOCH.checked_add(seconds.checked_add(rest)?)
+}
+
+#[cfg(not(unix))]
+fn placed(metadata: &fs::Metadata) -> Option<SystemTime> {
+    metadata.created().ok()
 }
 
 /// Hashes what Cargo gives the compiler: the arguments, the directory and the variables that
@@ -810,5 +826,29 @@ fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_new_file_with_an_old_time_is_not_settled() {
+        let path = std::env::temp_dir().join(format!("korsai-settled-{}", std::process::id()));
+        let started = SystemTime::now();
+        fs::write(&path, "").unwrap();
+        let old = started - Duration::from_hours(1);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let was_there = is_settled(&path, started);
+        let later = is_settled(&path, started + Duration::from_secs(60));
+        fs::remove_file(&path).unwrap();
+        assert_eq!((was_there, later), (false, true));
     }
 }
