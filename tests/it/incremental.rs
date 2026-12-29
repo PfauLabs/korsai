@@ -295,6 +295,41 @@ const SEQUENCES: &[Sequence] = &[
         )]],
     },
     Sequence {
+        name: "a constant that knows its place through a tail call",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "#![feature(explicit_tail_calls)]\n#[track_caller]\nconst fn place() -> u32 { std::panic::Location::caller().line() }\npub const fn last() -> u32 { become place() }\npub const LINE: u32 = last();\n",
+            ),
+            (
+                "user/src/lib.rs",
+                "const _: () = assert!(base::LINE == 5);\n",
+            ),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "#![feature(explicit_tail_calls)]\n#[track_caller]\nconst fn place() -> u32 { std::panic::Location::caller().line() }\npub const fn last() -> u32 { become place() }\n\n\npub const LINE: u32 = last();\n",
+        )]],
+    },
+    Sequence {
+        name: "a constant that knows its place through a tail call in another crate",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "#![feature(explicit_tail_calls)]\n#[track_caller]\nconst fn place() -> u32 { std::panic::Location::caller().line() }\npub const fn last() -> u32 { become place() }\n",
+            ),
+            ("middle/src/lib.rs", "pub const LINE: u32 = base::last();\n"),
+            (
+                "last/src/lib.rs",
+                "const _: () = assert!(middle::LINE == 1);\n",
+            ),
+        ],
+        edits: &[&[(
+            "middle/src/lib.rs",
+            "\n\npub const LINE: u32 = base::last();\n",
+        )]],
+    },
+    Sequence {
         name: "an item that a macro with hygiene wrote and then a person",
         files: &[
             (

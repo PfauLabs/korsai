@@ -386,7 +386,21 @@ fn tells_place(tcx: TyCtxt<'_>, callee: DefId) -> bool {
         tcx.codegen_fn_attrs(callee)
             .flags
             .contains(CodegenFnAttrFlags::TRACK_CALLER)
+            || ends_in_tail_call(tcx, callee)
     }
+}
+
+/// Whether `callee` can hand over to another function with `become`. That one then has the place of
+/// the call of `callee` for its own.
+fn ends_in_tail_call(tcx: TyCtxt<'_>, callee: DefId) -> bool {
+    matches!(tcx.def_kind(callee), DefKind::Fn | DefKind::AssocFn)
+        && tcx.is_const_fn(callee)
+        && tcx.intrinsic(callee).is_none()
+        && tcx
+            .mir_for_ctfe(callee)
+            .basic_blocks
+            .iter()
+            .any(|block| matches!(block.terminator.kind, TerminatorKind::TailCall { .. }))
 }
 
 /// Who can name an item, which the HIR has only as the position of the `pub`, and what each

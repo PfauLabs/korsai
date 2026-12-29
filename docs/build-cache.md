@@ -168,7 +168,7 @@ such a result into the metadata, and the hash has each one that rustc writes for
 | The signature of a private function that an inferred type names, as `Map<_, F>` and `F::Output` do | The function, without its body, for each function type in a hidden type or in the MIR below |
 | What a coroutine holds across an `await` | The MIR of each coroutine outside the plain bodies, which has its layout |
 | The value of a constant, a static or an array length; a `const fn` | The body in the HIR, and the MIR for compile time, which has the inferred types, with the promoted parts |
-| The place in a value, by `Location::caller` | The position of each such call in the MIR for compile time and in its promoted parts |
+| The place in a value, by `Location::caller` | The position of each such call in the MIR for compile time and in its promoted parts, also of a call of a function that ends in a tail call (`become`) |
 | The fields of a private type: its auto traits, its layout, its drop glue | The HIR of each type and of each `Drop` impl, private ones and those in a body too |
 | A private `impl` that changes the choice of a trait | The HIR of each `impl`, also of one in a body |
 | A default method, a conditionally `const` method | The signature; the body too when it is `const` |
