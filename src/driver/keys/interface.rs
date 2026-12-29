@@ -10,19 +10,23 @@
 //! writes into the metadata: the hidden type of each opaque type, what each coroutine holds and
 //! the MIR that is evaluated at compile time. `docs/build-cache.md` lists each way.
 
+use std::collections::HashSet;
+
 use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_data_structures::fingerprint::Fingerprint;
 use rustc_data_structures::stable_hash::{StableHash, StableHasher};
 use rustc_hir::def::DefKind;
-use rustc_hir::def_id::{CRATE_DEF_ID, LOCAL_CRATE, LocalDefId};
+use rustc_hir::def_id::{CRATE_DEF_ID, DefId, LOCAL_CRATE, LocalDefId};
 use rustc_hir::{
     BodyId, HirId, ImplItemKind, Item, ItemKind, ItemLocalId, Node, OpaqueTyOrigin, OwnerId,
     OwnerNode, TraitFn, TraitItem, TraitItemKind,
 };
 use rustc_middle::ich::StableHashState;
 use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
-use rustc_middle::mir::TerminatorKind;
-use rustc_middle::ty::TyCtxt;
+use rustc_middle::mir::{Body, TerminatorKind};
+use rustc_middle::ty::{
+    self, Ty, TyCtxt, TypeSuperVisitable as _, TypeVisitable as _, TypeVisitor,
+};
 use rustc_span::{Span, sym};
 use rustc_structures::CrateType;
 
@@ -35,6 +39,7 @@ pub fn hash(tcx: TyCtxt<'_>, invocation: u64) -> Option<String> {
     {
         return None;
     }
+    let named = named_by_inference(tcx);
     let mut hasher = StableHasher::new();
     tcx.with_stable_hashing_context(|mut state| {
         invocation.stable_hash(&mut state, &mut hasher);
@@ -42,7 +47,7 @@ pub fn hash(tcx: TyCtxt<'_>, invocation: u64) -> Option<String> {
         places_in_values(tcx, &mut state, &mut hasher);
         state.while_hashing_spans(false, |state| {
             for owner in tcx.hir_crate_items(()).owners() {
-                hash_owner(tcx, owner, state, &mut hasher);
+                hash_owner(tcx, owner, &named, state, &mut hasher);
             }
             for def in tcx.iter_local_def_id() {
                 expansion(tcx, def, state, &mut hasher);
@@ -77,11 +82,12 @@ fn crates(tcx: TyCtxt<'_>, state: &mut StableHashState<'_>, hasher: &mut StableH
 fn hash_owner(
     tcx: TyCtxt<'_>,
     owner: OwnerId,
+    named: &HashSet<LocalDefId>,
     state: &mut StableHashState<'_>,
     hasher: &mut StableHasher,
 ) {
     let private = private_body(tcx, owner);
-    if private.is_some() && is_unnamed_outside(tcx, owner) {
+    if private.is_some() && is_unnamed_outside(tcx, owner, named) {
         return;
     }
     let nodes = tcx.hir_owner_nodes(owner);
@@ -129,12 +135,12 @@ fn private_body(tcx: TyCtxt<'_>, owner: OwnerId) -> Option<HirId> {
     Some(hir_id)
 }
 
-/// Whether the function `owner` is private to its crate, so that no path of another crate leads
-/// to it. What its types give to the others is in `hidden_type` and `evaluated`. Not said of a
-/// method: the driver looks at all the functions of a type of a dependency.
+/// Whether nothing that another crate sees leads to the function `owner`: it is private to its
+/// crate, and no type that rustc inferred for the others is in `named`. Not said of a method: the driver looks at all the functions of a type of a dependency.
 /// Nor of a function with an attribute, which can give it a meaning by itself.
-fn is_unnamed_outside(tcx: TyCtxt<'_>, owner: OwnerId) -> bool {
+fn is_unnamed_outside(tcx: TyCtxt<'_>, owner: OwnerId, named: &HashSet<LocalDefId>) -> bool {
     tcx.def_kind(owner) == DefKind::Fn
+        && !named.contains(&owner.def_id)
         && !tcx.local_visibility(owner.def_id).is_public()
         && tcx
             .hir_attrs(HirId::make_owner(owner.def_id))
@@ -194,43 +200,117 @@ fn hidden_type(
     state: &mut StableHashState<'_>,
     hasher: &mut StableHasher,
 ) {
-    if tcx.def_kind(def) != DefKind::OpaqueTy {
-        return;
+    if has_hidden_type(tcx, def) {
+        def.stable_hash(state, hasher);
+        tcx.type_of(def).stable_hash(state, hasher);
     }
-    if let OpaqueTyOrigin::FnReturn { parent, .. } | OpaqueTyOrigin::AsyncFn { parent, .. } =
-        tcx.local_opaque_ty_origin(def)
-        && matches!(
+}
+
+/// Not the `impl Trait` of a trait method without a body.
+fn has_hidden_type(tcx: TyCtxt<'_>, def: LocalDefId) -> bool {
+    if tcx.def_kind(def) != DefKind::OpaqueTy {
+        return false;
+    }
+    let is_required = if let OpaqueTyOrigin::FnReturn { parent, .. }
+    | OpaqueTyOrigin::AsyncFn { parent, .. } = tcx.local_opaque_ty_origin(def)
+    {
+        matches!(
             tcx.hir_node_by_def_id(parent),
             Node::TraitItem(TraitItem {
                 kind: TraitItemKind::Fn(_, TraitFn::Required(..)),
                 ..
             })
         )
-    {
-        return;
-    }
-    def.stable_hash(state, hasher);
-    tcx.type_of(def).stable_hash(state, hasher);
+    } else {
+        false
+    };
+    !is_required
 }
 
-/// What rustc infers from a body and writes for other crates when it only checks, by the same
-/// choice as `should_encode_mir` of rustc.
+/// The items that the types which rustc inferred for other crates name. A function is a type of
+/// its own, and `Iterator::map(f)` or `F::Output` gives a dependent what is in its signature.
+/// The signature names types only as the HIR does, and the hash has the HIR of all the types.
+fn named_by_inference(tcx: TyCtxt<'_>) -> HashSet<LocalDefId> {
+    let mut named = Named {
+        tcx,
+        found: HashSet::new(),
+    };
+    for def in tcx.iter_local_def_id() {
+        if has_hidden_type(tcx, def) {
+            tcx.type_of(def).skip_binder().visit_with(&mut named);
+        }
+    }
+    for &def in tcx.mir_keys(()) {
+        for body in inferred_bodies(tcx, def) {
+            body.visit_with(&mut named);
+        }
+    }
+    named.found
+}
+
+struct Named<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    found: HashSet<LocalDefId>,
+}
+
+impl Named<'_> {
+    /// The generics and the bounds of a closure are those of the function around it.
+    fn add(&mut self, def: DefId) {
+        let mut next = Some(def);
+        while let Some(def) = next {
+            if let Some(local) = def.as_local() {
+                self.found.insert(local);
+            }
+            next = self.tcx.generics_of(def).parent;
+        }
+    }
+}
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for Named<'tcx> {
+    fn visit_ty(&mut self, ty: Ty<'tcx>) {
+        if let ty::FnDef(def, _)
+        | ty::Closure(def, _)
+        | ty::CoroutineClosure(def, _)
+        | ty::Coroutine(def, _)
+        | ty::CoroutineWitness(def, _) = ty.kind()
+        {
+            self.add(def);
+        }
+        ty.super_visit_with(self);
+    }
+}
+
+/// The MIR of `def` that rustc writes for other crates when it only checks, by the same choice as
+/// `should_encode_mir` of rustc.
+fn inferred_bodies(tcx: TyCtxt<'_>, def: LocalDefId) -> Vec<&Body<'_>> {
+    if is_in_private_body(tcx, def) {
+        return Vec::new();
+    }
+    let body = if is_coroutine(tcx, def) {
+        tcx.optimized_mir(def)
+    } else if is_evaluated(tcx, def) {
+        tcx.mir_for_ctfe(def)
+    } else {
+        return Vec::new();
+    };
+    std::iter::once(body).chain(tcx.promoted_mir(def)).collect()
+}
+
+/// What rustc infers from a body and writes for other crates.
 fn evaluated(
     tcx: TyCtxt<'_>,
     def: LocalDefId,
     state: &mut StableHashState<'_>,
     hasher: &mut StableHasher,
 ) {
-    if is_in_private_body(tcx, def) {
+    let bodies = inferred_bodies(tcx, def);
+    if bodies.is_empty() {
         return;
     }
+    def.stable_hash(state, hasher);
+    bodies.stable_hash(state, hasher);
     if is_coroutine(tcx, def) {
-        def.stable_hash(state, hasher);
-        tcx.optimized_mir(def).stable_hash(state, hasher);
         tcx.mir_coroutine_witnesses(def).stable_hash(state, hasher);
-    } else if is_evaluated(tcx, def) {
-        def.stable_hash(state, hasher);
-        tcx.mir_for_ctfe(def).stable_hash(state, hasher);
     }
 }
 
@@ -264,41 +344,51 @@ fn is_in_private_body(tcx: TyCtxt<'_>, def: LocalDefId) -> bool {
 }
 
 /// The place of each call at compile time that can put its own place into a value, as
-/// `Location::caller` does. A function of the standard library that knows its caller only
-/// panics with it.
+/// `Location::caller` does.
 fn places_in_values(tcx: TyCtxt<'_>, state: &mut StableHashState<'_>, hasher: &mut StableHasher) {
     for &def in tcx.mir_keys(()) {
-        if !is_evaluated(tcx, def) || is_in_private_body(tcx, def) {
+        if !is_evaluated(tcx, def) {
             continue;
         }
-        for block in tcx.mir_for_ctfe(def).basic_blocks.iter() {
+        for block in inferred_bodies(tcx, def)
+            .iter()
+            .flat_map(|body| body.basic_blocks.iter())
+        {
             let TerminatorKind::Call { func, fn_span, .. } = &block.terminator.kind else {
                 continue;
             };
-            let Some((callee, _)) = func.const_fn_def() else {
+            let callee = func.const_fn_def().map(|(callee, _)| callee);
+            if callee.is_some_and(|callee| !tells_place(tcx, callee)) {
                 continue;
-            };
-            let is_std = matches!(
-                tcx.crate_name(callee.krate),
-                sym::core | sym::alloc | sym::std
-            );
-            let tells_place = if is_std {
-                tcx.item_name(callee).as_str().contains("caller")
-            } else {
-                tcx.codegen_fn_attrs(callee)
-                    .flags
-                    .contains(CodegenFnAttrFlags::TRACK_CALLER)
-            };
-            if tells_place {
-                let source_map = tcx.sess.source_map();
-                for span in [fn_span, &fn_span.source_callsite()] {
-                    let start = source_map.lookup_char_pos(span.lo());
-                    start.file.name.stable_hash(state, hasher);
-                    start.line.stable_hash(state, hasher);
-                    start.col.0.stable_hash(state, hasher);
-                }
+            }
+            let source_map = tcx.sess.source_map();
+            for span in [fn_span, &fn_span.source_callsite()] {
+                let start = source_map.lookup_char_pos(span.lo());
+                start.file.name.stable_hash(state, hasher);
+                start.line.stable_hash(state, hasher);
+                start.col.0.stable_hash(state, hasher);
             }
         }
+    }
+}
+
+/// Whether a call of `callee` can give its place to the callee. A function of the standard library
+/// that knows its caller only panics with it. The `impl` that a trait method leads to can have
+/// the attribute when the trait does not.
+fn tells_place(tcx: TyCtxt<'_>, callee: DefId) -> bool {
+    if tcx.trait_of_assoc(callee).is_some() {
+        return true;
+    }
+    let is_std = matches!(
+        tcx.crate_name(callee.krate),
+        sym::core | sym::alloc | sym::std
+    );
+    if is_std {
+        tcx.item_name(callee).as_str().contains("caller")
+    } else {
+        tcx.codegen_fn_attrs(callee)
+            .flags
+            .contains(CodegenFnAttrFlags::TRACK_CALLER)
     }
 }
 
