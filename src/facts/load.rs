@@ -751,13 +751,14 @@ struct ResolvedPackage {
     name: String,
     version: String,
     #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
     targets: Vec<ResolvedTarget>,
 }
 
 #[derive(Deserialize)]
 struct ResolvedTarget {
     name: String,
-    src_path: PathBuf,
     #[serde(default)]
     kind: Vec<String>,
 }
@@ -852,10 +853,10 @@ fn linkable(resolved: &ResolvedMetadata) -> BTreeMap<String, macros::Package> {
             let linkable = macros::Package {
                 name: package.name.clone(),
                 version: package.version.clone(),
+                source: package.source.clone(),
                 features: node.features.clone(),
                 is_macro: package.targets.iter().any(is_macro),
-                library: library
-                    .map(|target| (target.src_path.clone(), normalize_crate_name(&target.name))),
+                library: library.map(|target| normalize_crate_name(&target.name)),
                 links: links.map(|dep| dep.pkg.clone()).collect(),
             };
             Some((package.id.clone(), linkable))

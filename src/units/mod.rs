@@ -114,8 +114,8 @@ struct Record {
     externs: Vec<Extern>,
     /// The other compiled crates that the dep-info lists, which `-Zbinary-dep-depinfo` asks for.
     loaded: Vec<Extern>,
-    /// The crates of the procedural macros that the unit loaded.
-    macros: Vec<String>,
+    /// The crates of the procedural macros that the unit called.
+    macros: BTreeSet<String>,
     /// Files that would be read, or make a module ambiguous, if they were there.
     absent: Vec<PathBuf>,
     /// Cleared when something that this record cannot tell may have been read. The interface is
@@ -165,8 +165,10 @@ struct Identity {
 /// What a compilation tells about the crate it compiled.
 pub struct Compiled {
     pub crates: BTreeSet<String>,
-    /// The procedural macros that it loaded: the name of the crate and the library.
-    pub macros: Vec<(String, PathBuf)>,
+    /// The crates of the procedural macros that it called.
+    pub macros: BTreeSet<String>,
+    /// The libraries of all the procedural macros that it loaded.
+    pub libraries: Vec<PathBuf>,
     pub interface: Option<String>,
     /// The kept metadata still describes the crate, and rustc wrote none.
     pub same_interface: bool,
@@ -350,8 +352,8 @@ impl Unit {
             .any(|path| path.exists() && !paths.contains(path));
         let mut is_complete = !is_ambiguous;
         let mut sources = Vec::with_capacity(paths.len());
-        let (macros, libraries): (Vec<_>, Vec<_>) = compiled.macros.into_iter().unzip();
-        let mut loaded = libraries
+        let mut loaded = compiled
+            .libraries
             .into_iter()
             .map(Extern::new)
             .collect::<Option<Vec<_>>>()?;
@@ -386,7 +388,7 @@ impl Unit {
             sources,
             externs,
             loaded,
-            macros,
+            macros: compiled.macros,
             absent: absent.into_iter().filter(|path| !path.exists()).collect(),
             is_complete,
             interface: compiled.interface,
@@ -728,15 +730,15 @@ fn other_module(path: &Path) -> Option<PathBuf> {
 }
 
 /// Whether all of these macros give the same output for the same call, see [`macros`].
-fn are_pure(loaded: &[String]) -> bool {
-    if loaded.is_empty() {
+fn are_pure(called: &BTreeSet<String>) -> bool {
+    if called.is_empty() {
         return true;
     }
     let pure: BTreeSet<String> = std::env::var_os(macros::VARIABLE)
         .and_then(|path| fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    loaded.iter().all(|name| pure.contains(name))
+    called.is_subset(&pure)
 }
 
 /// Removes the metadata of each unit in `units`, which has the kept units, that Cargo would take

@@ -45,6 +45,7 @@ use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
 use rustc_session::Session;
 use rustc_span::Symbol;
+use rustc_span::hygiene::LocalExpnId;
 
 use korsai::BUG_REPORT_URL;
 use korsai::models::schema::ActiveModels;
@@ -183,7 +184,8 @@ impl Callbacks for ExtractCallbacks {
                 .iter()
                 .map(|&krate| tcx.crate_name(krate).to_string())
                 .collect(),
-            macros: loaded_macros(tcx),
+            macros: called_macros(tcx),
+            libraries: loaded_libraries(tcx),
             interface,
             same_interface,
         });
@@ -195,16 +197,28 @@ impl Callbacks for ExtractCallbacks {
     }
 }
 
-/// The procedural macros that the compiler loaded for this crate. A dynamic library that is not
-/// one counts as one, except the standard library.
-fn loaded_macros(tcx: TyCtxt<'_>) -> Vec<(String, PathBuf)> {
+/// The dynamic libraries that the compiler loaded for this crate, which are procedural macros,
+/// except those of the standard library.
+fn loaded_libraries(tcx: TyCtxt<'_>) -> Vec<PathBuf> {
     let sysroot = tcx.sess.opts.sysroot.path();
     tcx.crates(())
         .iter()
-        .filter_map(|&krate| {
-            let library = tcx.used_crate_source(krate).dylib.clone()?;
-            (!library.starts_with(sysroot)).then(|| (tcx.crate_name(krate).to_string(), library))
+        .filter_map(|&krate| tcx.used_crate_source(krate).dylib.clone())
+        .filter(|library| !library.starts_with(sysroot))
+        .collect()
+}
+
+/// The crates of the procedural macros that this crate called. rustc loads many more, since a
+/// crate below that called one names it. Each call of a macro has an expansion, also when the
+/// macro gives back nothing.
+fn called_macros(tcx: TyCtxt<'_>) -> BTreeSet<String> {
+    let end = LocalExpnId::fresh_empty();
+    (0..end.as_u32())
+        .filter_map(|at| LocalExpnId::from_u32(at).expn_data().macro_def_id)
+        .filter(|macro_id| {
+            !macro_id.is_local() && tcx.used_crate_source(macro_id.krate).dylib.is_some()
         })
+        .map(|macro_id| tcx.crate_name(macro_id.krate).to_string())
         .collect()
 }
 
