@@ -113,6 +113,8 @@ struct Record {
     /// The crates that the unit loaded, whose packages it looks up in the plan.
     crates: BTreeSet<String>,
     sources: Vec<Source>,
+    /// The canonical path of each file that the facts name, `None` when there was no file.
+    real_paths: BTreeMap<PathBuf, Option<PathBuf>>,
     externs: Vec<Extern>,
     /// The other compiled crates that the dep-info lists, which `-Zbinary-dep-depinfo` asks for.
     loaded: Vec<Extern>,
@@ -174,6 +176,8 @@ pub struct Compiled {
     pub libraries: Vec<PathBuf>,
     /// The files that rustc and the driver asked for.
     pub reads: BTreeMap<PathBuf, Read>,
+    /// The canonical path of each file that the driver asked for one, as the record has it.
+    pub real_paths: BTreeMap<PathBuf, Option<PathBuf>>,
     pub interface: Option<String>,
     /// The kept metadata still describes the crate, and rustc wrote none.
     pub same_interface: bool,
@@ -328,6 +332,10 @@ impl Unit {
                 .sources
                 .iter()
                 .all(|source| hash_file(&source.path).is_ok_and(|hash| hash == source.hash))
+            && record
+                .real_paths
+                .iter()
+                .all(|(path, real)| crate::wire::canonicalize(path).ok() == *real)
             && (record.plan_hash == plan_hash()
                 || self
                     .plan(&record.crates)
@@ -355,10 +363,11 @@ impl Unit {
         // rustc has all it needs of them in its arguments and variables.
         if !compiled.macros.is_empty() {
             let package = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
-            missing = package
-                .as_ref()
-                .map(|dir| (dir.join("Cargo.toml.orig"), Read::Missing));
-            paths.extend(package.map(|dir| dir.join("Cargo.toml")));
+            if let Some(package) = package {
+                paths.insert(package.join("Cargo.toml"));
+                let published = package.join("Cargo.toml.orig");
+                missing = Some((published, Read::Missing));
+            }
             let workspace = PathBuf::from("Cargo.toml");
             if workspace.is_file() {
                 paths.insert(workspace);
@@ -412,6 +421,7 @@ impl Unit {
             plan: self.plan(&compiled.crates)?,
             crates: compiled.crates,
             sources,
+            real_paths: compiled.real_paths,
             externs,
             loaded,
             macros: compiled.macros,

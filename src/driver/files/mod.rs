@@ -65,7 +65,7 @@ impl FilePathCache {
                 rel: None,
             };
         };
-        let canonical = korsai::wire::canonicalize(raw).ok();
+        let canonical = self.reads.canonicalize(raw);
         if let Some(canon) = &canonical
             && let Some(rel) = relative_path(&self.ws_root, canon)
         {

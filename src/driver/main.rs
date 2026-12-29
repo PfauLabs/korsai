@@ -186,6 +186,7 @@ impl Callbacks for ExtractCallbacks {
             macros: called_macros(tcx),
             libraries: loaded_libraries(tcx),
             reads: self.reads.of_unit(tcx),
+            real_paths: self.reads.real_paths(),
             interface,
             same_interface,
         });
@@ -372,7 +373,8 @@ fn load_context(
     };
     let joined_src = root.join(&source_path);
     let lexical_src = normalize_lexical(&joined_src);
-    let canonical_src = korsai::wire::canonicalize(&joined_src).ok();
+    let reads = FileReads::new(load_edits(&root)?);
+    let canonical_src = reads.canonicalize(&joined_src);
     // Match lexically first so symlinked source files inside a Bazel sandbox stay under `root`,
     // then fall back to canonical path equality for Cargo's canonicalized target paths.
     let is_source = |t: &&TargetInfo| {
@@ -405,7 +407,7 @@ fn load_context(
     };
 
     Ok(Some(ExtractCallbacks {
-        reads: FileReads::new(load_edits(&root)?),
+        reads,
         facts_file: explicit_out.unwrap_or_else(|| facts_file_path(args, &target)),
         root,
         plan: PlanSource::File { plan, target },

@@ -18,6 +18,7 @@ use super::EditedFiles;
 pub struct FileReads {
     edits: EditedFiles,
     seen: Arc<Mutex<BTreeMap<PathBuf, Read>>>,
+    real: Arc<Mutex<BTreeMap<PathBuf, Option<PathBuf>>>>,
 }
 
 impl FileReads {
@@ -45,6 +46,40 @@ impl FileReads {
         reads
     }
 
+    /// The canonical path of the file at `path`, which the facts name it by.
+    pub fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+        let real = korsai::wire::canonicalize(path).ok();
+        let before = self
+            .real
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.to_owned(), real.clone());
+        if before.is_some_and(|before| before != real) {
+            self.note(path, Read::Unknown);
+        }
+        real
+    }
+
+    /// The path that [`Self::canonicalize`] gave for each file.
+    pub fn real_paths(&self) -> BTreeMap<PathBuf, Option<PathBuf>> {
+        self.real
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn note_failure(&self, path: &Path, error: &io::Error) {
+        let is_missing = error.kind() == io::ErrorKind::NotFound;
+        self.note(
+            path,
+            if is_missing {
+                Read::Missing
+            } else {
+                Read::Unknown
+            },
+        );
+    }
+
     fn note(&self, path: &Path, read: Read) {
         self.seen
             .lock()
@@ -69,13 +104,19 @@ impl FileLoader for FileReads {
     }
 
     fn read_file(&self, path: &Path) -> io::Result<String> {
-        let text = self.edits.read_file(path)?;
+        let text = self
+            .edits
+            .read_file(path)
+            .inspect_err(|error| self.note_failure(path, error))?;
         self.note(path, Read::Text(hash_text(text.as_bytes())));
         Ok(text)
     }
 
     fn read_binary_file(&self, path: &Path) -> io::Result<Arc<[u8]>> {
-        let bytes = self.edits.read_binary_file(path)?;
+        let bytes = self
+            .edits
+            .read_binary_file(path)
+            .inspect_err(|error| self.note_failure(path, error))?;
         self.note(path, Read::Text(hash_text(&bytes)));
         Ok(bytes)
     }

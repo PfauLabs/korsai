@@ -521,6 +521,74 @@ fn a_macro_that_reads_on_its_own_is_asked_again() {
     compare(&root, Reuse::Fast, "a unit with such a macro");
 }
 
+/// When the facts of each unit were written.
+fn written(root: &Path) -> Vec<std::time::SystemTime> {
+    facts_files(root)
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().modified().unwrap())
+        .collect()
+}
+
+/// The facts name a file by its canonical path, and the settings go by that name.
+#[test]
+#[cfg(unix)]
+fn a_link_that_goes_elsewhere_is_seen() {
+    type Change = fn(&Path);
+    fn link(to: &str, at: &Path) {
+        std::os::unix::fs::symlink(to, at).unwrap();
+    }
+    let changes: [(&str, Change, Change); 3] = [
+        (
+            "another target",
+            |src| link("../one", &src.join("k")),
+            |src| {
+                fs::remove_file(src.join("k")).unwrap();
+                link("../two", &src.join("k"));
+            },
+        ),
+        (
+            "a directory for a link",
+            |src| link("../one", &src.join("k")),
+            |src| {
+                fs::remove_file(src.join("k")).unwrap();
+                fs::rename(src.join("../two"), src.join("k")).unwrap();
+            },
+        ),
+        (
+            "a link for a file",
+            |src| fs::rename(src.join("../two/mod.rs"), src.join("k.rs")).unwrap(),
+            |src| {
+                fs::remove_file(src.join("k.rs")).unwrap();
+                link("../one/mod.rs", &src.join("k.rs"));
+            },
+        ),
+    ];
+    let lib = "mod k;\npub use k::*;\n";
+    let module = "pub fn a(l: &[u8]) -> u8 { l[0] }\n";
+    for ((name, before, after), reuse) in changes
+        .into_iter()
+        .flat_map(|change| MODES.map(|reuse| (change, reuse)))
+    {
+        let root = workspace(&[
+            ("base/src/lib.rs", lib),
+            ("base/one/mod.rs", module),
+            ("base/two/mod.rs", module),
+        ]);
+        let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let settings = "[workspace.metadata.korsai]\nexclude_paths = [\"base/one/**\"]\n";
+        write_files(&root, &[("Cargo.toml", &format!("{manifest}\n{settings}"))]);
+        let src = root.join("base/src");
+        before(&src);
+        let first = outcome(&root, reuse);
+        after(&src);
+        write_files(&root, &[("base/src/lib.rs", lib)]);
+        let found = outcome(&root, reuse);
+        assert_ne!(found, first, "{name}, {reuse:?}");
+        fs::remove_dir_all(root.join("target")).unwrap();
+        assert_eq!(found, outcome(&root, reuse), "{name}, {reuse:?}");
+    }
+}
+
 #[test]
 fn a_damaged_unit_is_not_used() {
     let base = "pub fn first(list: &[u8]) -> u8 { *list.first().unwrap() }\n";
@@ -577,20 +645,14 @@ fn a_source_is_known_by_the_bytes_on_disk() {
         ),
     ]);
     let raw = root.join("base/src/raw");
-    let written = || {
-        facts_files(&root)
-            .iter()
-            .map(|path| fs::metadata(path).unwrap().modified().unwrap())
-            .collect::<Vec<_>>()
-    };
     for reuse in MODES {
         fs::write(&raw, [0xff, 0]).unwrap();
         assert!(compare(&root, reuse, "as it was"));
-        let before = written();
+        let before = written(&root);
         write_files(&root, &[("base/src/lib.rs", base)]);
         fs::write(&raw, [0xff, 0]).unwrap();
         outcome(&root, reuse);
-        assert_eq!(written(), before, "{reuse:?}");
+        assert_eq!(written(&root), before, "{reuse:?}");
         fs::write(&raw, [0xfe, 0]).unwrap();
         assert!(!compare(&root, reuse, "other bytes"));
     }

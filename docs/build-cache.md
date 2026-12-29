@@ -97,6 +97,8 @@ was made from:
   the content of the manifests of the package and the workspace. For a source, and for a file that `include!`, `include_str!` or `include_bytes!` names,
   and for a module that this build leaves out, this is what the compilation read, not what is on
   disk after it.
+- the canonical path of each source, because the facts name a file by it: a link that goes elsewhere
+  gives other facts also when the content is the same
 - the crates of the procedural macros that the unit calls
 - the identity of each `--extern` file, of each compiled crate that the dep-info lists and of
   each procedural macro that the unit loads: its size, its time and its inode (on Windows, its
