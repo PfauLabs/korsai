@@ -95,7 +95,8 @@ was made from:
 - the variables that the dep-info lists, and `KORSAI_DRIVER_STAMP` and `KORSAI_MODELS_HASH`
 - the content of each file that the dep-info lists, and of the manifests of the package and the
   workspace
-- the identity of each `--extern` file: its size, its time and its inode
+- the identity of each `--extern` file, and of each compiled crate that the dep-info lists: its
+  size, its time and its inode
 - the part of the plan that the driver uses for the unit: its targets, its package and the
   packages of the crates that it loads
 - the time of the last run of the build script, when the package has one
@@ -123,6 +124,10 @@ not use the cache for `korsai fix` and for the older state of `--since`.
 
 The outputs are hard links to the files of Cargo, so the cache needs almost no more space. Each
 unit has one record, the last one.
+
+A cache above `korsai` that replays a unit does not run `korsai`, so the unit gets no new record.
+The next edit then compiles the dependents of this unit again. Do not declare `korsai` to such a
+cache when most runs are in the same checkout.
 
 ## The findings of the last run
 

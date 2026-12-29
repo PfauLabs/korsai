@@ -86,6 +86,8 @@ pub struct Unit {
     invocation: u64,
     source: PathBuf,
     externs: Vec<PathBuf>,
+    /// Where the compiler looks for the crates below the unit.
+    searched: BTreeSet<PathBuf>,
     kept: PathBuf,
     metadata: PathBuf,
     facts: PathBuf,
@@ -106,6 +108,8 @@ struct Record {
     crates: BTreeSet<String>,
     sources: Vec<Source>,
     externs: Vec<Extern>,
+    /// The other compiled crates that the dep-info lists, which `-Zbinary-dep-depinfo` asks for.
+    loaded: Vec<Extern>,
     interface: Option<String>,
 }
 
@@ -165,10 +169,17 @@ impl Unit {
         let extra = codegen_option(args, "extra-filename")?;
         let id = extra.strip_prefix('-').filter(|id| !id.is_empty())?;
         let facts = facts_file_name(&crate_name, id);
+        let externs = named_paths(args, "--extern");
+        let searched = externs
+            .iter()
+            .filter_map(|path| Some(path.parent()?.to_owned()))
+            .chain(named_paths(args, "-L"))
+            .collect();
         Some(Self {
             invocation: invocation(args)?,
             source,
-            externs: externs(args),
+            externs,
+            searched,
             kept: unit_dir(&units, &facts),
             metadata: out_dir.join(format!("lib{crate_name}{extra}.rmeta")),
             facts: out_dir.join(facts),
@@ -242,9 +253,8 @@ impl Unit {
                 .externs
                 .iter()
                 .zip(&self.externs)
-                .all(|(seen, path)| {
-                    seen.path == *path && Identity::of(path).is_some_and(|file| file == seen.file)
-                })
+                .all(|(seen, path)| seen.path == *path && seen.holds())
+            && record.loaded.iter().all(Extern::holds)
             && record
                 .sources
                 .iter()
@@ -280,9 +290,16 @@ impl Unit {
             paths.insert(workspace);
         }
         let mut sources = Vec::with_capacity(paths.len());
+        let mut loaded = Vec::new();
         for path in paths {
-            if !self.is_settled(&path) {
+            let is_searched = path.parent().is_some_and(|dir| self.searched.contains(dir));
+            // Cargo starts the unit as soon as the crates below it are written.
+            if !(is_compiled(&path) && is_searched || self.is_settled(&path)) {
                 return None;
+            }
+            if is_compiled(&path) {
+                loaded.push(Extern::new(path)?);
+                continue;
             }
             sources.push(Source {
                 hash: hash_file(&path).ok()?,
@@ -292,12 +309,7 @@ impl Unit {
         let externs = self
             .externs
             .iter()
-            .map(|path| {
-                Some(Extern {
-                    file: Identity::of(path)?,
-                    path: path.clone(),
-                })
-            })
+            .map(|path| Extern::new(path.clone()))
             .collect::<Option<Vec<_>>>()?;
         let mut variables = dep_info.variables;
         variables.remove(PLAN_HASH);
@@ -309,6 +321,7 @@ impl Unit {
             crates: compiled.crates,
             sources,
             externs,
+            loaded,
             interface: compiled.interface,
         })
     }
@@ -385,6 +398,17 @@ impl Unit {
     }
 }
 
+impl Extern {
+    fn new(path: PathBuf) -> Option<Self> {
+        let file = Identity::of(&path)?;
+        Some(Self { path, file })
+    }
+
+    fn holds(&self) -> bool {
+        Identity::of(&self.path).is_some_and(|file| file == self.file)
+    }
+}
+
 impl Identity {
     fn of(path: &Path) -> Option<Self> {
         let metadata = fs::metadata(path).ok()?;
@@ -454,21 +478,27 @@ fn invocation(args: &[String]) -> Option<u64> {
     Some(hash.finish())
 }
 
-/// The files that `--extern name=path` names.
-fn externs(args: &[String]) -> Vec<PathBuf> {
+/// The paths that `flag` gives as `name=path`, such as `--extern` and `-L`.
+fn named_paths(args: &[String], flag: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let value = if arg == "--extern" {
-            args.next().map(String::as_str)
-        } else {
-            arg.strip_prefix("--extern=")
+        let value = match arg.strip_prefix(flag) {
+            Some("") => args.next().map(String::as_str),
+            Some(value) => Some(value.strip_prefix('=').unwrap_or(value)),
+            None => None,
         };
         if let Some((_, path)) = value.and_then(|value| value.split_once('=')) {
             found.push(PathBuf::from(path));
         }
     }
     found
+}
+
+fn is_compiled(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "rmeta" | "rlib" | "so" | "dylib" | "dll"))
 }
 
 fn plan_hash() -> Option<String> {
