@@ -77,7 +77,7 @@ fn compile(driver: &mut Command) -> io::Result<ExitCode> {
     Err(driver.exec())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn compile(driver: &mut Command) -> io::Result<ExitCode> {
     let code = driver.status()?.code();
     Ok(code
@@ -161,7 +161,7 @@ struct Digest {
 struct Identity {
     length: u64,
     written: Duration,
-    /// The device and the inode, on Unix.
+    /// The device and the inode, or on Windows the volume and the index of the file.
     place: [u64; 2],
 }
 
@@ -350,15 +350,20 @@ impl Unit {
     fn new_record(&self, compiled: Compiled) -> Option<Record> {
         let dep_info = DepInfo::parse(&fs::read_to_string(&self.dep_info).ok()?)?;
         let mut paths = dep_info.sources;
+        let mut missing = None;
         // Macros read the manifests without telling rustc, for one to find how a crate is named.
-        let package = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
-        let published = package.as_ref().map(|dir| dir.join("Cargo.toml.orig"));
-        paths.extend(package.map(|dir| dir.join("Cargo.toml")));
-        let workspace = PathBuf::from("Cargo.toml");
-        if workspace.is_file() {
-            paths.insert(workspace);
+        // rustc has all it needs of them in its arguments and variables.
+        if !compiled.macros.is_empty() {
+            let package = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+            missing = package
+                .as_ref()
+                .map(|dir| (dir.join("Cargo.toml.orig"), Read::Missing));
+            paths.extend(package.map(|dir| dir.join("Cargo.toml")));
+            let workspace = PathBuf::from("Cargo.toml");
+            if workspace.is_file() {
+                paths.insert(workspace);
+            }
         }
-        let missing = published.map(|path| (path, Read::Missing));
         let mut is_complete = true;
         let mut absent = Vec::new();
         let mut sources = Vec::with_capacity(paths.len());
@@ -528,21 +533,30 @@ impl Identity {
                 .ok()?
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .ok()?,
-            place: place(&metadata),
+            place: place(&metadata)?,
         })
     }
 }
 
 #[cfg(unix)]
-fn place(metadata: &fs::Metadata) -> [u64; 2] {
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "other platforms cannot always tell"
+)]
+fn place(metadata: &fs::Metadata) -> Option<[u64; 2]> {
     use std::os::unix::fs::MetadataExt as _;
 
-    [metadata.dev(), metadata.ino()]
+    Some([metadata.dev(), metadata.ino()])
 }
 
-#[cfg(not(unix))]
-const fn place(_metadata: &fs::Metadata) -> [u64; 2] {
-    [0; 2]
+#[cfg(windows)]
+fn place(metadata: &fs::Metadata) -> Option<[u64; 2]> {
+    use std::os::windows::fs::MetadataExt as _;
+
+    Some([
+        metadata.volume_serial_number()?.into(),
+        metadata.file_index()?,
+    ])
 }
 
 /// Whether the file has the content that a compiler that ran since `started` used: it was last
@@ -576,9 +590,11 @@ fn placed(metadata: &fs::Metadata) -> Option<SystemTime> {
     SystemTime::UNIX_EPOCH.checked_add(seconds.checked_add(rest)?)
 }
 
-#[cfg(not(unix))]
-fn placed(metadata: &fs::Metadata) -> Option<SystemTime> {
-    metadata.created().ok()
+/// The standard library does not give the change time, and the creation time does not tell: Windows
+/// gives a file that takes the name of another within seconds the creation time of that one.
+#[cfg(windows)]
+const fn placed(_metadata: &fs::Metadata) -> Option<SystemTime> {
+    None
 }
 
 /// Hashes what Cargo gives the compiler: the arguments, the directory and the variables that
@@ -867,12 +883,11 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     #[test]
-    #[cfg(unix)]
     fn a_new_file_with_an_old_time_is_not_settled() {
         let path = std::env::temp_dir().join(format!("korsai-settled-{}", std::process::id()));
         let started = SystemTime::now();

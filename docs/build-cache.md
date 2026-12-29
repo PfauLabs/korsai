@@ -93,13 +93,14 @@ was made from:
 - the arguments of rustc, the working directory and the `CARGO_*`, `RUSTC_*` and `OUT_DIR`
   variables
 - the variables that the dep-info lists, and `KORSAI_DRIVER_STAMP` and `KORSAI_MODELS_HASH`
-- the content of each file that the dep-info lists, and of the manifests of the package and the
-  workspace. For a source, and for a file that `include!`, `include_str!` or `include_bytes!` names,
+- the content of each file that the dep-info lists. When the unit calls a procedural macro, also
+  the content of the manifests of the package and the workspace. For a source, and for a file that `include!`, `include_str!` or `include_bytes!` names,
   and for a module that this build leaves out, this is what the compilation read, not what is on
   disk after it.
 - the crates of the procedural macros that the unit calls
 - the identity of each `--extern` file, of each compiled crate that the dep-info lists and of
-  each procedural macro that the unit loads: its size, its time and its inode. A dynamic library
+  each procedural macro that the unit loads: its size, its time and its inode (on Windows, its
+  volume and its file index). A dynamic library
   with another identity also holds when its content is the same.
 - the paths at which the compilation looked for the file of a module and found none
 - the part of the plan that the driver uses for the unit: its targets, its package and the
@@ -186,11 +187,17 @@ KORSAI_SEEDS=0..200 cargo nextest run --locked --run-ignored only many_random_ed
 
 ### Limits
 
-The driver does not see the read of some inputs: the manifests, the files that a macro declares, and the
-compiled crates outside the search path of the unit. A record does not restore the unit when such an
+The driver does not see the read of some inputs: the manifests, which only macros read, the files
+that a macro declares, and the compiled crates outside the search path of the unit. A record does not restore the unit when such an
 input was written, or put in its place, after the start of the compilation. If a parent directory of
 a manifest is replaced in this time, `korsai` does not see it. This matters only for a macro that
 reads the manifest, and thus only in the mode `fast`.
+
+Windows gives `korsai` no time at which a file got its place: the standard library does not have
+the change time, and a new file can get the creation time of the file that it replaces. Thus on
+Windows a record with such an input never restores the unit. A unit that calls a procedural macro is
+always one of these, so Cargo compiles it again also in the mode `fast`. The other units are
+restored as on Unix. When a file system gives no file index, `korsai` keeps no unit there.
 
 An edit that keeps the time of a file is not seen, because Cargo does not ask for the unit. With
 incremental compilation and `-Zcache-proc-macros`, rustc itself keeps the output of a derive macro.

@@ -13,7 +13,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Changed
 
-- `korsai check` is faster after an edit. Outside CI, a change inside a function no longer compiles again every crate that depends on it: korsai keeps the outputs of each crate in `target/korsai/units` and uses them while nothing that the crate can see changed. An edit in a crate below 330 others takes 7 seconds and not 27.
+- `korsai check` is faster after an edit. Outside CI, a change inside a function no longer compiles again every crate that depends on it: korsai keeps the outputs of each crate in `target/korsai/units` and uses them while nothing that the crate can see changed. An edit in a crate below 330 others takes 7 seconds and not 27. On Windows, a crate that calls a procedural macro is still compiled again.
 - `korsai check` does not run the rules again when the facts and the settings are those of the last run.
 - `korsai check` no longer waits for Cargo to write the `.d` files of the workspace, which took seconds in a large workspace, and compares the functions for `repeated-logic` on every core.
 - `long-file` and `wide-directory` are off by default, also with `--profile all`. To keep one on, add `enabled = true` to its table in the settings, such as `[workspace.metadata.korsai.rules.long-file]`. A rule with an option of its own set, such as `max_lines`, stays on.

@@ -333,11 +333,11 @@ const SEQUENCES: &[Sequence] = &[
         )]],
     },
     Sequence {
-        name: "a module that this platform leaves out",
+        name: "a module of another platform",
         files: &[
             (
                 "base/src/lib.rs",
-                "#[cfg(windows)]\nmod win;\nfn helper() -> u8 { 1 }\npub fn plain() -> u8 { 1 }\n",
+                "#[cfg(target_os = \"wasi\")]\nmod win;\nfn helper() -> u8 { 1 }\npub fn plain() -> u8 { 1 }\n",
             ),
             ("user/src/lib.rs", "pub fn go() -> u8 { base::plain() }\n"),
         ],
