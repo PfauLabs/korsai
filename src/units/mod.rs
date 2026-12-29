@@ -366,7 +366,11 @@ impl Unit {
             if let Some(package) = package {
                 paths.insert(package.join("Cargo.toml"));
                 let published = package.join("Cargo.toml.orig");
-                missing = Some((published, Read::Missing));
+                if published.exists() {
+                    paths.insert(published);
+                } else {
+                    missing = Some((published, Read::Missing));
+                }
             }
             let workspace = PathBuf::from("Cargo.toml");
             if workspace.is_file() {
@@ -382,6 +386,8 @@ impl Unit {
                 Read::Text(hash) => sources.push(Source { path, hash }),
                 Read::Missing => {
                     is_complete &= !path.exists();
+                    // Also one that has appeared since: `drop_outdated` has the unit compiled again,
+                    // which Cargo would not, and that compilation finds the file.
                     absent.push(path);
                 }
                 Read::Unknown => is_complete = false,

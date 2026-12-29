@@ -519,6 +519,12 @@ fn a_macro_that_reads_on_its_own_is_asked_again() {
     compare(&root, Reuse::Fast, "a macro that reads nothing");
     touch();
     compare(&root, Reuse::Fast, "a unit with such a macro");
+    write_files(&root, &[("base/Cargo.toml.orig", "# published\n")]);
+    touch();
+    let found = outcome(&root, Reuse::Fast);
+    let before = written(&root);
+    assert_eq!(outcome(&root, Reuse::Fast), found);
+    assert_eq!(written(&root), before, "a run without a change");
 }
 
 /// When the facts of each unit were written.
