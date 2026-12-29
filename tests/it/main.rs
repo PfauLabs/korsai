@@ -2724,6 +2724,7 @@ fn exclude_and_setup_target_options() {
     korsai::parse(args("setup somewhere")).unwrap_err();
 }
 
+mod incremental;
 mod models;
 mod neighbours;
 mod offload;
