@@ -13,7 +13,7 @@ pub mod macros;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
@@ -94,6 +94,8 @@ pub struct Unit {
     searched: BTreeSet<PathBuf>,
     kept: PathBuf,
     metadata: PathBuf,
+    /// `metadata` relative to the target directory.
+    output: PathBuf,
     facts: PathBuf,
     dep_info: PathBuf,
     plan: PathBuf,
@@ -124,7 +126,8 @@ struct Record {
     interface: Option<String>,
     /// The kept outputs, so that a damaged one is not used.
     kept: Option<[Identity; 3]>,
-    /// Where Cargo expects the metadata.
+    /// Where Cargo expects the metadata, relative to the target directory: a copy of the
+    /// workspace has a copy of the record.
     output: PathBuf,
     /// The metadata is of an earlier compilation with the same interface.
     is_borrowed: bool,
@@ -206,13 +209,15 @@ impl Unit {
             .filter_map(|path| Some(path.parent()?.to_owned()))
             .chain(named_paths(args, "-L"))
             .collect();
+        let metadata = out_dir.join(format!("lib{crate_name}{extra}.rmeta"));
         Some(Self {
             invocation: invocation(args)?,
+            output: metadata.strip_prefix(units.parent()?).ok()?.to_owned(),
             source,
             externs,
             searched,
             kept: unit_dir(&units, &facts),
-            metadata: out_dir.join(format!("lib{crate_name}{extra}.rmeta")),
+            metadata,
             facts: out_dir.join(facts),
             dep_info: out_dir.join(format!("{crate_name}{extra}.d")),
             plan,
@@ -394,7 +399,7 @@ impl Unit {
             interface: compiled.interface,
             // Known once they are written.
             kept: None,
-            output: self.metadata.clone(),
+            output: self.output.clone(),
             is_borrowed: compiled.same_interface,
         })
     }
@@ -767,6 +772,7 @@ fn are_pure(called: &BTreeSet<String>) -> bool {
 /// Returns an error when an output cannot be removed.
 pub fn drop_outdated(units: &Path, root: &Path, borrowed: bool) -> io::Result<bool> {
     let kept = directories(units)?;
+    let target_dir = units.parent().unwrap_or(units);
     let dropped = crate::parallel_map(&kept, |unit| -> io::Result<bool> {
         let Some(record) = fs::read(unit.join(RECORD))
             .ok()
@@ -777,7 +783,13 @@ pub fn drop_outdated(units: &Path, root: &Path, borrowed: bool) -> io::Result<bo
         let is_outdated = record.absent.iter().any(|path| root.join(path).exists());
         if is_outdated || borrowed && record.is_borrowed {
             remove(&unit.join(RECORD))?;
-            remove(&record.output)?;
+            let is_inside = record
+                .output
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)));
+            if is_inside {
+                remove(&target_dir.join(&record.output))?;
+            }
             return Ok(true);
         }
         Ok(false)
