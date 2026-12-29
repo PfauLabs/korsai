@@ -94,7 +94,8 @@ was made from:
   variables
 - the variables that the dep-info lists, and `KORSAI_DRIVER_STAMP` and `KORSAI_MODELS_HASH`
 - the content of each file that the dep-info lists, and of the manifests of the package and the
-  workspace
+  workspace. For a source, and for a file that `include!`, `include_str!` or `include_bytes!` names,
+  this is what rustc read, not what is on disk after the compilation.
 - the crates of the procedural macros that the unit calls
 - the identity of each `--extern` file, of each compiled crate that the dep-info lists and of
   each procedural macro that the unit loads: its size, its time and its inode. A dynamic library
@@ -110,7 +111,7 @@ package or target changes the plan, but it does not change the record of the oth
 ### The two modes
 
 `--reuse` chooses how much `korsai` trusts the unit cache. The default, `auto`, is `strict` when the
-variable `CI` is set and `fast` when it is not.
+variable `CI` is set and `fast` when it is not. Any value counts, also `CI=false` and an empty one.
 
 | | `strict` | `fast` |
 |---|---|---|
@@ -161,7 +162,7 @@ such a result into the metadata, and the hash has each one that rustc writes for
 |---|---|
 | The type behind an `impl Trait`: its auto traits, its size, its drop glue | The inferred type of each opaque type, with the captured types of each closure in it |
 | The signature of a private function that an inferred type names, as `Map<_, F>` and `F::Output` do | The function, without its body, for each function type in a hidden type or in the MIR below |
-| What a coroutine holds across an `await` | The MIR and the layout of each coroutine outside the plain bodies |
+| What a coroutine holds across an `await` | The MIR of each coroutine outside the plain bodies, which has its layout |
 | The value of a constant, a static or an array length; a `const fn` | The body in the HIR, and the MIR for compile time, which has the inferred types, with the promoted parts |
 | The place in a value, by `Location::caller` | The position of each such call in the MIR for compile time and in its promoted parts |
 | The fields of a private type: its auto traits, its layout, its drop glue | The HIR of each type and of each `Drop` impl, private ones and those in a body too |
@@ -184,10 +185,18 @@ KORSAI_SEEDS=0..200 cargo nextest run --locked --run-ignored only many_random_ed
 
 ### Limits
 
-A record does not restore the unit when an input was written, or put in its place, after the start
-of the compilation. An edit that keeps the size and the time of a file is not seen, because Cargo
-does not ask for the unit. The
-driver does not use the cache for `korsai fix` and for the older state of `--since`.
+Some inputs are not sources that rustc read: the manifests, the files that a macro declares, and the
+compiled crates outside the search path of the unit. A record does not restore the unit when such an
+input was written, or put in its place, after the start of the compilation. If a parent directory of
+a manifest is replaced in this time, `korsai` does not see it. This matters only for a macro that
+reads the manifest, and thus only in the mode `fast`.
+
+An edit that keeps the time of a file is not seen, because Cargo does not ask for the unit. With
+incremental compilation and `-Zcache-proc-macros`, rustc itself keeps the output of a derive macro.
+The output of a macro that reads a file then stays old in both modes, as it does without the unit
+cache. In CI, `korsai` turns incremental compilation off when `CARGO_INCREMENTAL` is not set.
+
+The driver does not use the cache for `korsai fix` and for the older state of `--since`.
 
 The outputs are hard links to the files of Cargo, so the cache needs almost no more space. Each
 unit has one record, the last one. The record has the identity of the kept outputs, so a damaged
