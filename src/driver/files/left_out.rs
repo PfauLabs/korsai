@@ -50,7 +50,7 @@ pub fn names(tcx: TyCtxt<'_>, paths: &FilePathCache) -> BTreeSet<NameUse> {
                 (&path, text),
                 &region.modules,
                 TestModules::Skip,
-                |path| paths.exists(path),
+                |path| paths.is_file(tcx, path),
                 read,
             );
             for (_, text) in files {

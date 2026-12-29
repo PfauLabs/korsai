@@ -60,6 +60,11 @@ impl FileReads {
         real
     }
 
+    /// Notes that no record can tell what the file at `path` was.
+    pub fn distrust(&self, path: &Path) {
+        self.note(path, Read::Unknown);
+    }
+
     /// The path that [`Self::canonicalize`] gave for each file.
     pub fn real_paths(&self) -> BTreeMap<PathBuf, Option<PathBuf>> {
         self.real

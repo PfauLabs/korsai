@@ -629,6 +629,30 @@ fn a_damaged_unit_is_not_used() {
     }
 }
 
+/// rustc does not look at the module, so the directory in its place is no error.
+#[test]
+fn a_directory_with_the_name_of_a_module_left_out_is_not_its_file() {
+    let root = workspace(&[
+        (
+            "base/src/lib.rs",
+            "#[cfg(target_os = \"wasi\")]\nmod win;\nfn helper() -> u8 { 1 }\n",
+        ),
+        ("base/src/win.rs/notes", "\n"),
+        (
+            "base/src/win/mod.rs",
+            "pub fn go() -> u8 { crate::helper() }\n",
+        ),
+    ]);
+    let found = warm(&root, Reuse::Fast);
+    assert!(!found.contains("helper"), "{found}");
+    fs::write(
+        root.join("base/src/win/mod.rs"),
+        "pub fn go() -> u8 { 1 }\n",
+    )
+    .unwrap();
+    assert!(outcome(&root, Reuse::Fast).contains("helper"));
+}
+
 #[test]
 fn old_units_do_not_pile_up() {
     let root = workspace(&[

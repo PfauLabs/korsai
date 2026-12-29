@@ -154,8 +154,15 @@ impl FilePathCache {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    pub fn exists(&self, path: &Path) -> bool {
-        self.reads.file_exists(path)
+    /// Whether a file that rustc does not look for is at `path`. A directory there can become one.
+    pub fn is_file(&self, tcx: TyCtxt<'_>, path: &Path) -> bool {
+        let exists = self.reads.file_exists(path);
+        if exists && !path.is_file() {
+            self.track_unloaded(tcx, path);
+            self.reads.distrust(path);
+            return false;
+        }
+        exists
     }
 
     pub fn relative(&self, path: &Path) -> Option<String> {
