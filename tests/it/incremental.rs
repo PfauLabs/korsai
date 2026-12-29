@@ -546,6 +546,103 @@ fn old_units_do_not_pile_up() {
 }
 
 #[test]
+fn a_source_is_known_by_the_bytes_on_disk() {
+    let base = "\u{feff}pub const RAW: &[u8] = include_bytes!(\"raw\");\r\npub const TEXT: &str = include_str!(\"text\");\r\n";
+    let root = workspace(&[
+        ("base/src/lib.rs", base),
+        ("base/src/text", "\u{feff}a\r\n"),
+        (
+            "user/src/lib.rs",
+            "const _: () = assert!(base::RAW[0] == 0xff && base::TEXT.len() == 6);\n",
+        ),
+    ]);
+    let raw = root.join("base/src/raw");
+    let written = || {
+        facts_files(&root)
+            .iter()
+            .map(|path| fs::metadata(path).unwrap().modified().unwrap())
+            .collect::<Vec<_>>()
+    };
+    for reuse in MODES {
+        fs::write(&raw, [0xff, 0]).unwrap();
+        assert!(compare(&root, reuse, "as it was"));
+        let before = written();
+        write_files(&root, &[("base/src/lib.rs", base)]);
+        fs::write(&raw, [0xff, 0]).unwrap();
+        outcome(&root, reuse);
+        assert_eq!(written(), before, "{reuse:?}");
+        fs::write(&raw, [0xfe, 0]).unwrap();
+        assert!(!compare(&root, reuse, "other bytes"));
+    }
+}
+
+/// The compiler waits for the end of a pipe that is in the module `k`, and in that time another
+/// `k`, with files that are older than the run, takes the place of the first.
+#[test]
+#[cfg(unix)]
+fn a_directory_that_is_replaced_during_a_compilation_is_seen() {
+    const GATE: &str = "const _: &[u8] = include_bytes!(\"gate\");\n";
+    let run = |program: &str, args: &[&Path]| {
+        let status = std::process::Command::new(program).args(args).status();
+        assert!(status.unwrap().success(), "{program}");
+    };
+    for (is_link, reuse) in [false, true]
+        .into_iter()
+        .flat_map(|is_link| MODES.map(|reuse| (is_link, reuse)))
+    {
+        // The test unit of the library runs beside it and must not find the module half replaced.
+        let lib = "#[cfg(not(test))]\npub mod k;\n";
+        let root = workspace(&[
+            ("base/src/lib.rs", lib),
+            (
+                "base/old/mod.rs",
+                &format!("{GATE}pub fn a() -> u8 {{ 1 }}\n"),
+            ),
+            (
+                "base/new/mod.rs",
+                &format!("{GATE}pub fn c() -> u8 {{ 1 }}\n"),
+            ),
+            ("user/src/lib.rs", "pub fn go() -> u8 { base::k::a() }\n"),
+        ]);
+        let [old, new, module] = ["base/old", "base/new", "base/src/k"].map(|path| root.join(path));
+        fs::write(new.join("gate"), "").unwrap();
+        run("mkfifo", &[&old.join("gate")]);
+        if is_link {
+            std::os::unix::fs::symlink(&old, &module).unwrap();
+        } else {
+            fs::rename(&old, &module).unwrap();
+        }
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let gate = fs::File::options().write(true).open(module.join("gate"));
+                if is_link {
+                    fs::remove_file(&module).unwrap();
+                    std::os::unix::fs::symlink(&new, &module).unwrap();
+                } else {
+                    fs::rename(&module, &old).unwrap();
+                    fs::rename(&new, &module).unwrap();
+                }
+                drop(gate.unwrap());
+            });
+            let found = outcome(&root, reuse);
+            assert!(!found.contains("could not compile"), "{found}");
+        });
+        let name = if is_link { "a link" } else { "a directory" };
+        fs::remove_dir_all(&old).unwrap();
+        if is_link {
+            // `copy` follows no link.
+            fs::remove_file(&module).unwrap();
+            fs::rename(&new, &module).unwrap();
+        }
+        for path in ["base/src/lib.rs", "base/src/k/mod.rs"] {
+            let text = fs::read_to_string(root.join(path)).unwrap();
+            write_files(&root, &[(path, &text)]);
+        }
+        assert!(!compare(&root, reuse, name), "{name}");
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn a_copy_of_a_workspace_leaves_the_original_alone() {
     let root = workspace(&[

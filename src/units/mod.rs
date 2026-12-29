@@ -172,6 +172,8 @@ pub struct Compiled {
     pub macros: BTreeSet<String>,
     /// The libraries of all the procedural macros that it loaded.
     pub libraries: Vec<PathBuf>,
+    /// The hash of each source as rustc read it, by [`hash_text`]; `None` when it cannot be told.
+    pub sources: BTreeMap<PathBuf, Option<u64>>,
     pub interface: Option<String>,
     /// The kept metadata still describes the crate, and rustc wrote none.
     pub same_interface: bool,
@@ -363,6 +365,13 @@ impl Unit {
             .map(Extern::new)
             .collect::<Option<Vec<_>>>()?;
         for path in paths {
+            if let Some(read) = compiled.sources.get(&path) {
+                match *read {
+                    Some(hash) => sources.push(Source { path, hash }),
+                    None => is_complete = false,
+                }
+                continue;
+            }
             let is_searched = path.parent().is_some_and(|dir| self.searched.contains(dir));
             // Cargo starts the unit as soon as the crates below it are written.
             if !(is_compiled(&path) && is_searched || is_settled(&path, self.started)) {
@@ -529,8 +538,9 @@ const fn place(_metadata: &fs::Metadata) -> [u64; 2] {
     [0; 2]
 }
 
-/// Whether the file has the content that a compiler that ran since `started` read: it was last
-/// written, and put in its place, before.
+/// Whether the file has the content that a compiler that ran since `started` used: it was last
+/// written, and put in its place, before. For the inputs that rustc itself did not read as a
+/// source: the manifests, which macros read, what a macro declares, and the compiled crates.
 fn is_settled(path: &Path, started: SystemTime) -> bool {
     let is_before = |time: SystemTime| {
         // A file system that counts whole seconds needs a wider margin.
@@ -708,7 +718,13 @@ fn unescape(value: &str) -> Option<String> {
 }
 
 fn hash_file(path: &Path) -> io::Result<u64> {
-    Ok(StableHash::new().field(&fs::read(path)?).finish())
+    Ok(hash_text(&fs::read(path)?))
+}
+
+/// The hash of a source, from its bytes before rustc drops a byte order mark or a `\r`.
+#[must_use]
+pub fn hash_text(bytes: &[u8]) -> u64 {
+    StableHash::new().field(bytes).finish()
 }
 
 fn is_same_file(a: &Path, b: &Path) -> bool {

@@ -58,7 +58,7 @@ use korsai::wire::{EditedSources, Role, TargetInfo, TargetKind, WIRE_VERSION, Wo
 
 use crate::discover::Discovery;
 use crate::extract::Unit;
-use crate::files::{EditedFiles, FilePathCache, normalize_lexical};
+use crate::files::{EditedFiles, FilePathCache, FileReads, normalize_lexical};
 use crate::passes::copies::{self, Copies};
 
 const BUILD_SYSROOT: &str = env!("KORSAI_BUILD_SYSROOT");
@@ -100,6 +100,7 @@ struct ExtractCallbacks {
     /// Found before the analysis, which uses up what they are read from.
     copies: Copies,
     left_out_names: BTreeSet<NameUse>,
+    reads: FileReads,
     /// The unit whose outputs are kept for the next run.
     unit: Option<units::Unit>,
     /// What the analysis told about it; `None` until the analysis succeeds.
@@ -109,9 +110,8 @@ struct ExtractCallbacks {
 impl Callbacks for ExtractCallbacks {
     fn config(&mut self, config: &mut Config) {
         config.track_state = Some(Box::new(track_driver));
-        if !self.edits.is_empty() {
-            config.file_loader = Some(Box::new(self.edits.clone()));
-        }
+        self.reads = FileReads::new(self.edits.clone());
+        config.file_loader = Some(Box::new(self.reads.clone()));
     }
 
     fn after_expansion(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
@@ -186,6 +186,7 @@ impl Callbacks for ExtractCallbacks {
                 .collect(),
             macros: called_macros(tcx),
             libraries: loaded_libraries(tcx),
+            sources: self.reads.hashes(tcx),
             interface,
             same_interface,
         });
@@ -413,6 +414,7 @@ fn load_context(
         is_test_harness,
         copies: Copies::default(),
         left_out_names: BTreeSet::new(),
+        reads: FileReads::default(),
         unit: None,
         compiled: None,
     }))
@@ -431,6 +433,7 @@ fn discover_context(args: &[String], third_party: Vec<String>) -> Result<Extract
         is_test_harness: is_test_build(args),
         copies: Copies::default(),
         left_out_names: BTreeSet::new(),
+        reads: FileReads::default(),
         unit: None,
         compiled: None,
     })
