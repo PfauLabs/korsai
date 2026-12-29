@@ -52,6 +52,39 @@ const fn helper_of_the_else_branch() -> u8 {
     2
 }
 
+#[cfg(target_os = "solaris")]
+mod outer {
+    mod inner;
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn beside_production_code() {}
+    }
+
+    fn run() {
+        crate::beside_a_test();
+    }
+}
+#[cfg(target_os = "solaris")]
+#[path = "deep/imp.rs"]
+mod imp;
+mod gated_inside {
+    #![cfg(target_os = "solaris")]
+}
+
+fn in_an_inline_module() {}
+
+fn beside_a_test() {}
+
+fn below_a_path() {}
+
+/// Only the dead function next to a gated module calls it.
+fn dead_beside_an_inner_attribute() {}
+fn dead_caller() {
+    dead_beside_an_inner_attribute();
+}
+
 fn in_a_module() {}
 
 fn in_a_file_by_path() {}
@@ -140,7 +173,20 @@ fn an_item_that_another_build_uses_is_not_unwired() {
             ("src/clock.rs", CLOCK),
             (
                 "src/sun.rs",
-                "pub fn sun() {\n    super::in_a_module();\n    let _ = Sundial::new(1);\n}\n",
+                "#[cfg(test)]\nmod tests;\n\npub fn sun() {\n    super::in_a_module();\n    let _ = Sundial::new(1);\n}\n",
+            ),
+            (
+                "src/sun/tests.rs",
+                "#[test]\nfn t() {}\n\nfn helper() {\n    crate::dead_outside_tests();\n}\n",
+            ),
+            (
+                "src/outer/inner.rs",
+                "fn run() {\n    crate::in_an_inline_module();\n}\n",
+            ),
+            ("src/deep/imp.rs", "mod below;\n"),
+            (
+                "src/deep/below.rs",
+                "fn run() {\n    crate::below_a_path();\n}\n",
             ),
             ("src/here.rs", "pub fn run() {}\n"),
             (
@@ -153,6 +199,7 @@ fn an_item_that_another_build_uses_is_not_unwired() {
         "clocks::clock::Alarm",
         "clocks::clock::Clock::dead_method",
         "clocks::clock::Clock::is_empty",
+        "clocks::dead_caller",
         "clocks::dead_new",
         "clocks::dead_outside_tests",
         "clocks::dead_twin",

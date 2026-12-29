@@ -12,7 +12,8 @@ use std::rc::Rc;
 use serde::Deserialize;
 
 use crate::diagnostic::Error;
-use crate::source::{Cfg, Gate, code_only, module_files, regions, rust_files};
+use crate::source::{Cfg, Gate, TestModules, code_only, module_files, regions};
+use crate::wire::canonicalize;
 
 #[derive(Deserialize, Default)]
 struct CargoManifest {
@@ -214,12 +215,7 @@ pub fn scan(root: &Path, cfg: &Cfg, packages: &mut Packages) -> Result<Vec<Hidde
     for file in files {
         let text = read(&file)?;
         for region in regions(&text, &judge) {
-            for path in region
-                .modules
-                .iter()
-                .flat_map(|module| module_files(&file, module))
-            {
-                let whole = read(&path)?;
+            for (path, whole) in module_files(&file, &region.modules, TestModules::Follow, read)? {
                 let (package, manifest) = packages.owner(&path);
                 hidden.push(Hidden {
                     file: path,
@@ -278,6 +274,37 @@ pub fn neighbours(projects: &[PathBuf], packages: &mut Packages) -> Result<Vec<H
 
 fn read(path: &Path) -> Result<String, Error> {
     fs::read_to_string(path).map_err(|e| Error::io(format!("cannot read {}", path.display()), e))
+}
+
+/// The Rust files below `dir`, but not in `target` or hidden directories.
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    rust_files_below(dir, &mut Vec::new(), out);
+}
+
+/// `above` holds the real paths of the directories on the way to `dir`: a symlink back to one
+/// of them would never end.
+fn rust_files_below(dir: &Path, above: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) {
+    let (Ok(real), Ok(entries)) = (canonicalize(dir), fs::read_dir(dir)) else {
+        return;
+    };
+    if above.contains(&real) {
+        return;
+    }
+    above.push(real);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name == "target" {
+            continue;
+        }
+        if path.is_dir() {
+            rust_files_below(&path, above, out);
+        } else if name.ends_with(".rs") {
+            out.push(path);
+        }
+    }
+    above.pop();
 }
 
 /// The byte offset of the first whole identifier `name` in `text`.

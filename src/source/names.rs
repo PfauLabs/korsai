@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Cfg, Gate, regions};
+use super::{Cfg, Gate, item_end, matching, regions};
 use crate::source::scan::code_chars;
 
 /// How code that the build leaves out names something.
@@ -30,53 +31,83 @@ impl NameUse {
 /// defines or binds itself and paths into the standard library are not among them.
 #[must_use]
 pub fn production_names(text: &str) -> BTreeSet<NameUse> {
-    let any_build = |predicate: &str| match Cfg::of_unit(BTreeSet::new()).production(predicate) {
-        Gate::Test => Gate::Test,
-        Gate::Compiled | Gate::LeftOut => Gate::Compiled,
-    };
     let mut names = BTreeSet::new();
     let mut at = 0;
-    for tests in regions(text, &any_build) {
-        collect(text.get(at..tests.from).unwrap_or_default(), &mut names);
-        at = tests.to;
+    for tests in test_stretches(text) {
+        collect(text.get(at..tests.start).unwrap_or_default(), &mut names);
+        at = at.max(tests.end);
     }
     collect(text.get(at..).unwrap_or_default(), &mut names);
     names
 }
 
+/// The code in `text` that only builds for tests have, in order.
+pub(super) fn test_stretches(text: &str) -> Vec<Range<usize>> {
+    let no_build = Cfg::of_unit(BTreeSet::new());
+    let judge = |predicate: &str| match no_build.production(predicate) {
+        Gate::Test => Gate::Test,
+        Gate::Compiled | Gate::LeftOut | Gate::Possible => Gate::Possible,
+    };
+    let mut found: Vec<Range<usize>> = regions(text, &judge)
+        .into_iter()
+        .map(|region| region.from..region.to)
+        .collect();
+    for (start, _) in code_chars(text, 0).filter(|&(_, ch)| ch == '#') {
+        if let Some(close) = matching(text, start + 1)
+            && is_test_attribute(text.get(start..=close).unwrap_or_default())
+        {
+            found.push(start..item_end(text, close + 1));
+        }
+    }
+    found.sort_by_key(|tests| (tests.start, tests.end));
+    found
+}
+
+/// `#[test]`, `#[tokio::test(..)]`, `#[rstest]`
+pub(super) fn is_test_attribute(attribute: &str) -> bool {
+    attribute.strip_prefix("#[").is_some_and(|rest| {
+        let path = rest.split(['(', ']', '=']).next().unwrap_or_default();
+        let name = path.rsplit("::").next().unwrap_or_default().trim();
+        matches!(name, "test" | "rstest" | "bench")
+    })
+}
+
 fn collect(text: &str, names: &mut BTreeSet<NameUse>) {
     /// What introduces the name after it.
-    const DEFINE: [&str; 11] = [
-        "fn", "struct", "enum", "union", "trait", "type", "const", "static", "mod", "let", "mut",
+    const DEFINE: [&str; 9] = [
+        "fn", "struct", "enum", "union", "trait", "type", "const", "static", "mod",
     ];
     const STANDARD: [&str; 3] = ["std", "core", "alloc"];
     let clean = code_only(text);
     let tokens = tokens(&clean);
-    let locals: BTreeSet<&str> = tokens
-        .windows(3)
-        .filter_map(|words| match words {
-            ["let", "mut", name, ..] | ["let", name, ..] => Some(*name),
-            _ => None,
-        })
-        .collect();
     let mut in_standard = false;
+    // The locals of a function, from the end of the `let` on.
+    let mut locals: BTreeSet<&str> = BTreeSet::new();
+    let mut bound: BTreeSet<&str> = BTreeSet::new();
     for (at, &token) in tokens.iter().enumerate() {
         let before = |back: usize| at.checked_sub(back).and_then(|at| tokens.get(at)).copied();
+        let after = tokens.get(at + 1).copied();
+        match token {
+            "fn" => locals.clear(),
+            ";" => locals.append(&mut bound),
+            _ => {}
+        }
         if !is_name(token) {
             continue;
         }
         if before(1) != Some("::") {
             in_standard = STANDARD.contains(&token);
         }
+        // Not the `Some` of `let Some(name)`.
+        if matches!(before(1), Some("let" | "mut")) && matches!(after, Some("=" | ":" | ";")) {
+            bound.insert(token);
+            continue;
+        }
         // `name: value` is a field, a parameter or a binding.
-        if in_standard
-            || tokens.get(at + 1) == Some(&":")
-            || before(1).is_some_and(|word| DEFINE.contains(&word))
+        if in_standard || after == Some(":") || before(1).is_some_and(|word| DEFINE.contains(&word))
         {
             continue;
         }
-        // `let size = size();` still calls a function.
-        let is_local = locals.contains(token) && tokens.get(at + 1) != Some(&"(");
         let name = token.to_owned();
         names.insert(match before(1) {
             Some(".") => NameUse::Member(name),
@@ -85,7 +116,7 @@ fn collect(text: &str, names: &mut BTreeSet<NameUse>) {
                 Some(">") => NameUse::InType(name),
                 _ => NameUse::Bare(name),
             },
-            _ if is_local => continue,
+            _ if locals.contains(token) => continue,
             _ => NameUse::Bare(name),
         });
     }

@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -35,7 +36,8 @@ struct ClockAccum<'a> {
 
 struct RefAccum {
     seen_prod: FxHashSet<RefDedupKey>,
-    seen_all: FxHashSet<(RefDedupKey, bool)>,
+    /// Each reference, test or not, by its place in `entries`.
+    seen_all: FxHashMap<(RefDedupKey, bool), usize>,
     entries: Vec<(Reference, WireAccess)>,
     unindexed_cross_pkg: BTreeMap<(NodeId, NodeId), BTreeSet<CanonicalKey>>,
 }
@@ -54,7 +56,7 @@ impl Merger {
         let total_refs: usize = crates.iter().map(|k| k.references.refs.len()).sum();
         let mut refs = RefAccum {
             seen_prod: FxHashSet::with_capacity_and_hasher(prod_refs, FxBuildHasher),
-            seen_all: FxHashSet::with_capacity_and_hasher(total_refs, FxBuildHasher),
+            seen_all: FxHashMap::with_capacity_and_hasher(total_refs, FxBuildHasher),
             entries: Vec::with_capacity(prod_refs),
             unindexed_cross_pkg: BTreeMap::new(),
         };
@@ -158,18 +160,26 @@ impl Merger {
             if !test {
                 accum.seen_prod.insert(dedup_key);
             }
-            if !accum.seen_all.insert((dedup_key, test)) {
-                continue;
+            let offloaded = raw.flags.contains(RefFlags::OFFLOADED)
+                || table
+                    .file(raw)
+                    .is_some_and(|file| offloaded.holds(krate, file, raw.line, raw.column));
+            match accum.seen_all.entry((dedup_key, test)) {
+                Entry::Occupied(known) => {
+                    // One of them runs on the executor.
+                    if !offloaded && let Some((known, _)) = accum.entries.get_mut(*known.get()) {
+                        known.flags.set(RefFlags::OFFLOADED, false);
+                    }
+                    continue;
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(accum.entries.len());
+                }
             }
             let copies = field_copies(&self.program, item_id, raw.access);
             let mut flags = raw.flags;
             flags.set(RefFlags::TEST, test);
-            if table
-                .file(raw)
-                .is_some_and(|file| offloaded.holds(file, raw.line, raw.column))
-            {
-                flags |= RefFlags::OFFLOADED;
-            }
+            flags.set(RefFlags::OFFLOADED, offloaded);
             let reference = Reference {
                 file: file_id,
                 line: raw.line,

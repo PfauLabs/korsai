@@ -64,6 +64,22 @@ pub fn sometimes(spare: bool, work: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Runs it here to get what the thread runs.
+pub fn eager(work: impl FnOnce() -> fn()) {
+    thread::spawn(work());
+}
+
+pub struct Inline;
+
+impl Inline {
+    /// Not the `new` of a box.
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(work: impl FnOnce()) -> Job {
+        work();
+        Box::new(|| {})
+    }
+}
+
 /// Never reaches a thread.
 pub fn around(work: impl FnOnce(), again: bool) {
     back(work, again);
@@ -82,7 +98,9 @@ pub trait Runner {
 ";
 
 const APP: &str = r#"
-use pool::{Pool, Runner};
+use pool::{Inline, Pool, Runner};
+
+pub struct Service;
 
 fn load() {
     drop(std::fs::read("users.txt"));
@@ -134,6 +152,34 @@ pub async fn bad_trait(runner: &impl Runner) {
     runner.start(|| drop(std::fs::read("users.txt")));
 }
 
+pub async fn bad_eager() {
+    pool::eager(|| {
+        drop(std::fs::read("users.txt"));
+        load
+    });
+}
+
+pub async fn bad_constructor(pool: &Pool) {
+    pool.run_boxed(Inline::new(|| drop(std::fs::read("users.txt"))));
+}
+
+#[rustfmt::skip]
+pub async fn bad_on_one_line(pool: &Pool) {
+    pool.run(true, || { load(); }); load();
+}
+
+/// The method runs where it is awaited.
+pub async fn bad_item_in_a_closure(pool: &Pool) {
+    pool.run(true, || {
+        impl Service {
+            pub async fn read(&self) {
+                drop(std::fs::read("users.txt"));
+            }
+        }
+    });
+    Service.read().await;
+}
+
 pub async fn bad_argument(pool: &Pool) {
     pool.run(std::fs::exists("urgent").is_ok(), || {});
 }
@@ -167,9 +213,13 @@ fn work_handed_to_a_function_that_offloads_it_does_not_block() {
         .collect();
     let expected = [
         "app::bad_argument",
+        "app::bad_constructor",
         "app::bad_cycle",
+        "app::bad_eager",
         "app::bad_inline",
         "app::bad_inline_function",
+        "app::bad_item_in_a_closure",
+        "app::bad_on_one_line",
         "app::bad_sometimes",
         "app::bad_trait",
     ];

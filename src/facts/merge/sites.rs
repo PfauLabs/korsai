@@ -222,7 +222,7 @@ impl Merger {
             }
             for raw in &krate.blocking_calls {
                 if self.has_dev_only_feature(package, &raw.cfg_features)
-                    || offloaded.holds(&raw.file, raw.line, raw.column)
+                    || offloaded.holds(krate, &raw.file, raw.line, raw.column)
                 {
                     continue;
                 }

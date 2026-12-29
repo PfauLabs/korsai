@@ -9,10 +9,10 @@ use std::collections::BTreeSet;
 
 use self::scan::{Piece, Scanner, code_chars, string_literal_len};
 
-pub use files::module_files;
-pub(crate) use files::rust_files;
+pub use files::{ModuleFile, TestModules, module_files};
 pub use names::{NameUse, production_names};
 pub(crate) use names::{code_only, identifiers};
+use names::{is_test_attribute, test_stretches};
 
 /// What a `#[cfg(predicate)]` does with its code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub enum Gate {
     LeftOut,
     /// Only builds for tests have it.
     Test,
+    /// Some build has it. That rules out none of the other branches of a choice.
+    Possible,
 }
 
 /// What rustc's `cfg` holds for a build: lines as `rustc --print cfg` writes them (`unix`,
@@ -187,18 +189,10 @@ fn tokens(predicate: &str) -> Vec<&str> {
 pub struct Region {
     pub from: usize,
     pub to: usize,
-    /// Never [`Gate::Compiled`].
+    /// [`Gate::LeftOut`] or [`Gate::Test`].
     pub gate: Gate,
     /// The modules it declares whose bodies are in files of their own.
     pub modules: Vec<ModuleFile>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ModuleFile {
-    /// `mod name;`
-    Named(String),
-    /// `#[path = "file.rs"] mod name;`
-    At(String),
 }
 
 /// The stretches of `text` that `judge`, which tells what becomes of code under a predicate,
@@ -207,11 +201,16 @@ pub fn regions(text: &str, judge: &impl Fn(&str) -> Gate) -> Vec<Region> {
     let mut scan = Regions {
         text,
         judge,
+        modules: Vec::new(),
         found: Vec::new(),
     };
-    let mut at = 0;
-    while let Some(next) = scan.next_gate(at) {
-        at = scan.step(next);
+    let mut next = scan.next_gate(0);
+    if next.is_some() {
+        scan.modules = files::declarations(text);
+    }
+    while let Some(at) = next {
+        let at = scan.step(at);
+        next = scan.next_gate(at);
     }
     scan.found.sort_by_key(|region| region.from);
     scan.found
@@ -220,6 +219,7 @@ pub fn regions(text: &str, judge: &impl Fn(&str) -> Gate) -> Vec<Region> {
 struct Regions<'a, J> {
     text: &'a str,
     judge: &'a J,
+    modules: Vec<ModuleFile>,
     /// Also has the branches of a `cfg_if!` or `cfg_select!` that lie ahead.
     found: Vec<Region>,
 }
@@ -272,17 +272,7 @@ impl<J: Fn(&str) -> Gate> Regions<'_, J> {
             return open + 1;
         }
         if self.starts(start, "#![cfg(") {
-            let open = open + "![cfg".len();
-            if let Some(close) = matching(self.text, open)
-                && let gate @ (Gate::LeftOut | Gate::Test) =
-                    (self.judge)(self.slice(open + 1, close))
-            {
-                // The whole file is gated.
-                self.found.clear();
-                self.push(0, self.text.len(), gate);
-                return self.text.len();
-            }
-            return open;
+            return self.inner(start, open + "![cfg".len());
         }
         let Some(close) = matching(self.text, open) else {
             return open;
@@ -296,6 +286,9 @@ impl<J: Fn(&str) -> Gate> Regions<'_, J> {
         };
         let item = bracket + 1;
         let gate = (self.judge)(self.slice(open + 1, close));
+        if gate == Gate::Possible {
+            return item;
+        }
         if gate == Gate::Compiled {
             // `if #[cfg(..)] { .. } else { .. }` of `cfg_if!`: the build has this branch only.
             if self.slice(0, start).trim_end().ends_with(" if")
@@ -311,12 +304,52 @@ impl<J: Fn(&str) -> Gate> Regions<'_, J> {
         end.max(item)
     }
 
+    /// `#![cfg(..)]` at `start`, which gates the module around it: a file, or a block in one.
+    fn inner(&mut self, start: usize, open: usize) -> usize {
+        let Some(close) = matching(self.text, open) else {
+            return open;
+        };
+        let gate = (self.judge)(self.slice(open + 1, close));
+        if !matches!(gate, Gate::LeftOut | Gate::Test) {
+            return close;
+        }
+        let mut blocks = Vec::new();
+        for (at, ch) in code_chars(self.text, 0).take_while(|&(at, _)| at < start) {
+            match ch {
+                '{' => blocks.push(at),
+                '}' => {
+                    blocks.pop();
+                }
+                _ => {}
+            }
+        }
+        let (from, to) = blocks.last().map_or((0, self.text.len()), |&block| {
+            let end = matching(self.text, block).unwrap_or(self.text.len());
+            (block + 1, end)
+        });
+        self.found
+            .retain(|region| region.to <= from || to <= region.from);
+        self.push(from, to, gate);
+        to
+    }
+
     fn push(&mut self, from: usize, to: usize, gate: Gate) {
+        // `#[test] #[cfg(windows)] fn check() {}`
+        let before = self.slice(0, from).trim_end();
+        let is_test = before.ends_with(']')
+            && before
+                .rfind("#[")
+                .is_some_and(|at| is_test_attribute(self.slice(at, from)));
         self.found.push(Region {
             from,
             to,
-            gate,
-            modules: declared_modules(self.slice(from, to)),
+            gate: if is_test { Gate::Test } else { gate },
+            modules: self
+                .modules
+                .iter()
+                .filter(|module| (from..to).contains(&module.at))
+                .cloned()
+                .collect(),
         });
     }
 
@@ -352,10 +385,10 @@ impl<J: Fn(&str) -> Gate> Regions<'_, J> {
                 (self.judge)(predicate)
             };
             let end = item_end(self.text, arrow + 2).min(close);
-            if gate == Gate::Compiled {
-                taken = true;
-            } else {
-                self.push(arrow + 2, end, gate);
+            match gate {
+                Gate::Compiled => taken = true,
+                Gate::Possible => {}
+                Gate::LeftOut | Gate::Test => self.push(arrow + 2, end, gate),
             }
             at = end;
         }
@@ -374,13 +407,19 @@ impl<J: Fn(&str) -> Gate> Regions<'_, J> {
         });
         if let Some((comma, _)) = comma.filter(|&(comma, _)| comma < close)
             && (self.judge)(self.slice(from, comma)) == Gate::LeftOut
-            && let Some(path) = path_attribute(self.slice(comma + 1, close))
+            && let Some((_, path)) = self.slice(comma + 1, close).split_once("path")
+            && let Some(path) = files::assigned(path)
+            && let Some(module) = self.modules.iter().find(|module| module.at > close)
         {
+            let module = ModuleFile {
+                path: Some(path),
+                ..module.clone()
+            };
             self.found.push(Region {
                 from: start,
                 to: close,
                 gate: Gate::LeftOut,
-                modules: vec![ModuleFile::At(path)],
+                modules: vec![module],
             });
         }
     }
@@ -447,40 +486,9 @@ fn item_end(text: &str, from: usize) -> usize {
     text.len()
 }
 
-/// The modules that `text` declares without a body.
-fn declared_modules(text: &str) -> Vec<ModuleFile> {
-    let mut found = Vec::new();
-    let mut from = 0;
-    for (end, _) in code_chars(text, 0).filter(|&(_, ch)| matches!(ch, ';' | '{' | '}')) {
-        let item = text.get(from..end).unwrap_or_default();
-        from = end + 1;
-        if !text.get(end..).is_some_and(|rest| rest.starts_with(';')) {
-            continue;
-        }
-        let words = identifiers(item);
-        if let [.., keyword, name] = words.as_slice()
-            && keyword == "mod"
-        {
-            found.push(
-                path_attribute(item)
-                    .map_or_else(|| ModuleFile::Named(name.clone()), ModuleFile::At),
-            );
-        }
-    }
-    found
-}
-
-/// `file.rs` of `path = "file.rs"` in `text`.
-fn path_attribute(text: &str) -> Option<String> {
-    let (_, rest) = text.split_once("path")?;
-    let value = rest.trim_start().strip_prefix('=')?.trim_start();
-    let quoted = value.get(..string_literal_len(value))?;
-    Some(quoted.strip_prefix('"')?.strip_suffix('"')?.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Cfg, Gate, ModuleFile, NameUse, Region, production_names, regions};
+    use super::{Cfg, Gate, NameUse, Region, production_names, regions};
 
     fn mac() -> Cfg {
         Cfg::of_target(
@@ -490,6 +498,14 @@ mod tests {
                 .collect(),
             false,
         )
+    }
+
+    fn modules(region: &Region) -> Vec<(String, Option<String>)> {
+        region
+            .modules
+            .iter()
+            .map(|module| (module.name.clone(), module.path.clone()))
+            .collect()
     }
 
     fn left_out(text: &str) -> Vec<Region> {
@@ -538,8 +554,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            left_out(text).get(1).map(|region| region.modules.clone()),
-            Some(vec![ModuleFile::Named("win".to_owned())])
+            left_out(text).get(1).map(modules),
+            Some(vec![("win".to_owned(), None)])
         );
     }
 
@@ -662,13 +678,11 @@ mod tests {
             "#[cfg_attr(unix, path = \"unix.rs\")]\n",
             "#[cfg_attr(windows, path = \"windows.rs\")]\nmod sys;\n",
         );
-        let found: Vec<ModuleFile> = left_out(text)
-            .into_iter()
-            .flat_map(|region| region.modules)
-            .collect();
+        let found: Vec<_> = left_out(text).iter().flat_map(modules).collect();
         assert_eq!(
             found,
-            ["win/imp.rs", "windows.rs"].map(|path| ModuleFile::At(path.to_owned()))
+            [("imp", "win/imp.rs"), ("sys", "windows.rs")]
+                .map(|(name, path)| (name.to_owned(), Some(path.to_owned())))
         );
     }
 
@@ -682,6 +696,37 @@ mod tests {
                 .iter()
                 .all(|region| text.get(region.to..) == Some(" e(); }"))
         );
+    }
+
+    #[test]
+    fn an_inner_attribute_gates_the_module_around_it() {
+        let text = "fn a() {}\nmod win {\n    #![cfg(windows)]\n    fn b() {}\n}\nfn c() {}\n";
+        let found = left_out(text);
+        assert_eq!(found.len(), 1);
+        assert!(found.iter().all(|region| {
+            let code = text.get(region.from..region.to).unwrap_or_default();
+            code.contains("fn b") && !code.contains("fn a") && !code.contains("fn c")
+        }));
+        assert_eq!(left_out("#![cfg(windows)]\nfn a() {}\n").len(), 1);
+    }
+
+    #[test]
+    fn names_of_every_production_branch_count_and_those_of_tests_do_not() {
+        let text = concat!(
+            "cfg_if! { if #[cfg(windows)] { fn run() { first(); } } else { fn run() { second(); } } }\n",
+            "fn pick() { cfg_select! { unix => { third() } _ => { fourth() } } }\n",
+            "fn local() { let fifth = fifth; register(fifth); }\n",
+            "fn shadow() { let gone = 1; gone.max(2); }\n",
+            "fn pattern() { let Pair(a, b) = pair; }\n",
+            "#[tokio::test(flavor = \"multi_thread\")]\nasync fn t() { only_in_tests(); }\n",
+            "#[test]\n#[should_panic]\nfn u() { only_in_tests(); }\n",
+        );
+        let names = production_names(text);
+        let has = |name: &str| names.contains(&NameUse::Bare(name.to_owned()));
+        for name in ["first", "second", "third", "fourth", "fifth", "Pair"] {
+            assert!(has(name), "{name}");
+        }
+        assert!(!has("only_in_tests") && !has("gone"));
     }
 
     #[test]

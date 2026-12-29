@@ -8,7 +8,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::{Expr, ExprKind, HirId, PatKind, QPath, Stmt, StmtKind};
 use rustc_middle::ty::{self, Ty};
-use rustc_span::Span;
 
 use korsai::wire::{CanonicalKey, CrateFacts, RawHandedCode, RawOffloadParam};
 
@@ -16,6 +15,14 @@ use crate::blocking;
 use crate::walk::{Call, Collector, Cx, FnOwner, Function};
 
 type Param = (CanonicalKey, u32);
+
+/// What a closure or a parameter is an argument for.
+#[derive(Clone)]
+enum Taker {
+    /// A call that is known to run it off the executor.
+    Offload,
+    Workspace(Param),
+}
 
 /// A parameter that can hold work, and what its function does with it.
 struct Work {
@@ -32,11 +39,12 @@ pub struct Offloads {
     works: Vec<Work>,
     /// The bindings that hold a parameter of `works`: its own, and those it moves to.
     bindings: HashMap<HirId, usize>,
-    /// Closures and parameters that are arguments of a workspace function.
-    arguments: HashMap<HirId, Param>,
+    /// Closures and parameters that are arguments of such calls.
+    arguments: HashMap<HirId, Taker>,
     /// Initializers that only move a parameter to another binding.
     moves: HashSet<HirId>,
-    handed: Vec<RawHandedCode>,
+    /// By the closure or path.
+    handed: Vec<(HirId, RawHandedCode)>,
 }
 
 impl<'tcx> Collector<'tcx> for Offloads {
@@ -66,7 +74,13 @@ impl<'tcx> Collector<'tcx> for Offloads {
     }
 
     /// `let work = work;`, which is also how the body of an `async fn` takes its parameters.
-    fn stmt(&mut self, _cx: &mut Cx<'_, 'tcx>, stmt: &'tcx Stmt<'tcx>) {
+    fn stmt(&mut self, cx: &mut Cx<'_, 'tcx>, stmt: &'tcx Stmt<'tcx>) {
+        // An item in a closure can run outside it; what it blocks is not told apart by place.
+        if matches!(stmt.kind, StmtKind::Item(_)) {
+            for (at, _) in cx.tcx.hir_parent_iter(stmt.hir_id) {
+                self.handed.retain(|(closure, _)| *closure != at);
+            }
+        }
         if let StmtKind::Let(local) = stmt.kind
             && let PatKind::Binding(_, binding, _, None) = local.pat.kind
             && let Some(init) = local.init
@@ -94,11 +108,9 @@ impl<'tcx> Collector<'tcx> for Offloads {
             return;
         };
         work.used = true;
-        if cx.scope.in_offload() {
-            return;
-        }
         match argument {
-            Some(param) => {
+            Some(Taker::Offload) => {}
+            Some(Taker::Workspace(param)) => {
                 work.to.insert(param);
             }
             None => work.handed_on = false,
@@ -106,11 +118,21 @@ impl<'tcx> Collector<'tcx> for Offloads {
     }
 
     fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
+        // Inside an argument of a known offload everything runs off the executor already.
         if cx.scope.in_offload()
             || cx.scope.is_test()
             || cx.sites.written_by_another_package(call.span)
-            || blocking::is_blocking_offload(cx.tcx, call.def_id, cx.models)
         {
+            return;
+        }
+        if is_offload(cx, call) {
+            for arg in call.args {
+                let arg = unboxed(cx, arg);
+                // Not `spawn(work())`, which runs `work` before the call.
+                if matches!(arg.kind, ExprKind::Closure(_) | ExprKind::Path(_)) {
+                    self.arguments.insert(arg.hir_id, Taker::Offload);
+                }
+            }
             return;
         }
         let Some(callee) = cx.keys.key_for_def(call.def_id) else {
@@ -126,10 +148,11 @@ impl<'tcx> Collector<'tcx> for Offloads {
                 _ => false,
             };
             if is_code {
-                self.hand(cx, arg.span, &callee, index);
+                self.hand(cx, arg, &callee, index);
             }
             if is_code || local_of(arg).is_some_and(|local| self.bindings.contains_key(&local)) {
-                self.arguments.insert(arg.hir_id, (callee.clone(), index));
+                let taker = Taker::Workspace((callee.clone(), index));
+                self.arguments.insert(arg.hir_id, taker);
             }
         }
     }
@@ -145,25 +168,27 @@ impl<'tcx> Collector<'tcx> for Offloads {
                 to: work.to.into_iter().collect(),
             })
             .collect();
-        facts.handed_code = self.handed;
+        facts.handed_code = self.handed.into_iter().map(|(_, code)| code).collect();
     }
 }
 
 impl Offloads {
-    fn hand(&mut self, cx: &mut Cx<'_, '_>, span: Span, callee: &CanonicalKey, index: u32) {
-        if let Some(site) = cx.position(span) {
-            self.handed.push(RawHandedCode {
+    fn hand(&mut self, cx: &mut Cx<'_, '_>, code: &Expr<'_>, callee: &CanonicalKey, index: u32) {
+        if let Some(site) = cx.position(code.span) {
+            let handed = RawHandedCode {
                 file: site.file,
                 start: (site.line, site.column),
                 end: site.end,
                 callee: callee.clone(),
                 index,
-            });
+            };
+            self.handed.push((code.hir_id, handed));
         }
     }
 
-    /// The parameter that `id`, or the innermost closure around it, is an argument for.
-    fn enclosing_argument(&self, cx: &Cx<'_, '_>, id: HirId) -> Option<Param> {
+    /// What `id`, or the innermost closure around it, is an argument for. `work()` in
+    /// `spawn(work())` is none: it runs before the call.
+    fn enclosing_argument(&self, cx: &Cx<'_, '_>, id: HirId) -> Option<Taker> {
         std::iter::once(id)
             .chain(cx.tcx.hir_parent_id_iter(id))
             .take_while(|at| at.owner == id.owner)
@@ -179,15 +204,25 @@ fn unboxed<'tcx>(cx: &Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> 
         && let Some(typeck) = cx.scope.typeck_of(callee.hir_id)
         && let Some(def_id) = typeck.qpath_res(qpath, callee.hir_id).opt_def_id()
         && matches!(cx.tcx.item_name(def_id).as_str(), "new" | "pin")
-        && typeck
-            .expr_ty(expr)
-            .peel_refs()
-            .walk()
-            .any(|part| part.as_type().is_some_and(Ty::is_box))
+        && let Some(owner) = cx.tcx.inherent_impl_of_assoc(def_id)
+        && cx
+            .tcx
+            .type_of(owner)
+            .instantiate_identity()
+            .skip_normalization()
+            .is_box()
     {
         return inner;
     }
     expr
+}
+
+fn is_offload<'tcx>(cx: &Cx<'_, 'tcx>, call: &Call<'tcx>) -> bool {
+    blocking::is_blocking_offload(cx.tcx, call.def_id, cx.models)
+        || matches!(call.expr.kind, ExprKind::MethodCall(_, receiver, ..)
+        if cx.scope.typeck_of(receiver.hir_id).is_some_and(|typeck| {
+            blocking::is_io_pool_spawn(cx.tcx, call.def_id, typeck.expr_ty(receiver))
+        }))
 }
 
 fn local_of(expr: &Expr<'_>) -> Option<HirId> {

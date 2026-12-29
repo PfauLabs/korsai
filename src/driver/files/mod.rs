@@ -118,10 +118,19 @@ impl FilePathCache {
                 continue;
             }
             if let Some(file) = self.rel_path(file) {
-                let name = edit_variable(&file);
-                let value = std::env::var(&name).ok();
-                env_depinfo.insert((Symbol::intern(&name), value.as_deref().map(Symbol::intern)));
+                env_depinfo.insert(edit_entry(&file));
             }
+        }
+    }
+
+    /// Makes the file at `path`, which rustc does not read, part of Cargo's freshness check
+    /// too, with its edited text.
+    pub fn track_unloaded(&self, tcx: TyCtxt<'_>, path: &Path) {
+        if let Some(path) = path.to_str() {
+            tcx.sess.file_depinfo.lock().insert(Symbol::intern(path));
+        }
+        if let Some(file) = self.relative(path) {
+            tcx.sess.env_depinfo.lock().insert(edit_entry(&file));
         }
     }
 
@@ -164,6 +173,13 @@ impl FilePathCache {
         let file = self.rel_path(&loc.file);
         (file, one_based(loc.line), one_based(loc.col.0 + 1))
     }
+}
+
+/// The variable that names the edited text of `file`, and its value.
+fn edit_entry(file: &str) -> (Symbol, Option<Symbol>) {
+    let name = edit_variable(file);
+    let value = std::env::var(&name).ok();
+    (Symbol::intern(&name), value.as_deref().map(Symbol::intern))
 }
 
 /// Resolves `.` and `..` segments lexically without touching the filesystem or following

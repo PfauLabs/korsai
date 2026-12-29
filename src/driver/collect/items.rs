@@ -878,7 +878,9 @@ fn visibility(
         ty::Visibility::Public => (WireVis::Public, None),
         ty::Visibility::Restricted(module) => {
             let module = module.to_def_id();
-            if module == tcx.parent_module_from_def_id(local_did).to_def_id() {
+            let private = module == tcx.parent_module_from_def_id(local_did).to_def_id();
+            // In the crate root `pub(crate)` reaches as far as nothing does.
+            if private && !(module.is_crate_root() && is_written_pub(tcx, local_did)) {
                 (WireVis::Private, None)
             } else if module.is_crate_root() {
                 (WireVis::Crate, None)
@@ -887,6 +889,16 @@ fn visibility(
             }
         }
     }
+}
+
+/// Whether an item, not a member of one, has a `pub(crate)` of its own.
+fn is_written_pub(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
+    matches!(tcx.hir_node_by_def_id(local_did), hir::Node::Item(item)
+        if tcx
+            .sess
+            .source_map()
+            .span_to_snippet(item.vis_span)
+            .is_ok_and(|written| written.starts_with("pub") && !written.contains("self")))
 }
 
 /// Where the visibility of the definition is written as a bare `pub`, outside a macro.

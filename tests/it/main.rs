@@ -1282,6 +1282,18 @@ pub fn for_tests() {}
         .unwrap();
         diagnostics(root.clone())
     };
+    // In the crate root too, `pub(crate)` offers an item and nothing does not.
+    let lib = root.join("src/lib.rs");
+    let declared = fs::read_to_string(&lib).unwrap();
+    fs::write(
+        &lib,
+        format!("{declared}pub(crate) fn offered() {{}}\nfn kept() {{}}\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        wide(0).first().map(|found| found.evidence.clone()),
+        Some(vec!["1 function: offered".to_owned()])
+    );
     assert_eq!(wide(6).len(), 0);
     let found = wide(5);
     assert_eq!(found.len(), 1);

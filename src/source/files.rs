@@ -1,68 +1,157 @@
-use std::fs;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::ModuleFile;
-use crate::wire::canonicalize;
+use super::scan::{code_chars, string_literal_len};
+use super::{identifiers, test_stretches};
 
-/// The Rust files below `dir`, but not in `target` or hidden directories.
-pub(crate) fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    rust_files_below(dir, &mut Vec::new(), out);
+/// `mod name;`, whose body is in a file of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleFile {
+    /// Where the declaration ends in the file that has it.
+    pub(super) at: usize,
+    /// The inline modules around it, outermost first.
+    pub(super) inside: Vec<String>,
+    pub(super) name: String,
+    /// `file.rs` of `#[path = "file.rs"]`.
+    pub(super) path: Option<String>,
 }
 
-/// `above` holds the real paths of the directories on the way to `dir`: a symlink back to one
-/// of them would never end.
-fn rust_files_below(dir: &Path, above: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) {
-    let (Ok(real), Ok(entries)) = (canonicalize(dir), fs::read_dir(dir)) else {
-        return;
-    };
-    if above.contains(&real) {
-        return;
+/// The modules that `text` declares without a body, in order.
+pub(super) fn declarations(text: &str) -> Vec<ModuleFile> {
+    let mut found = Vec::new();
+    let mut blocks: Vec<Option<String>> = Vec::new();
+    let mut from = 0;
+    for (at, delimiter) in code_chars(text, 0).filter(|&(_, ch)| matches!(ch, ';' | '{' | '}')) {
+        let item = text.get(from..at).unwrap_or_default();
+        from = at + 1;
+        let words = identifiers(item);
+        let module = match words.as_slice() {
+            [.., keyword, name] if keyword == "mod" => Some(name.clone()),
+            _ => None,
+        };
+        match (delimiter, module) {
+            ('{', module) => blocks.push(module),
+            (';', Some(name)) => found.push(ModuleFile {
+                at,
+                inside: blocks.iter().flatten().cloned().collect(),
+                name,
+                path: item
+                    .split_once("#[path")
+                    .and_then(|(_, rest)| assigned(rest)),
+            }),
+            ('}', _) => {
+                blocks.pop();
+            }
+            _ => {}
+        }
     }
-    above.push(real);
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with('.') || name == "target" {
+    found
+}
+
+/// `value` of ` = "value"`, which `text` starts with.
+pub(super) fn assigned(text: &str) -> Option<String> {
+    let value = text.trim_start().strip_prefix('=')?.trim_start();
+    let quoted = value.get(..string_literal_len(value))?;
+    Some(quoted.strip_prefix('"')?.strip_suffix('"')?.to_owned())
+}
+
+/// What to do about the modules that only a build for tests has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestModules {
+    Follow,
+    Skip,
+}
+
+struct Loaded {
+    path: PathBuf,
+    /// Where the files of its modules can be, the likeliest first.
+    dirs: Vec<PathBuf>,
+}
+
+impl Loaded {
+    /// A file that some module or crate root loads, which its name does not always tell.
+    fn known(path: &Path) -> Option<Self> {
+        let parent = path.parent()?.to_path_buf();
+        let stem = path.file_stem()?.to_str()?;
+        let dirs = if matches!(stem, "mod" | "lib" | "main") {
+            vec![parent]
+        } else {
+            vec![parent.join(stem), parent]
+        };
+        Some(Self {
+            path: path.to_path_buf(),
+            dirs,
+        })
+    }
+
+    fn child(&self, module: &ModuleFile) -> Option<Self> {
+        let below = |dir: &Path| {
+            module
+                .inside
+                .iter()
+                .fold(dir.to_path_buf(), |at, name| at.join(name))
+        };
+        if let Some(path) = &module.path {
+            let dir = if module.inside.is_empty() {
+                self.path.parent()?.to_path_buf()
+            } else {
+                below(self.dirs.first()?)
+            };
+            let path = dir.join(path);
+            let dirs = vec![path.parent()?.to_path_buf()];
+            return path.is_file().then_some(Self { path, dirs });
+        }
+        self.dirs.iter().find_map(|dir| {
+            let own = below(dir).join(&module.name);
+            [own.with_extension("rs"), own.join("mod.rs")]
+                .into_iter()
+                .find(|path| path.is_file())
+                .map(|path| Self {
+                    path,
+                    dirs: vec![own.clone()],
+                })
+        })
+    }
+}
+
+/// The files of `modules`, which `file` declares, and of the modules below them, each with its
+/// text.
+///
+/// # Errors
+///
+/// Returns the first error of `read`.
+pub fn module_files<E>(
+    file: &Path,
+    modules: &[ModuleFile],
+    tests: TestModules,
+    mut read: impl FnMut(&Path) -> Result<String, E>,
+) -> Result<Vec<(PathBuf, String)>, E> {
+    let Some(file) = Loaded::known(file) else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut open: Vec<Loaded> = modules
+        .iter()
+        .filter_map(|module| file.child(module))
+        .collect();
+    while let Some(next) = open.pop() {
+        if !seen.insert(next.path.clone()) {
             continue;
         }
-        if path.is_dir() {
-            rust_files_below(&path, above, out);
-        } else if name.ends_with(".rs") {
-            out.push(path);
-        }
+        let text = read(&next.path)?;
+        let skipped = match tests {
+            TestModules::Follow => Vec::new(),
+            TestModules::Skip => test_stretches(&text),
+        };
+        open.extend(
+            declarations(&text)
+                .iter()
+                .filter(|module| !skipped.iter().any(|tests| tests.contains(&module.at)))
+                .filter_map(|module| next.child(module)),
+        );
+        found.push((next.path, text));
     }
-    above.pop();
-}
-
-/// The files of `module`, which `file` declares, with its submodules.
-#[must_use]
-pub fn module_files(file: &Path, module: &ModuleFile) -> Vec<PathBuf> {
-    let Some(dir) = file.parent() else {
-        return Vec::new();
-    };
-    let name = match module {
-        ModuleFile::Named(name) => name,
-        ModuleFile::At(path) => {
-            let path = dir.join(path);
-            return if path.is_file() {
-                vec![path]
-            } else {
-                Vec::new()
-            };
-        }
-    };
-    let stem = file
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("");
-    let dir = if matches!(stem, "mod" | "lib" | "main") {
-        dir.to_path_buf()
-    } else {
-        dir.join(stem)
-    };
-    let mut files = vec![dir.join(format!("{name}.rs"))];
-    rust_files(&dir.join(name), &mut files);
-    files.retain(|path| path.is_file());
-    files
+    found.sort();
+    Ok(found)
 }

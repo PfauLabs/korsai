@@ -2,12 +2,12 @@
 //! so an item that only another platform or feature uses would look unused.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::convert::Infallible;
+use std::path::Path;
 
 use rustc_middle::ty::TyCtxt;
-use rustc_span::Symbol;
 
-use korsai::source::{Cfg, Gate, NameUse, module_files, production_names, regions};
+use korsai::source::{Cfg, Gate, NameUse, TestModules, module_files, production_names, regions};
 
 use super::FilePathCache;
 
@@ -25,7 +25,6 @@ pub fn names(tcx: TyCtxt<'_>, paths: &FilePathCache) -> BTreeSet<NameUse> {
     let cfg = Cfg::of_unit(set);
     let judge = |predicate: &str| cfg.production(predicate);
     let mut names = BTreeSet::new();
-    let mut files: BTreeSet<PathBuf> = BTreeSet::new();
     for file in tcx.sess.source_map().files().iter() {
         if file.is_imported() || !paths.is_in_ws_root(file) {
             continue;
@@ -33,30 +32,24 @@ pub fn names(tcx: TyCtxt<'_>, paths: &FilePathCache) -> BTreeSet<NameUse> {
         let Some(text) = file.src.as_deref().filter(|text| text.contains("cfg")) else {
             continue;
         };
+        let Some(path) = paths.abs_path(file) else {
+            continue;
+        };
         for region in regions(text, &judge) {
-            let code = text.get(region.from..region.to).unwrap_or_default();
-            if region.gate != Gate::LeftOut || code.contains("#[test]") {
+            if region.gate != Gate::LeftOut {
                 continue;
             }
-            names.extend(production_names(code));
-            if let Some(path) = paths.abs_path(file) {
-                files.extend(
-                    region
-                        .modules
-                        .iter()
-                        .flat_map(|module| module_files(&path, module)),
-                );
+            names.extend(production_names(
+                text.get(region.from..region.to).unwrap_or_default(),
+            ));
+            let read = |path: &Path| -> Result<String, Infallible> {
+                paths.track_unloaded(tcx, path);
+                Ok(paths.text(path).unwrap_or_default().into_owned())
+            };
+            let Ok(files) = module_files(&path, &region.modules, TestModules::Skip, read);
+            for (_, text) in files {
+                names.extend(production_names(&text));
             }
-        }
-    }
-    let mut file_depinfo = tcx.sess.file_depinfo.lock();
-    for file in files {
-        if let Some(text) = paths.text(&file) {
-            names.extend(production_names(&text));
-        }
-        // Cargo compiles the crate again when one of them changes.
-        if let Some(file) = file.to_str() {
-            file_depinfo.insert(Symbol::intern(file));
         }
     }
     names

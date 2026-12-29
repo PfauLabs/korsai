@@ -11,7 +11,9 @@ type Place = (u32, u32);
 /// The stretches of each file that are handed to a function which offloads them.
 #[derive(Default)]
 pub(super) struct OffloadedCode<'a> {
-    by_file: FxHashMap<&'a str, Vec<(Place, Place)>>,
+    /// By the root of the crate and the file: two crates can include one file and give it
+    /// different functions to call.
+    by_file: FxHashMap<(&'a str, &'a str), Vec<(Place, Place)>>,
 }
 
 impl<'a> OffloadedCode<'a> {
@@ -21,11 +23,15 @@ impl<'a> OffloadedCode<'a> {
             .flat_map(|krate| &krate.offload_params)
             .collect();
         let offloading = offloading(&params);
-        let mut by_file: FxHashMap<&str, Vec<(Place, Place)>> = FxHashMap::default();
-        for code in production().flat_map(|krate| &krate.handed_code) {
+        let mut by_file: FxHashMap<(&str, &str), Vec<(Place, Place)>> = FxHashMap::default();
+        let handed = production().flat_map(|krate| {
+            let root = krate.target_src.as_str();
+            krate.handed_code.iter().map(move |code| (root, code))
+        });
+        for (root, code) in handed {
             if offloading.contains(&(&code.callee, code.index)) {
                 by_file
-                    .entry(&code.file)
+                    .entry((root, &code.file))
                     .or_default()
                     .push((code.start, code.end));
             }
@@ -33,12 +39,14 @@ impl<'a> OffloadedCode<'a> {
         Self { by_file }
     }
 
-    pub(super) fn holds(&self, file: &str, line: u32, column: u32) -> bool {
-        self.by_file.get(file).is_some_and(|stretches| {
-            stretches
-                .iter()
-                .any(|&(start, end)| (start..end).contains(&(line, column)))
-        })
+    pub(super) fn holds(&self, krate: &CrateFacts, file: &str, line: u32, column: u32) -> bool {
+        self.by_file
+            .get(&(krate.target_src.as_str(), file))
+            .is_some_and(|stretches| {
+                stretches
+                    .iter()
+                    .any(|&(start, end)| (start..end).contains(&(line, column)))
+            })
     }
 }
 
