@@ -86,15 +86,20 @@ impl Loaded {
     }
 
     /// The files of `modules`, but for those declared in the stretches `skipped`.
-    fn children(&self, modules: &[ModuleFile], skipped: &[Range<usize>]) -> Vec<Self> {
+    fn children(
+        &self,
+        modules: &[ModuleFile],
+        skipped: &[Range<usize>],
+        exists: &impl Fn(&Path) -> bool,
+    ) -> Vec<Self> {
         modules
             .iter()
             .filter(|module| !skipped.iter().any(|skipped| skipped.contains(&module.at)))
-            .filter_map(|module| self.child(module))
+            .filter_map(|module| self.child(module, exists))
             .collect()
     }
 
-    fn child(&self, module: &ModuleFile) -> Option<Self> {
+    fn child(&self, module: &ModuleFile, exists: &impl Fn(&Path) -> bool) -> Option<Self> {
         let below = |dir: &Path| {
             module
                 .inside
@@ -109,13 +114,13 @@ impl Loaded {
             };
             let path = dir.join(path);
             let dirs = vec![path.parent()?.to_path_buf()];
-            return path.is_file().then_some(Self { path, dirs });
+            return exists(&path).then_some(Self { path, dirs });
         }
         self.dirs.iter().find_map(|dir| {
             let own = below(dir).join(&module.name);
             [own.with_extension("rs"), own.join("mod.rs")]
                 .into_iter()
-                .find(|path| path.is_file())
+                .find(|path| exists(path))
                 .map(|path| Self {
                     path,
                     dirs: vec![own.clone()],
@@ -125,7 +130,7 @@ impl Loaded {
 }
 
 /// The files of `modules`, which `file` with its `text` declares, and of the modules below them, each with its
-/// text.
+/// text. `exists` is asked for each place where one can be.
 ///
 /// # Errors
 ///
@@ -134,6 +139,7 @@ pub fn module_files<E>(
     (file, text): (&Path, &str),
     modules: &[ModuleFile],
     tests: TestModules,
+    exists: impl Fn(&Path) -> bool,
     mut read: impl FnMut(&Path) -> Result<String, E>,
 ) -> Result<Vec<(PathBuf, String)>, E> {
     let Some(file) = Loaded::known(file) else {
@@ -145,13 +151,13 @@ pub fn module_files<E>(
     };
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut open = file.children(modules, &skipped(text));
+    let mut open = file.children(modules, &skipped(text), &exists);
     while let Some(next) = open.pop() {
         if !seen.insert(next.path.clone()) {
             continue;
         }
         let text = read(&next.path)?;
-        open.extend(next.children(&declarations(&text), &skipped(&text)));
+        open.extend(next.children(&declarations(&text), &skipped(&text), &exists));
         found.push((next.path, text));
     }
     found.sort();

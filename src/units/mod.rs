@@ -172,11 +172,21 @@ pub struct Compiled {
     pub macros: BTreeSet<String>,
     /// The libraries of all the procedural macros that it loaded.
     pub libraries: Vec<PathBuf>,
-    /// The hash of each source as rustc read it, by [`hash_text`]; `None` when it cannot be told.
-    pub sources: BTreeMap<PathBuf, Option<u64>>,
+    /// The files that rustc and the driver asked for.
+    pub reads: BTreeMap<PathBuf, Read>,
     pub interface: Option<String>,
     /// The kept metadata still describes the crate, and rustc wrote none.
     pub same_interface: bool,
+}
+
+/// What a file was when the compilation asked for it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Read {
+    /// The hash of its bytes, by [`hash_text`].
+    Text(u64),
+    Missing,
+    /// It changed between two reads, or the read was not seen.
+    Unknown,
 }
 
 impl Unit {
@@ -348,30 +358,27 @@ impl Unit {
         if workspace.is_file() {
             paths.insert(workspace);
         }
-        let absent: Vec<PathBuf> = paths
-            .iter()
-            .filter_map(|path| other_module(path))
-            .chain(published)
-            .collect();
-        // Another file for a module that was not there when the compiler looked.
-        let is_ambiguous = absent
-            .iter()
-            .any(|path| path.exists() && !paths.contains(path));
-        let mut is_complete = !is_ambiguous;
+        let missing = published.map(|path| (path, Read::Missing));
+        let mut is_complete = true;
+        let mut absent = Vec::new();
         let mut sources = Vec::with_capacity(paths.len());
+        for (path, read) in compiled.reads.into_iter().chain(missing) {
+            paths.remove(&path);
+            match read {
+                Read::Text(hash) => sources.push(Source { path, hash }),
+                Read::Missing => {
+                    is_complete &= !path.exists();
+                    absent.push(path);
+                }
+                Read::Unknown => is_complete = false,
+            }
+        }
         let mut loaded = compiled
             .libraries
             .into_iter()
             .map(Extern::new)
             .collect::<Option<Vec<_>>>()?;
         for path in paths {
-            if let Some(read) = compiled.sources.get(&path) {
-                match *read {
-                    Some(hash) => sources.push(Source { path, hash }),
-                    None => is_complete = false,
-                }
-                continue;
-            }
             let is_searched = path.parent().is_some_and(|dir| self.searched.contains(dir));
             // Cargo starts the unit as soon as the crates below it are written.
             if !(is_compiled(&path) && is_searched || is_settled(&path, self.started)) {
@@ -403,7 +410,7 @@ impl Unit {
             externs,
             loaded,
             macros: compiled.macros,
-            absent: absent.into_iter().filter(|path| !path.exists()).collect(),
+            absent,
             is_complete,
             interface: compiled.interface,
             // Known once they are written.
@@ -539,8 +546,8 @@ const fn place(_metadata: &fs::Metadata) -> [u64; 2] {
 }
 
 /// Whether the file has the content that a compiler that ran since `started` used: it was last
-/// written, and put in its place, before. For the inputs that rustc itself did not read as a
-/// source: the manifests, which macros read, what a macro declares, and the compiled crates.
+/// written, and put in its place, before. For the inputs that the driver does not see the read of:
+/// the manifests, which macros read, what a macro declares, and the compiled crates.
 fn is_settled(path: &Path, started: SystemTime) -> bool {
     let is_before = |time: SystemTime| {
         // A file system that counts whole seconds needs a wider margin.
@@ -752,18 +759,6 @@ fn beside(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".{}.tmp", std::process::id()));
     PathBuf::from(name)
-}
-
-/// The other place that rustc looks for the module at `path`: a module with two is an error.
-fn other_module(path: &Path) -> Option<PathBuf> {
-    if path.extension()? != "rs" {
-        return None;
-    }
-    if path.file_name()? == "mod.rs" {
-        Some(path.parent()?.with_extension("rs"))
-    } else {
-        Some(path.with_extension("").join("mod.rs"))
-    }
 }
 
 fn is_strict() -> bool {

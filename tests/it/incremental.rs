@@ -332,6 +332,26 @@ const SEQUENCES: &[Sequence] = &[
             "pub struct Inner(std::rc::Rc<u8>);\npub fn make() -> Inner { Inner(std::rc::Rc::new(1)) }\n",
         )]],
     },
+    Sequence {
+        name: "a module that this platform leaves out",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "#[cfg(windows)]\nmod win;\nfn helper() -> u8 { 1 }\npub fn plain() -> u8 { 1 }\n",
+            ),
+            ("user/src/lib.rs", "pub fn go() -> u8 { base::plain() }\n"),
+        ],
+        edits: &[
+            &[("base/src/win.rs", "pub fn go() -> u8 { crate::helper() }\n")],
+            &[("base/src/win.rs", "pub fn go() -> u8 { 1 }\n")],
+            &[("base/src/win.rs", "")],
+            &[(
+                "base/src/win/mod.rs",
+                "pub fn go() -> u8 { crate::helper() }\n",
+            )],
+            &[("base/src/win.rs", "pub fn go() -> u8 { 1 }\n")],
+        ],
+    },
 ];
 
 const MODES: [Reuse; 2] = [Reuse::Fast, Reuse::Strict];

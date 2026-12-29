@@ -94,12 +94,12 @@ struct ExtractCallbacks {
     root: PathBuf,
     plan: PlanSource,
     models: ActiveModels,
-    edits: EditedFiles,
     is_test_harness: bool,
     facts_file: PathBuf,
     /// Found before the analysis, which uses up what they are read from.
     copies: Copies,
     left_out_names: BTreeSet<NameUse>,
+    /// Every file that rustc or an extraction pass read.
     reads: FileReads,
     /// The unit whose outputs are kept for the next run.
     unit: Option<units::Unit>,
@@ -110,12 +110,11 @@ struct ExtractCallbacks {
 impl Callbacks for ExtractCallbacks {
     fn config(&mut self, config: &mut Config) {
         config.track_state = Some(Box::new(track_driver));
-        self.reads = FileReads::new(self.edits.clone());
         config.file_loader = Some(Box::new(self.reads.clone()));
     }
 
     fn after_expansion(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
-        let paths = FilePathCache::new(&self.root, self.edits.clone());
+        let paths = FilePathCache::new(&self.root, self.reads.clone());
         if matches!(self.plan, PlanSource::File { .. }) {
             paths.track_edits(tcx);
         }
@@ -137,7 +136,7 @@ impl Callbacks for ExtractCallbacks {
         let (plan, target) = match &self.plan {
             PlanSource::File { plan, target } => (plan, target),
             PlanSource::Discover(discovery) => {
-                let paths = FilePathCache::new(&self.root, self.edits.clone());
+                let paths = FilePathCache::new(&self.root, self.reads.clone());
                 discovered = discovery
                     .plan(tcx, &paths, self.is_test_harness)
                     .unwrap_or_else(|error| tcx.dcx().fatal(format!("korsai-driver: {error}")));
@@ -149,7 +148,7 @@ impl Callbacks for ExtractCallbacks {
             &self.root,
             plan,
             &self.models,
-            self.edits.clone(),
+            self.reads.clone(),
             Unit {
                 target,
                 is_test_harness: self.is_test_harness,
@@ -186,7 +185,7 @@ impl Callbacks for ExtractCallbacks {
                 .collect(),
             macros: called_macros(tcx),
             libraries: loaded_libraries(tcx),
-            sources: self.reads.hashes(tcx),
+            reads: self.reads.of_unit(tcx),
             interface,
             same_interface,
         });
@@ -406,7 +405,7 @@ fn load_context(
     };
 
     Ok(Some(ExtractCallbacks {
-        edits: load_edits(&root)?,
+        reads: FileReads::new(load_edits(&root)?),
         facts_file: explicit_out.unwrap_or_else(|| facts_file_path(args, &target)),
         root,
         plan: PlanSource::File { plan, target },
@@ -414,7 +413,6 @@ fn load_context(
         is_test_harness,
         copies: Copies::default(),
         left_out_names: BTreeSet::new(),
-        reads: FileReads::default(),
         unit: None,
         compiled: None,
     }))
@@ -429,7 +427,6 @@ fn discover_context(args: &[String], third_party: Vec<String>) -> Result<Extract
         facts_file: discovery.facts_file.clone(),
         plan: PlanSource::Discover(discovery),
         models: load_models()?,
-        edits: EditedFiles::default(),
         is_test_harness: is_test_build(args),
         copies: Copies::default(),
         left_out_names: BTreeSet::new(),

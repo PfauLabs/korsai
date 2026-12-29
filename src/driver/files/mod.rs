@@ -1,11 +1,10 @@
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use rustc_lexer::{FrontmatterAllowed, TokenKind};
 use rustc_middle::ty::TyCtxt;
-use rustc_span::source_map::SourceMap;
+use rustc_span::source_map::{FileLoader as _, SourceMap};
 use rustc_span::{BytePos, FileName, RemapPathScopeComponents, SourceFile, Span, Symbol};
 
 use korsai::wire::{LineCount, edit_variable};
@@ -27,15 +26,15 @@ struct CachedFile {
 /// all passes.
 pub struct FilePathCache {
     ws_root: PathBuf,
-    edits: EditedFiles,
+    reads: FileReads,
     files: RefCell<HashMap<BytePos, CachedFile>>,
 }
 
 impl FilePathCache {
-    pub fn new(ws_root: &Path, edits: EditedFiles) -> Self {
+    pub fn new(ws_root: &Path, reads: FileReads) -> Self {
         Self {
             ws_root: ws_root.to_path_buf(),
-            edits,
+            reads,
             files: RefCell::new(HashMap::new()),
         }
     }
@@ -150,12 +149,13 @@ impl FilePathCache {
     }
 
     /// The text of the file at `path`, as the compiler would read it.
-    pub fn text(&self, path: &Path) -> Option<Cow<'_, str>> {
-        if let Some(text) = self.edits.text(path) {
-            return Some(Cow::Borrowed(text));
-        }
-        let bytes = std::fs::read(path).ok()?;
-        Some(Cow::Owned(String::from_utf8_lossy(&bytes).into_owned()))
+    pub fn text(&self, path: &Path) -> Option<String> {
+        let bytes = self.reads.read_binary_file(path).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub fn exists(&self, path: &Path) -> bool {
+        self.reads.file_exists(path)
     }
 
     pub fn relative(&self, path: &Path) -> Option<String> {

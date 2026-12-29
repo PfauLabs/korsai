@@ -95,12 +95,13 @@ was made from:
 - the variables that the dep-info lists, and `KORSAI_DRIVER_STAMP` and `KORSAI_MODELS_HASH`
 - the content of each file that the dep-info lists, and of the manifests of the package and the
   workspace. For a source, and for a file that `include!`, `include_str!` or `include_bytes!` names,
-  this is what rustc read, not what is on disk after the compilation.
+  and for a module that this build leaves out, this is what the compilation read, not what is on
+  disk after it.
 - the crates of the procedural macros that the unit calls
 - the identity of each `--extern` file, of each compiled crate that the dep-info lists and of
   each procedural macro that the unit loads: its size, its time and its inode. A dynamic library
   with another identity also holds when its content is the same.
-- the paths at which a second file for a module would be an error, and at which no file was
+- the paths at which the compilation looked for the file of a module and found none
 - the part of the plan that the driver uses for the unit: its targets, its package and the
   packages of the crates that it loads
 - the time of the last run of the build script, when the package has one
@@ -185,7 +186,7 @@ KORSAI_SEEDS=0..200 cargo nextest run --locked --run-ignored only many_random_ed
 
 ### Limits
 
-Some inputs are not sources that rustc read: the manifests, the files that a macro declares, and the
+The driver does not see the read of some inputs: the manifests, the files that a macro declares, and the
 compiled crates outside the search path of the unit. A record does not restore the unit when such an
 input was written, or put in its place, after the start of the compilation. If a parent directory of
 a manifest is replaced in this time, `korsai` does not see it. This matters only for a macro that

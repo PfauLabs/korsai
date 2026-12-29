@@ -1,5 +1,5 @@
-//! The text of each file as rustc read it. A file can be replaced while the compiler runs, so what
-//! is on disk after that says nothing about the result.
+//! What rustc and the driver read. A file can be replaced while they run, so what is on disk after
+//! that says nothing about the result.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -9,16 +9,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::source_map::FileLoader;
 
-use korsai::units;
+use korsai::units::{Read, hash_text};
 
 use super::EditedFiles;
 
-/// Gives rustc the edited files and keeps a hash of all that rustc read.
+/// Gives rustc and the driver the edited files, and keeps what each file was when they asked.
 #[derive(Clone, Default)]
 pub struct FileReads {
     edits: EditedFiles,
-    /// `None` when two reads of a file gave two texts.
-    hashes: Arc<Mutex<BTreeMap<PathBuf, Option<u64>>>>,
+    seen: Arc<Mutex<BTreeMap<PathBuf, Read>>>,
 }
 
 impl FileReads {
@@ -29,52 +28,55 @@ impl FileReads {
         }
     }
 
-    /// The hash of each file in the source map, by its name in the dep-info: the modules and what
-    /// `include!`, `include_str!` and `include_bytes!` name. `None` for one that cannot be told.
-    pub fn hashes(&self, tcx: TyCtxt<'_>) -> BTreeMap<PathBuf, Option<u64>> {
-        let hashes = self.hashes.lock().unwrap_or_else(PoisonError::into_inner);
-        tcx.sess
-            .source_map()
-            .files()
-            .iter()
-            .filter(|file| file.is_real_file() && !file.is_imported())
-            .map(|file| PathBuf::from(file.name.prefer_local_unconditionally().to_string()))
-            .map(|path| {
-                let hash = hashes.get(&path).copied().flatten();
-                (path, hash)
-            })
-            .collect()
+    /// What was read for the unit, with each file of the source map: the modules and what
+    /// `include!`, `include_str!` and `include_bytes!` name.
+    pub fn of_unit(&self, tcx: TyCtxt<'_>) -> BTreeMap<PathBuf, Read> {
+        let mut reads = self
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for file in tcx.sess.source_map().files().iter() {
+            if file.is_real_file() && !file.is_imported() {
+                let name = file.name.prefer_local_unconditionally().to_string();
+                reads.entry(PathBuf::from(name)).or_insert(Read::Unknown);
+            }
+        }
+        reads
     }
 
-    fn note(&self, path: &Path, bytes: &[u8]) {
-        let hash = Some(units::hash_text(bytes));
-        self.hashes
+    fn note(&self, path: &Path, read: Read) {
+        self.seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(path.to_owned())
             .and_modify(|seen| {
-                if *seen != hash {
-                    *seen = None;
+                if *seen != read {
+                    *seen = Read::Unknown;
                 }
             })
-            .or_insert(hash);
+            .or_insert(read);
     }
 }
 
 impl FileLoader for FileReads {
     fn file_exists(&self, path: &Path) -> bool {
-        self.edits.file_exists(path)
+        let exists = self.edits.file_exists(path);
+        if !exists {
+            self.note(path, Read::Missing);
+        }
+        exists
     }
 
     fn read_file(&self, path: &Path) -> io::Result<String> {
         let text = self.edits.read_file(path)?;
-        self.note(path, text.as_bytes());
+        self.note(path, Read::Text(hash_text(text.as_bytes())));
         Ok(text)
     }
 
     fn read_binary_file(&self, path: &Path) -> io::Result<Arc<[u8]>> {
         let bytes = self.edits.read_binary_file(path)?;
-        self.note(path, &bytes);
+        self.note(path, Read::Text(hash_text(&bytes)));
         Ok(bytes)
     }
 
