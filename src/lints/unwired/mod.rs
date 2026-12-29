@@ -1,5 +1,8 @@
+mod left_out;
+
 use std::collections::{BTreeMap, HashSet};
 
+use self::left_out::used_in_other_builds;
 use super::report::{
     HELD_IN_MIND, ancestors, bare_name, counted, delete_items, item_display, item_location,
     push_overflow,
@@ -26,20 +29,21 @@ pub struct Liveness {
 impl Liveness {
     pub fn new(program: &Program, check_crate_allow: bool) -> Self {
         let refs = collect_refs(program);
-        let (judged, alive) = compute_liveness(program, &refs, CrateAllowPolicy::Honor);
-        let hidden_by_crate_allow = if check_crate_allow
-            && program.items.iter().any(|item| item.crate_allow.is_some())
-        {
-            let (judged_all, alive_all) = compute_liveness(program, &refs, CrateAllowPolicy::Judge);
-            program
-                .items
-                .iter()
-                .zip(judged_all.iter().zip(&alive_all))
-                .map(|(item, (&judged, &alive))| item.crate_allow.is_some() && judged && !alive)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let elsewhere = used_in_other_builds(program);
+        let (judged, alive) = compute_liveness(program, &refs, &elsewhere, CrateAllowPolicy::Honor);
+        let hidden_by_crate_allow =
+            if check_crate_allow && program.items.iter().any(|item| item.crate_allow.is_some()) {
+                let (judged_all, alive_all) =
+                    compute_liveness(program, &refs, &elsewhere, CrateAllowPolicy::Judge);
+                program
+                    .items
+                    .iter()
+                    .zip(judged_all.iter().zip(&alive_all))
+                    .map(|(item, (&judged, &alive))| item.crate_allow.is_some() && judged && !alive)
+                    .collect()
+            } else {
+                Vec::new()
+            };
         Self {
             refs,
             judged,
@@ -62,8 +66,8 @@ impl Liveness {
 }
 
 /// Dead code is whatever production cannot reach: liveness spreads from the roots
-/// (entry points, exported API of publishable libraries, dev-only packages, items the
-/// rule never judges) along production references, and each dead group is reported once.
+/// (entry points, exported API of publishable libraries, dev-only packages, items that other
+/// builds use, items the rule never judges) along production references, and each dead group is reported once.
 pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
     let Liveness {
         refs,
@@ -139,13 +143,14 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
 fn compute_liveness(
     program: &Program,
     refs: &Refs,
+    elsewhere: &[ItemId],
     policy: CrateAllowPolicy,
 ) -> (Vec<bool>, Vec<bool>) {
     let judged: Vec<bool> = program
         .iter_items()
         .map(|(id, _)| is_judged(program, id, policy))
         .collect();
-    let alive = sweep(program, refs, &judged);
+    let alive = sweep(program, refs, elsewhere, &judged);
     (judged, alive)
 }
 
@@ -272,7 +277,7 @@ fn is_root(program: &Program, judged: &[bool], id: ItemId) -> bool {
     }
 }
 
-fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
+fn sweep(program: &Program, refs: &Refs, elsewhere: &[ItemId], judged: &[bool]) -> Vec<bool> {
     let count = program.items.len();
     let mut alive = vec![false; count];
     let mut stack: Vec<ItemId> = program
@@ -280,6 +285,7 @@ fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
         .map(|(id, _)| id)
         .filter(|&id| is_root(program, judged, id))
         .chain(program.derive_used.iter().copied())
+        .chain(elsewhere.iter().copied())
         .collect();
     while let Some(id) = stack.pop() {
         let Some(seen) = alive.get_mut(id.index()) else {

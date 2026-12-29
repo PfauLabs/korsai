@@ -33,6 +33,11 @@ exclude = ["tests/fixtures"]
 [package.metadata.rust-analyzer]
 rustc_private = true
 
+# korsai checks itself with these too, although they are off by default.
+[package.metadata.korsai.rules]
+long-file.enabled = true
+wide-directory.enabled = true
+
 # The `-binstall` archives hold only the executables: cargo-binstall installs nothing else.
 # The compiler's libraries come from the toolchain that `korsai setup` installs.
 [package.metadata.binstall]

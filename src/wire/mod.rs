@@ -8,6 +8,8 @@ use std::ops::{BitOr, BitOrAssign};
 
 use serde::{Deserialize, Serialize};
 
+use crate::source::NameUse;
+
 pub use code::*;
 pub use edits::{EditedSources, edit_variable};
 pub use facts::*;
@@ -16,7 +18,7 @@ pub use hash::{StableHash, canonicalize, facts_file_name};
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 82;
+pub const WIRE_VERSION: u32 = 83;
 
 macro_rules! define_flags {
     (
@@ -375,12 +377,16 @@ pub struct CrateFacts {
     pub env_gate_calls: Vec<RawEnvGateCall>,
     pub swallowed_errors: Vec<RawSwallowedError>,
     pub blocking_calls: Vec<RawBlockingCall>,
+    pub offload_params: Vec<RawOffloadParam>,
+    pub handed_code: Vec<RawHandedCode>,
     pub error_text_matches: Vec<RawErrorTextMatch>,
     pub error_text_calls: Vec<RawErrorTextCall>,
     pub error_text_param_matches: Vec<RawErrorTextParamMatch>,
     pub traits: Vec<RawTraitInfo>,
     pub trait_impls: Vec<RawTraitImpl>,
     pub derive_used: Vec<CanonicalKey>,
+    /// What the code that this build leaves out names.
+    pub left_out_names: Vec<NameUse>,
     pub log_swallows: Vec<RawLogSwallow>,
     pub source_erasures: Vec<RawSourceErasure>,
     pub needless_clones: Vec<RawNeedlessClone>,

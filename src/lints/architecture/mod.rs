@@ -75,6 +75,11 @@ pub(super) fn push_tasks(tasks: &mut Vec<Task>, selected: &BTreeSet<Lint>) {
             layout::wide_directories(ctx.program, ctx.options.wide_directory)
         }));
     }
+    if has(Lint::WideFile) {
+        tasks.push(Task::Plain(|ctx| {
+            layout::wide_files(ctx.program, ctx.options.wide_file)
+        }));
+    }
     if has(Lint::AccessorBesidePubField) {
         tasks.push(Task::Plain(|ctx| {
             placement::accessors_beside_pub_fields(ctx.program)

@@ -4,15 +4,17 @@ use std::hash::Hash;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::source::NameUse;
+
 use super::facts::{
     RawAccessor, RawBlockingCall, RawBodySize, RawBoolArg, RawBoundSite, RawClock, RawClockContext,
     RawConfigField, RawConfigUse, RawConversion, RawCrateAllow, RawDetachedTask, RawDispatch,
     RawEnvGateCall, RawErrorTextCall, RawErrorTextMatch, RawErrorTextParamMatch, RawFieldRead,
-    RawFile, RawForcedClone, RawForwarder, RawGenericParam, RawHeldAcrossAwait, RawImportPath,
-    RawInstantiation, RawItem, RawJsonAccess, RawLayerFn, RawLayerType, RawLockSection,
-    RawLogSwallow, RawModule, RawNeedlessClone, RawNewPointer, RawPanicSite, RawPointerType,
-    RawReadParam, RawReexport, RawRef, RawSourceErasure, RawStubFn, RawSwallowedError,
-    RawTraitImpl, RawTraitInfo, RawTupleIndex, References, entry,
+    RawFile, RawForcedClone, RawForwarder, RawGenericParam, RawHandedCode, RawHeldAcrossAwait,
+    RawImportPath, RawInstantiation, RawItem, RawJsonAccess, RawLayerFn, RawLayerType,
+    RawLockSection, RawLogSwallow, RawModule, RawNeedlessClone, RawNewPointer, RawOffloadParam,
+    RawPanicSite, RawPointerType, RawReadParam, RawReexport, RawRef, RawSourceErasure, RawStubFn,
+    RawSwallowedError, RawTraitImpl, RawTraitInfo, RawTupleIndex, References, entry,
 };
 use super::{
     CanonicalKey, CrateFacts, ItemFlags, RawCode, RawCodeLabel, RefFlags, Role, TargetKind,
@@ -230,11 +232,14 @@ define_compact_crate_facts!(
     env_gate_calls: RawEnvGateCall,
     swallowed_errors: RawSwallowedError,
     blocking_calls: RawBlockingCall,
+    offload_params: RawOffloadParam,
+    handed_code: RawHandedCode,
     error_text_matches: RawErrorTextMatch,
     error_text_calls: RawErrorTextCall,
     error_text_param_matches: RawErrorTextParamMatch,
     traits: RawTraitInfo,
     trait_impls: RawTraitImpl,
+    left_out_names: NameUse,
     log_swallows: RawLogSwallow,
     source_erasures: RawSourceErasure,
     needless_clones: RawNeedlessClone,

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::Merger;
+use super::offload::OffloadedCode;
 use crate::facts::program::{
     Callee, ClockContext, ClockUse, FileId, Forwarder, Item, ItemId, ItemKind, Program, RefFlags,
     Reference, Wrapper,
@@ -43,6 +44,7 @@ impl Merger {
     pub(super) fn merge_references_and_clocks<'a>(
         &mut self,
         crates: &'a [CrateFacts],
+        offloaded: &OffloadedCode<'_>,
     ) -> (Vec<WireAccess>, Vec<&'a RawForwarder>, Vec<&'a RawAccessor>) {
         let prod_refs: usize = crates
             .iter()
@@ -71,7 +73,7 @@ impl Merger {
             let has_prod_pass =
                 targets_with_prod.contains(&(krate.package.as_str(), krate.target_src.as_str()));
             let package = self.package(&krate.package);
-            self.merge_crate_refs(krate, role, has_prod_pass, package, &mut refs);
+            self.merge_crate_refs(krate, role, has_prod_pass, package, offloaded, &mut refs);
             raw_forwarders.extend(krate.forwarders.iter());
             raw_accessors.extend(krate.accessors.iter());
             self.merge_crate_clocks(krate, role, package, &mut clocks);
@@ -103,6 +105,7 @@ impl Merger {
         role: Role,
         has_prod_pass: bool,
         package: NodeId,
+        offloaded: &OffloadedCode<'_>,
         accum: &mut RefAccum,
     ) {
         let unit_is_test = role != Role::Normal || (krate.is_test_harness && has_prod_pass);
@@ -161,6 +164,12 @@ impl Merger {
             let copies = field_copies(&self.program, item_id, raw.access);
             let mut flags = raw.flags;
             flags.set(RefFlags::TEST, test);
+            if table
+                .file(raw)
+                .is_some_and(|file| offloaded.holds(file, raw.line, raw.column))
+            {
+                flags |= RefFlags::OFFLOADED;
+            }
             let reference = Reference {
                 file: file_id,
                 line: raw.line,

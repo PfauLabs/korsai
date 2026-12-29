@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::facts::{File, NodeId, Program};
-use crate::lints::report::listed;
+use crate::facts::{File, FileId, Item, ItemFlags, ItemKind, NodeId, Program, Visibility};
+use crate::lints::report::{leaf_name, listed};
 use crate::lints::{Diagnostic, Lint, Location};
-use crate::settings::{LongFileOptions, WideDirectoryOptions};
+use crate::settings::{LongFileOptions, WideDirectoryOptions, WideFileOptions};
 use crate::wire::LineCount;
 
 const ROOT_FILES: [&str; 3] = ["mod.rs", "lib.rs", "main.rs"];
@@ -80,6 +80,41 @@ fn holds_packages(by_package: &BTreeMap<NodeId, BTreeSet<&str>>) -> bool {
     by_package.len() > 1 && by_package.values().all(|members| members.len() == 1)
 }
 
+/// Files that many items outside them can use, such as a `models.rs` that takes in every type.
+pub fn wide_files(program: &Program, options: WideFileOptions) -> Vec<Diagnostic> {
+    let mut by_file: BTreeMap<FileId, Vec<&Item>> = BTreeMap::new();
+    for item in &program.items {
+        if let Some(file_id) = item.file
+            && let Some(file) = program.file(file_id)
+            && !file.test
+            && !file.generated
+            && item.owner == file.module
+            && is_offered(item)
+        {
+            by_file.entry(file_id).or_default().push(item);
+        }
+    }
+    by_file
+        .into_iter()
+        .filter(|(_, items)| items.len() > options.max_items)
+        .filter_map(|(id, items)| Some(wide_file(program.file(id)?, items, options.max_items)))
+        .collect()
+}
+
+/// A function, type, trait, constant or static, not a member of one, that code outside its
+/// module can name.
+fn is_offered(item: &Item) -> bool {
+    matches!(
+        item.kind,
+        ItemKind::Function | ItemKind::Type | ItemKind::Constant
+    ) && item.parent.is_none()
+        && item.visibility != Visibility::Private
+        && !item.is_test()
+        && !item
+            .flags
+            .intersects(ItemFlags::FROM_MACRO | ItemFlags::TRAIT_IMPL)
+}
+
 fn holders(path: &str) -> impl Iterator<Item = (&str, &str)> {
     let ends = path
         .match_indices('/')
@@ -121,6 +156,51 @@ fn long_file(file: &File, lines: usize, options: LongFileOptions) -> Diagnostic 
         legit_if: format!(
             "the file is one cohesive unit, such as a table or a state machine that reads best in one place; then add `{}` at its top",
             Lint::LongFile.rule().file_suppression()
+        ),
+    }
+}
+
+fn wide_file(file: &File, mut items: Vec<&Item>, most: usize) -> Diagnostic {
+    items.sort_by_key(|item| (item.line, item.column));
+    let evidence = [
+        (ItemKind::Type, "type or trait", "types and traits"),
+        (ItemKind::Function, "function", "functions"),
+        (
+            ItemKind::Constant,
+            "constant or static",
+            "constants and statics",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(kind, one, many)| {
+        let names: Vec<String> = items
+            .iter()
+            .filter(|item| item.kind == kind)
+            .map(|item| leaf_name(&item.name).to_owned())
+            .collect();
+        let noun = if names.len() == 1 { one } else { many };
+        (!names.is_empty()).then(|| format!("{} {noun}: {}", names.len(), listed(&names)))
+    })
+    .collect();
+    Diagnostic {
+        edits: Vec::new(),
+        declarations: Vec::new(),
+        lint: Lint::WideFile,
+        key: file.path.clone(),
+        message: format!(
+            "`{}` is wide: it defines {} items that code outside it can use, more than {most}",
+            file.path,
+            items.len()
+        ),
+        location: Some(Location::file_start(file.path.clone())),
+        evidence,
+        fix: format!(
+            "move the items of `{}` that belong together into files of their own",
+            file.path
+        ),
+        legit_if: format!(
+            "the items are one family that reads best in one place, such as a table of constants or the messages of one protocol; then add `{}` at its top",
+            Lint::WideFile.rule().file_suppression()
         ),
     }
 }

@@ -7,6 +7,7 @@ pub mod error_text;
 pub mod instances;
 pub mod items;
 pub mod json;
+pub mod offload;
 pub mod panics;
 pub mod refs;
 pub mod sections;

@@ -1,10 +1,12 @@
 mod decls;
 mod items;
+mod offload;
 mod refs;
 mod sites;
 
 use rustc_hash::FxHashMap;
 
+use self::offload::OffloadedCode;
 use super::load::WorkspacePackages;
 use super::program::{File, FileId, Item, ItemId, Program};
 use super::tree::{NodeId, NodeKind, Tree};
@@ -65,8 +67,10 @@ pub(super) fn merge(mut crates: Vec<CrateFacts>, packages: &WorkspacePackages) -
     }
 
     merger.merge_items(&crates);
-    let (accesses, raw_forwarders, raw_accessors) = merger.merge_references_and_clocks(&crates);
-    merger.merge_anti_slop_facts(&crates);
+    let offloaded = OffloadedCode::of(&crates);
+    let (accesses, raw_forwarders, raw_accessors) =
+        merger.merge_references_and_clocks(&crates, &offloaded);
+    merger.merge_anti_slop_facts(&crates, &offloaded);
     merger.merge_traits(&crates);
     merger.merge_config_and_layers(
         &crates,

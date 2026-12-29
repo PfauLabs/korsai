@@ -1119,6 +1119,10 @@ fn layout_keys(root: PathBuf) -> BTreeSet<String> {
         .collect()
 }
 
+/// Turns on the layout rules, which are off by default.
+const LAYOUT_RULES: &str =
+    "[rules.long-file]\nenabled = true\n\n[rules.wide-directory]\nenabled = true\n";
+
 /// The `clean` fixture rewritten to `modules` sibling files, the first `lines` long.
 fn layout_workspace(modules: usize, lines: usize) -> PathBuf {
     let root = workspace("clean", None);
@@ -1144,6 +1148,7 @@ fn layout_workspace(modules: usize, lines: usize) -> PathBuf {
         "// pad\n".repeat(lines.saturating_sub(1))
     );
     fs::write(src.join("m00.rs"), long_file).unwrap();
+    fs::write(root.join("korsai.toml"), LAYOUT_RULES).unwrap();
     root
 }
 
@@ -1209,6 +1214,86 @@ mod tests {
     }
     assert_eq!(with("[rules.wide-directory]\nmax_entries = 4\n"), none);
     assert_eq!(with("[rules.wide-directory]\nmax_entries = 3\n"), wide);
+}
+
+#[test]
+fn wide_file_counts_what_a_file_offers() {
+    let root = layout_workspace(2, 0);
+    // Six items for others: `Cart`, `Priced`, `total`, `LIMIT`, `COUNT` and `Id`.
+    fs::write(
+        root.join("src/m00.rs"),
+        "pub struct Cart {
+    pub items: u32,
+}
+
+impl Cart {
+    pub fn items(&self) -> u32 {
+        self.items
+    }
+}
+
+pub(crate) trait Priced {
+    fn price(&self) -> u32;
+}
+
+impl Priced for Cart {
+    fn price(&self) -> u32 {
+        private(self.items)
+    }
+}
+
+pub(super) fn total(cart: &impl Priced) -> u32 {
+    cart.price()
+}
+
+pub const LIMIT: u32 = 3;
+pub static COUNT: u32 = 4;
+pub type Id = u32;
+pub use std::mem::swap;
+
+pub mod inner {
+    pub fn grouped() {}
+}
+
+macro_rules! made {
+    ($name:ident) => {
+        pub fn $name() {}
+    };
+}
+made!(from_a_macro);
+
+struct Hidden;
+
+fn private(value: u32) -> u32 {
+    let _ = Hidden;
+    value
+}
+
+#[cfg(test)]
+pub fn for_tests() {}
+",
+    )
+    .unwrap();
+    let wide = |most: usize| -> Vec<korsai::Diagnostic> {
+        fs::write(
+            root.join("korsai.toml"),
+            format!("only = [\"wide-file\"]\n[rules.wide-file]\nmax_items = {most}\n"),
+        )
+        .unwrap();
+        diagnostics(root.clone())
+    };
+    assert_eq!(wide(6).len(), 0);
+    let found = wide(5);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, "src/m00.rs");
+    assert_eq!(
+        found[0].evidence,
+        [
+            "3 types and traits: Cart, Priced, Id",
+            "1 function: total",
+            "2 constants and statics: LIMIT, COUNT",
+        ]
+    );
 }
 
 #[test]
@@ -1302,6 +1387,7 @@ fn consuming_builder_and_scalar_enums_do_not_false_positive() {
 #[test]
 fn long_file_ignores_inline_cfg_test_and_generated_files() {
     let root = workspace("clean", None);
+    fs::write(root.join("korsai.toml"), LAYOUT_RULES).unwrap();
     let src = root.join("src");
     fs::write(
         src.join("lib.rs"),
@@ -2157,6 +2243,7 @@ fn wide_directory_skips_workspace_package_and_bin_directories() {
     for at in 0..16 {
         fs::write(bins.join(format!("b{at:02}.rs")), "fn main() {}\n").unwrap();
     }
+    fs::write(root.join("korsai.toml"), LAYOUT_RULES).unwrap();
     let wide: BTreeSet<String> = keys(root)
         .into_iter()
         .filter(|key| key.starts_with("wide-directory"))
@@ -2627,6 +2714,8 @@ fn exclude_and_setup_target_options() {
 
 mod models;
 mod neighbours;
+mod offload;
+mod other_builds;
 mod since;
 mod ux;
 

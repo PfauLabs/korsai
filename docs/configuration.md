@@ -14,7 +14,7 @@ Keep only one root location; having settings in more than one is an error. Comma
 [workspace.metadata.korsai]
 profile = "slop"                         # "slop", "architecture", "all" (default), or a list
 # only = ["blocking-in-async"]           # mutually exclusive with `profile`
-ignore = ["long-file", "wide-directory"]
+ignore = ["bool-literal-argument", "field-leak"]
 exclude_paths = ["examples/**"]
 exclude_packages = ["legacy-crate"]      # still compiled so cross-crate calls stay accurate
 generated = ["src/proto/**"]
@@ -43,7 +43,9 @@ exclude_paths = ["src/builtins.rs"]
 
 ## Per-rule options and scoping
 
-Any rule accepts `enabled`, `exclude_packages`, and `exclude_paths` under `[workspace.metadata.korsai.rules.<rule>]`. Five rules take extra options:
+`long-file`, `wide-directory` and `wide-file` are off by default, because how large a file or a directory may be is up to the project. No profile runs them, `all` included, until the workspace settings say `enabled = true` or set one of the rule's own options. `--only` and `only` run them too.
+
+Any rule accepts `enabled`, `exclude_packages`, and `exclude_paths` under `[workspace.metadata.korsai.rules.<rule>]`. Six rules take extra options:
 
 ```toml
 [workspace.metadata.korsai.rules.bool-literal-argument]
@@ -70,6 +72,9 @@ skip_comments = true                     # default: false; doc comments never co
 
 [workspace.metadata.korsai.rules.wide-directory]
 max_entries = 30                         # default: 15
+
+[workspace.metadata.korsai.rules.wide-file]
+max_items = 5                            # default: 15
 ```
 
 ## Crate models
@@ -221,7 +226,7 @@ Common flags:
 ```bash
 korsai check path/to/workspace --profile slop
 korsai check . --only blocking-in-async,unwired-code
-korsai check . --ignore long-file,wide-directory
+korsai check . --ignore bool-literal-argument,field-leak
 korsai check . --exclude legacy-crate --all-features
 korsai check . --no-default-features -F feature_a,feature_b
 korsai check . --target x86_64-unknown-linux-gnu

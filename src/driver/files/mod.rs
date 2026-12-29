@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -10,6 +11,7 @@ use rustc_span::{BytePos, FileName, RemapPathScopeComponents, SourceFile, Span, 
 use korsai::wire::{LineCount, edit_variable};
 
 mod edits;
+pub mod left_out;
 
 pub use edits::EditedFiles;
 
@@ -125,13 +127,17 @@ impl FilePathCache {
 
     /// The production lines of the file at `path`, and whether its header says it is generated.
     pub fn stats(&self, path: &Path) -> (LineCount, bool) {
+        self.text(path)
+            .map_or_else(|| (LineCount::default(), false), |text| file_stats(&text))
+    }
+
+    /// The text of the file at `path`, as the compiler would read it.
+    pub fn text(&self, path: &Path) -> Option<Cow<'_, str>> {
         if let Some(text) = self.edits.text(path) {
-            return file_stats(text);
+            return Some(Cow::Borrowed(text));
         }
-        std::fs::read(path).map_or_else(
-            |_| (LineCount::default(), false),
-            |bytes| file_stats(&String::from_utf8_lossy(&bytes)),
-        )
+        let bytes = std::fs::read(path).ok()?;
+        Some(Cow::Owned(String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     pub fn relative(&self, path: &Path) -> Option<String> {

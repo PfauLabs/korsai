@@ -5,7 +5,7 @@ korsai splits its rules into two profiles:
 - **`slop` (errors):** bugs, dropped errors, async hazards, unnecessary heap clones and unshared pointers, dead production code, and copy-paste. Start here if you want a strict CI gate.
 - **`architecture` (warnings):** API hygiene, panic reachability, encapsulation, and module structure. Idiomatic crates trip some of these on purpose, so they report as warnings.
 
-Running `korsai check` without `--profile` runs both profiles. Pass `--profile slop` for errors only, or `--profile architecture` for design warnings only.
+Running `korsai check` without `--profile` runs both profiles. Pass `--profile slop` for errors only, or `--profile architecture` for design warnings only. Rules marked **off by default** run only when you [turn them on](configuration.md#per-rule-options-and-scoping).
 
 ## `slop` profile (errors)
 
@@ -52,5 +52,6 @@ Running `korsai check` without `--profile` runs both profiles. Pass `--profile s
 | [`untyped-json`](rules/untyped-json.md) | | Production code traversing `serde_json::Value` by nested literal keys or extracting 3+ literal keys instead of deserializing a struct |
 | [`module-cycle`](rules/module-cycle.md) | | Circular dependencies between sibling modules in a package |
 | [`tangle`](rules/tangle.md) | | Strongly connected cycles of tightly coupled types and functions spanning modules (or exceeding 7 members) |
-| [`wide-directory`](rules/wide-directory.md) | | Directories holding more than 15 non-generated source files or subdirectories (configurable) |
-| [`long-file`](rules/long-file.md) | | Non-generated production files longer than 2,000 lines (configurable) |
+| [`wide-directory`](rules/wide-directory.md) | | **Off by default.** Directories holding more than 15 non-generated source files or subdirectories (configurable) |
+| [`long-file`](rules/long-file.md) | | **Off by default.** Non-generated production files longer than 2,000 lines (configurable) |
+| [`wide-file`](rules/wide-file.md) | | **Off by default.** Files that define more than 15 functions, types, traits, constants and statics for the code outside them (configurable) |

@@ -2,6 +2,8 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Layout
 
+**Off by default.** Turn it on with `enabled = true` or by setting `max_entries`.
+
 Flags source directories holding more than 15 files and subdirectories, or the limit you set. Flat directories with dozens of entries hide module boundaries and make it hard for readers and agents to tell which files belong together.
 
 ## What it catches

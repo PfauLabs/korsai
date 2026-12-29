@@ -2,6 +2,8 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Layout
 
+**Off by default.** Turn it on with `enabled = true` or by setting one of its options.
+
 Flags non-generated production files exceeding 2,000 lines, or the limit you set. Overlong files typically bundle multiple responsibilities, slow down review, and force readers and agents to load far more context than a change requires.
 
 ## What it catches
