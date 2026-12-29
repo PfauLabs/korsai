@@ -119,6 +119,8 @@ struct Record {
     /// still right then.
     is_complete: bool,
     interface: Option<String>,
+    /// The kept outputs, so that a damaged one is not used.
+    kept: Option<[Identity; 3]>,
     /// Where Cargo expects the metadata.
     output: PathBuf,
 }
@@ -228,11 +230,8 @@ impl Unit {
     /// The interface of the crate that the kept metadata describes.
     #[must_use]
     pub fn interface(&self) -> Option<String> {
-        self.kept
-            .join(METADATA)
-            .is_file()
-            .then(|| self.record())
-            .flatten()?
+        self.record()
+            .filter(|record| self.is_intact(record))?
             .interface
     }
 
@@ -255,7 +254,7 @@ impl Unit {
         }
         if let Some(record) = record {
             // korsai-ignore[silent-error]: the next run compiles a unit that was not kept
-            let _ = self.write(&record);
+            let _ = self.write(record);
         }
     }
 
@@ -265,9 +264,24 @@ impl Unit {
         (record.invocation == self.invocation).then_some(record)
     }
 
+    fn is_intact(&self, record: &Record) -> bool {
+        record.kept.is_some() && self.identities() == record.kept
+    }
+
+    fn identities(&self) -> Option<[Identity; 3]> {
+        let [metadata, facts, dep_info] =
+            [METADATA, FACTS, DEP_INFO].map(|name| self.kept.join(name));
+        Some([
+            Identity::of(&metadata)?,
+            Identity::of(&facts)?,
+            Identity::of(&dep_info)?,
+        ])
+    }
+
     fn holds(&self, record: &Record) -> bool {
         record.is_complete
             && are_pure(&record.macros)
+            && self.is_intact(record)
             && !record.absent.iter().any(|path| path.exists())
             && record
                 .variables
@@ -300,7 +314,7 @@ impl Unit {
         } else {
             with_plan_hash(&dep_info, plan_hash.as_deref())
         };
-        fs::write(&self.dep_info, dep_info)
+        replace(&self.dep_info, dep_info.as_bytes())
     }
 
     fn new_record(&self, compiled: Compiled) -> Option<Record> {
@@ -365,19 +379,25 @@ impl Unit {
             absent: absent.into_iter().filter(|path| !path.exists()).collect(),
             is_complete,
             interface: compiled.interface,
+            // Known once they are written.
+            kept: None,
             output: self.metadata.clone(),
         })
     }
 
-    fn write(&self, record: &Record) -> io::Result<()> {
+    fn write(&self, record: Record) -> io::Result<()> {
         fs::create_dir_all(&self.kept)?;
         let metadata = self.kept.join(METADATA);
         if !is_same_file(&self.metadata, &metadata) {
             link(&self.metadata, &metadata)?;
         }
         link(&self.facts, &self.kept.join(FACTS))?;
-        fs::copy(&self.dep_info, self.kept.join(DEP_INFO))?;
-        replace(&self.kept.join(RECORD), &serde_json::to_vec(record)?)
+        replace(&self.kept.join(DEP_INFO), &fs::read(&self.dep_info)?)?;
+        let record = Record {
+            kept: self.identities(),
+            ..record
+        };
+        replace(&self.kept.join(RECORD), &serde_json::to_vec(&record)?)
     }
 
     /// Whether the file has the content that the compiler read: it was last written before this
@@ -662,8 +682,12 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
 
 /// Makes `to` the file at `from`: nothing writes into one of them in place.
 fn link(from: &Path, to: &Path) -> io::Result<()> {
-    remove(to)?;
-    fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(drop))
+    let new = beside(to);
+    remove(&new)?;
+    fs::hard_link(from, &new).or_else(|_| fs::copy(from, &new).map(drop))?;
+    fs::rename(&new, to)?;
+    // A rename onto the same file leaves both names.
+    remove(&new)
 }
 
 /// Writes a file that is there as a whole or not at all.
