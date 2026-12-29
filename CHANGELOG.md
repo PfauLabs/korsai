@@ -6,6 +6,19 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- New rule `wide-file` reports files that define more than 15 visible functions, types, traits, constants and statics. Set another limit with `max_items`. It is off by default.
+
+### Changed
+
+- `long-file` and `wide-directory` are off by default, also with `--profile all`. To keep one on, add `enabled = true` to its table in the settings, such as `[workspace.metadata.korsai.rules.long-file]`. A rule with an option of its own set, such as `max_lines`, stays on.
+
+### Fixed
+
+- `unwired-code` no longer reports an item that only code left out of this build uses, such as code for another platform or feature. No setting is needed, and a suppression for such an item can go.
+- `blocking-in-async` no longer reports blocking calls in a closure, function or future that goes to a workspace function which only hands it on to `thread::spawn`, `spawn_blocking` or another offloader.
+
 ## [0.23.1] - 2026-12-29
 
 ### Added

@@ -25,6 +25,14 @@ impl Merger {
         for krate in crates {
             let production = krate.is_production_unit();
             if production {
+                if !krate.left_out_names.is_empty() {
+                    let package = self.package(&krate.package);
+                    self.program
+                        .left_out_names
+                        .entry(package)
+                        .or_default()
+                        .extend(krate.left_out_names.iter().cloned());
+                }
                 for key in &krate.derive_used {
                     if let Some(id) = self.item_id(key) {
                         self.program.derive_used.insert(id);

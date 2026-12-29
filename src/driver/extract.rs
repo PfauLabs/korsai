@@ -1,9 +1,11 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::rc::Rc;
 
 use rustc_middle::ty::TyCtxt;
 
 use korsai::models::schema::ActiveModels;
+use korsai::source::NameUse;
 use korsai::wire::{CrateFacts, Role, TargetInfo, WorkspacePlan};
 
 use crate::collect::blocking::BlockingCalls;
@@ -13,6 +15,7 @@ use crate::collect::error_text::ErrorTextMatches;
 use crate::collect::instances::Instances;
 use crate::collect::items::Definitions;
 use crate::collect::json::UntypedJson;
+use crate::collect::offload::Offloads;
 use crate::collect::panics::Panics;
 use crate::collect::refs::References;
 use crate::collect::sections::LockSections;
@@ -30,6 +33,7 @@ pub struct Unit<'a> {
     pub target: &'a TargetInfo,
     pub is_test_harness: bool,
     pub copies: Copies,
+    pub left_out_names: BTreeSet<NameUse>,
 }
 
 pub fn extract(
@@ -44,6 +48,7 @@ pub fn extract(
         target,
         is_test_harness,
         copies,
+        left_out_names,
     } = unit;
     let keys = KeyBuilder::new(tcx, plan, target);
     let paths = Rc::new(FilePathCache::new(ws_root, edits));
@@ -68,6 +73,7 @@ pub fn extract(
         target_kind: target.target_kind,
         is_test_harness,
         modules: std::mem::take(&mut scan.modules),
+        left_out_names: left_out_names.into_iter().collect(),
         ..CrateFacts::default()
     };
 
@@ -78,6 +84,7 @@ pub fn extract(
         walker.add(SwallowedErrors::default());
         walker.add(ErrorTextMatches::default());
         walker.add(BlockingCalls::default());
+        walker.add(Offloads::default());
         walker.add(Panics::default());
         walker.add(LockSections::default());
         if tcx

@@ -48,14 +48,20 @@ fn tested() -> u32 {
     4
 }
 
-/// Only code for another platform calls it: rustc never sees the call, so it stays.
+/// Only code for another platform calls it: rustc never sees the call, but it is in use.
 fn elsewhere() -> u32 {
     5
 }
 
+/// Code for another platform only gives a local its name: unused, but the fix is not sure enough.
+fn shadowed() -> u32 {
+    6
+}
+
 #[cfg(target_os = "redox")]
 pub fn redox() -> u32 {
-    elsewhere()
+    let shadowed = elsewhere();
+    shadowed + 1
 }
 
 /// Needs a person: the error goes nowhere.

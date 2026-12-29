@@ -33,6 +33,7 @@ mod paths;
 mod types;
 mod walk;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
@@ -46,6 +47,7 @@ use rustc_span::Symbol;
 
 use korsai::BUG_REPORT_URL;
 use korsai::models::schema::ActiveModels;
+use korsai::source::NameUse;
 use korsai::wire::{EditedSources, Role, TargetInfo, TargetKind, WIRE_VERSION, WorkspacePlan};
 
 use crate::discover::Discovery;
@@ -91,6 +93,7 @@ struct ExtractCallbacks {
     facts_file: PathBuf,
     /// Found before the analysis, which uses up what they are read from.
     copies: Copies,
+    left_out_names: BTreeSet<NameUse>,
 }
 
 impl Callbacks for ExtractCallbacks {
@@ -102,8 +105,9 @@ impl Callbacks for ExtractCallbacks {
     }
 
     fn after_expansion(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
+        let paths = FilePathCache::new(&self.root, self.edits.clone());
         if matches!(self.plan, PlanSource::File { .. }) {
-            FilePathCache::new(&self.root, self.edits.clone()).track_edits(tcx);
+            paths.track_edits(tcx);
         }
         let production = match &self.plan {
             PlanSource::File { target, .. } => {
@@ -113,6 +117,7 @@ impl Callbacks for ExtractCallbacks {
         };
         if production && !self.is_test_harness {
             self.copies = copies::find(tcx);
+            self.left_out_names = files::left_out::names(tcx, &paths);
         }
         Compilation::Continue
     }
@@ -139,6 +144,7 @@ impl Callbacks for ExtractCallbacks {
                 target,
                 is_test_harness: self.is_test_harness,
                 copies: std::mem::take(&mut self.copies),
+                left_out_names: std::mem::take(&mut self.left_out_names),
             },
         );
         facts.wire_version = WIRE_VERSION;
@@ -352,6 +358,7 @@ fn load_context(
         models,
         is_test_harness,
         copies: Copies::default(),
+        left_out_names: BTreeSet::new(),
     }))
 }
 
@@ -367,6 +374,7 @@ fn discover_context(args: &[String], third_party: Vec<String>) -> Result<Extract
         edits: EditedFiles::default(),
         is_test_harness: is_test_build(args),
         copies: Copies::default(),
+        left_out_names: BTreeSet::new(),
     })
 }
 

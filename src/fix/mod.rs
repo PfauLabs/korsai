@@ -10,6 +10,7 @@ use std::process::Command;
 
 use crate::diagnostic::{Change, Diagnostic, Edit, Error, Lint};
 use crate::lints::counted;
+use crate::source::{code_only, identifiers};
 use crate::wire::EditedSources;
 use crate::{Configuration, Fixing, Report, check_edited, whole};
 
@@ -144,7 +145,7 @@ struct Collected {
 fn collect_groups(report: &Report, configuration: &Configuration) -> Result<Collected, Error> {
     let root = &report.root;
     let mut packages = hidden::Packages::default();
-    let active = hidden::Active::of(
+    let active = hidden::target_cfg(
         root,
         configuration.target.as_deref(),
         configuration.all_features,
@@ -420,8 +421,8 @@ fn locate(text: &str, edit: &Edit) -> Option<Span> {
             let name = text.get(from..to)?;
             let elsewhere = format!(
                 "{} {}",
-                hidden::code_only(text.get(..head)?),
-                hidden::code_only(text.get(end..)?)
+                code_only(text.get(..head)?),
+                code_only(text.get(end..)?)
             );
             if hidden::mentions(&elsewhere, name) {
                 // The module uses the name itself: it keeps a private `use` of a lone path.
@@ -640,7 +641,7 @@ fn touched(original: &str, span: &Span) -> Vec<String> {
     };
     if span.text.is_none() && !changed.ends_with('\n') {
         // A name taken out of a `use` group.
-        return hidden::identifiers(changed);
+        return identifiers(changed);
     }
     if span.text.is_none() {
         let mut names = hidden::defined(changed);
@@ -667,7 +668,7 @@ fn touched(original: &str, span: &Span) -> Vec<String> {
     names.truncate(1);
     if names.is_empty() {
         // A field: `pub name: Type`.
-        let field: String = hidden::code_only(line)
+        let field: String = code_only(line)
             .trim_start()
             .chars()
             .take_while(|&c| c.is_alphanumeric() || c == '_')

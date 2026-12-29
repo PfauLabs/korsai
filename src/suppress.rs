@@ -13,7 +13,7 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 
 use crate::diagnostic::{Diagnostic, Lint, Location, Note};
-use crate::scan::{Piece, Scanner};
+use crate::source::scan::{Piece, Scanner};
 use crate::wire::EditedSources;
 
 const MARKER: &str = "korsai-ignore";

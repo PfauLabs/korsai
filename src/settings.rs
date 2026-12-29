@@ -68,6 +68,7 @@ pub struct RuleOptions {
     pub shim_reexport: ShimReexportOptions,
     pub long_file: LongFileOptions,
     pub wide_directory: WideDirectoryOptions,
+    pub wide_file: WideFileOptions,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -138,6 +139,19 @@ pub struct WideDirectoryOptions {
 impl Default for WideDirectoryOptions {
     fn default() -> Self {
         Self { max_entries: 15 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WideFileOptions {
+    /// The most items a file can define for the code outside it without a finding.
+    pub max_items: usize,
+}
+
+impl Default for WideFileOptions {
+    fn default() -> Self {
+        Self { max_items: 15 }
     }
 }
 
@@ -230,6 +244,8 @@ struct RuleScope {
 #[derive(Debug)]
 struct ParsedRules {
     switches: Vec<(Lint, bool)>,
+    /// Rules with options of their own set, which turns on one that is off by default.
+    configured: BTreeSet<Lint>,
     options: RuleOptions,
     scopes: BTreeMap<Lint, RuleScope>,
 }
@@ -265,6 +281,7 @@ impl Settings {
         let (file, source) = read(workspace)?;
         let ParsedRules {
             switches,
+            configured,
             options,
             scopes: mut rule_scopes,
         } = rule_tables(file.rules).map_err(|error| prefix_source(&source, error))?;
@@ -280,6 +297,7 @@ impl Settings {
             file.profile.as_ref(),
             &file.ignore,
             &switches,
+            &configured,
         )
         .map_err(|error| prefix_source(&source, error))?;
         let xtask = members
@@ -538,6 +556,7 @@ fn join_member_pattern(dir: &str, pattern: &str) -> String {
 /// Reads each `[rules.<name>]` table: its `enabled` switch, per-rule exclusions, and rule options.
 fn rule_tables(tables: BTreeMap<String, toml::Table>) -> Result<ParsedRules, Error> {
     let mut switches = Vec::new();
+    let mut configured = BTreeSet::new();
     let mut options = RuleOptions::default();
     let mut scopes: BTreeMap<Lint, RuleScope> = BTreeMap::new();
     for (name, mut table) in tables {
@@ -569,6 +588,9 @@ fn rule_tables(tables: BTreeMap<String, toml::Table>) -> Result<ParsedRules, Err
                 .exclude_packages
                 .extend(packages.into_iter().map(|pkg| normalize_crate_name(&pkg)));
         }
+        if !table.is_empty() {
+            configured.insert(lint);
+        }
         match lint {
             Lint::PanicReachableFromPub => {
                 options.panic_reachable_from_pub = typed(table, &section)?;
@@ -577,6 +599,7 @@ fn rule_tables(tables: BTreeMap<String, toml::Table>) -> Result<ParsedRules, Err
             Lint::ShimReexport => options.shim_reexport = typed(table, &section)?,
             Lint::LongFile => options.long_file = typed(table, &section)?,
             Lint::WideDirectory => options.wide_directory = typed(table, &section)?,
+            Lint::WideFile => options.wide_file = typed(table, &section)?,
             _ => {
                 let _: NoOptions = typed(table, &section)?;
             }
@@ -584,6 +607,7 @@ fn rule_tables(tables: BTreeMap<String, toml::Table>) -> Result<ParsedRules, Err
     }
     Ok(ParsedRules {
         switches,
+        configured,
         options,
         scopes,
     })
@@ -635,6 +659,7 @@ fn select(
     file_profile: Option<&Names>,
     file_ignore: &[String],
     switches: &[(Lint, bool)],
+    configured: &BTreeSet<Lint>,
 ) -> Result<BTreeSet<Lint>, Error> {
     // Validate the config file unconditionally before applying CLI overrides.
     if file_only.is_some() && file_profile.is_some() {
@@ -670,13 +695,13 @@ fn select(
             .collect());
     }
     let mut selected = if !configuration.profiles.is_empty() {
-        in_profiles(&configuration.profiles)
+        in_profiles(&configuration.profiles, configured)
     } else if let Some(only) = validated_only {
         only
     } else if let Some(profiles) = validated_profiles {
-        in_profiles(&profiles)
+        in_profiles(&profiles, configured)
     } else {
-        RULES.iter().map(|rule| rule.lint).collect()
+        in_profiles(&Profile::ALL, configured)
     };
     for &(lint, enabled) in switches {
         if enabled {
@@ -694,11 +719,13 @@ fn select(
     Ok(selected)
 }
 
-fn in_profiles(profiles: &[Profile]) -> BTreeSet<Lint> {
+/// The rules of `profiles`, without those off by default that no option turns on.
+fn in_profiles(profiles: &[Profile], configured: &BTreeSet<Lint>) -> BTreeSet<Lint> {
     RULES
         .iter()
         .filter(|rule| profiles.contains(&rule.profile))
         .map(|rule| rule.lint)
+        .filter(|lint| !lint.is_opt_in() || configured.contains(lint))
         .collect()
 }
 
@@ -774,6 +801,8 @@ fn split_first_char(text: &str) -> Option<(char, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::{File, GlobPattern, parse_models, rule_tables, select};
     use crate::config::Configuration;
     use crate::diagnostic::Lint;
@@ -829,6 +858,7 @@ mod tests {
             bad_profile.profile.as_ref(),
             &bad_profile.ignore,
             &[],
+            &BTreeSet::new(),
         )
         .unwrap_err();
         assert!(err.to_string().contains("unknown profile `bogus`"), "{err}");
@@ -840,6 +870,7 @@ mod tests {
             both.profile.as_ref(),
             &both.ignore,
             &[],
+            &BTreeSet::new(),
         )
         .unwrap_err();
         assert!(err.to_string().contains("not both"), "{err}");
@@ -994,19 +1025,22 @@ ignore_error_types = ["std::sync::PoisonError"]
         assert_eq!(defaults.long_file.max_lines, 2_000);
         assert!(!defaults.long_file.skip_blank_lines && !defaults.long_file.skip_comments);
         assert_eq!(defaults.wide_directory.max_entries, 15);
+        assert_eq!(defaults.wide_file.max_items, 15);
 
         let set = options(
-            "[rules.long-file]\nmax_lines = 250\nskip_comments = true\n\n[rules.wide-directory]\nmax_entries = 30\n",
+            "[rules.long-file]\nmax_lines = 250\nskip_comments = true\n\n[rules.wide-directory]\nmax_entries = 30\n\n[rules.wide-file]\nmax_items = 5\n",
         )
         .unwrap();
         assert_eq!(set.long_file.max_lines, 250);
         assert!(!set.long_file.skip_blank_lines && set.long_file.skip_comments);
         assert_eq!(set.wide_directory.max_entries, 30);
+        assert_eq!(set.wide_file.max_items, 5);
 
         for invalid in [
             "[rules.long-file]\nmax_lines = -1\n",
             "[rules.long-file]\nmax_entries = 5\n",
             "[rules.wide-directory]\nmax_lines = 5\n",
+            "[rules.wide-file]\nmax_entries = 5\n",
         ] {
             assert!(options(invalid).is_err(), "`{invalid}` should be rejected");
         }

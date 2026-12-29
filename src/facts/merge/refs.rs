@@ -1,8 +1,10 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::Merger;
+use super::offload::OffloadedCode;
 use crate::facts::program::{
     Callee, ClockContext, ClockUse, FileId, Forwarder, Item, ItemId, ItemKind, Program, RefFlags,
     Reference, Wrapper,
@@ -34,7 +36,8 @@ struct ClockAccum<'a> {
 
 struct RefAccum {
     seen_prod: FxHashSet<RefDedupKey>,
-    seen_all: FxHashSet<(RefDedupKey, bool)>,
+    /// Each reference, test or not, by its place in `entries`.
+    seen_all: FxHashMap<(RefDedupKey, bool), usize>,
     entries: Vec<(Reference, WireAccess)>,
     unindexed_cross_pkg: BTreeMap<(NodeId, NodeId), BTreeSet<CanonicalKey>>,
 }
@@ -43,6 +46,7 @@ impl Merger {
     pub(super) fn merge_references_and_clocks<'a>(
         &mut self,
         crates: &'a [CrateFacts],
+        offloaded: &OffloadedCode<'_>,
     ) -> (Vec<WireAccess>, Vec<&'a RawForwarder>, Vec<&'a RawAccessor>) {
         let prod_refs: usize = crates
             .iter()
@@ -52,7 +56,7 @@ impl Merger {
         let total_refs: usize = crates.iter().map(|k| k.references.refs.len()).sum();
         let mut refs = RefAccum {
             seen_prod: FxHashSet::with_capacity_and_hasher(prod_refs, FxBuildHasher),
-            seen_all: FxHashSet::with_capacity_and_hasher(total_refs, FxBuildHasher),
+            seen_all: FxHashMap::with_capacity_and_hasher(total_refs, FxBuildHasher),
             entries: Vec::with_capacity(prod_refs),
             unindexed_cross_pkg: BTreeMap::new(),
         };
@@ -71,7 +75,7 @@ impl Merger {
             let has_prod_pass =
                 targets_with_prod.contains(&(krate.package.as_str(), krate.target_src.as_str()));
             let package = self.package(&krate.package);
-            self.merge_crate_refs(krate, role, has_prod_pass, package, &mut refs);
+            self.merge_crate_refs(krate, role, has_prod_pass, package, offloaded, &mut refs);
             raw_forwarders.extend(krate.forwarders.iter());
             raw_accessors.extend(krate.accessors.iter());
             self.merge_crate_clocks(krate, role, package, &mut clocks);
@@ -103,6 +107,7 @@ impl Merger {
         role: Role,
         has_prod_pass: bool,
         package: NodeId,
+        offloaded: &OffloadedCode<'_>,
         accum: &mut RefAccum,
     ) {
         let unit_is_test = role != Role::Normal || (krate.is_test_harness && has_prod_pass);
@@ -155,12 +160,26 @@ impl Merger {
             if !test {
                 accum.seen_prod.insert(dedup_key);
             }
-            if !accum.seen_all.insert((dedup_key, test)) {
-                continue;
+            let offloaded = raw.flags.contains(RefFlags::OFFLOADED)
+                || table
+                    .file(raw)
+                    .is_some_and(|file| offloaded.holds(krate, file, raw.line, raw.column));
+            match accum.seen_all.entry((dedup_key, test)) {
+                Entry::Occupied(known) => {
+                    // One of them runs on the executor.
+                    if !offloaded && let Some((known, _)) = accum.entries.get_mut(*known.get()) {
+                        known.flags.set(RefFlags::OFFLOADED, false);
+                    }
+                    continue;
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(accum.entries.len());
+                }
             }
             let copies = field_copies(&self.program, item_id, raw.access);
             let mut flags = raw.flags;
             flags.set(RefFlags::TEST, test);
+            flags.set(RefFlags::OFFLOADED, offloaded);
             let reference = Reference {
                 file: file_id,
                 line: raw.line,

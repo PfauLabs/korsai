@@ -4,11 +4,12 @@ use crate::wire::{
     CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawBlockingCall, RawBodySize, RawBoolArg,
     RawBoundSite, RawClock, RawClockContext, RawCode, RawConfigField, RawConfigUse, RawConversion,
     RawDetachedTask, RawDispatch, RawEnvGateCall, RawErrorTextMatch, RawFieldRead, RawFile,
-    RawForcedClone, RawForwarder, RawGenericParam, RawHeldAcrossAwait, RawImportPath,
-    RawInstantiation, RawItem, RawJsonAccess, RawLayerFn, RawLayerType, RawLockSection,
-    RawLogSwallow, RawModule, RawNeedlessClone, RawNewPointer, RawPanicSite, RawReadParam,
-    RawReexport, RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo,
-    RawTupleIndex, References, WireBoundKind, WireLayer, WireLock, WireSection, WireTyArg,
+    RawForcedClone, RawForwarder, RawGenericParam, RawHandedCode, RawHeldAcrossAwait,
+    RawImportPath, RawInstantiation, RawItem, RawJsonAccess, RawLayerFn, RawLayerType,
+    RawLockSection, RawLogSwallow, RawModule, RawNeedlessClone, RawNewPointer, RawOffloadParam,
+    RawPanicSite, RawReadParam, RawReexport, RawSourceErasure, RawStubFn, RawSwallowedError,
+    RawTraitImpl, RawTraitInfo, RawTupleIndex, References, WireBoundKind, WireLayer, WireLock,
+    WireSection, WireTyArg,
 };
 
 /// Where an item is defined: file and line.
@@ -182,16 +183,13 @@ impl Rekeyer<'_> {
         }
     }
 
-    fn modules(&self, modules: &mut [RawModule], files: &mut [RawFile]) {
+    fn definitions(&self, modules: &mut [RawModule], files: &mut [RawFile], items: &mut [RawItem]) {
         for module in modules {
             self.path(&mut module.path);
         }
         for file in files {
             self.path(&mut file.module);
         }
-    }
-
-    fn items(&self, items: &mut [RawItem]) {
         for RawItem {
             key: item_key,
             owner,
@@ -307,7 +305,6 @@ impl Rekeyer<'_> {
         clock_contexts: &mut [RawClockContext],
         env_gate_calls: &mut [RawEnvGateCall],
         swallowed_errors: &mut [RawSwallowedError],
-        blocking_calls: &mut [RawBlockingCall],
         log_swallows: &mut [RawLogSwallow],
     ) {
         for raw in clocks {
@@ -323,11 +320,28 @@ impl Rekeyer<'_> {
         for raw in swallowed_errors {
             self.site(&mut raw.module, &mut raw.holder);
         }
-        for raw in blocking_calls {
-            self.site(&mut raw.module, &mut raw.holder);
-        }
         for raw in log_swallows {
             self.site(&mut raw.module, &mut raw.holder);
+        }
+    }
+
+    fn blocking(
+        &self,
+        calls: &mut [RawBlockingCall],
+        offload_params: &mut [RawOffloadParam],
+        handed_code: &mut [RawHandedCode],
+    ) {
+        for raw in calls {
+            self.site(&mut raw.module, &mut raw.holder);
+        }
+        for raw in offload_params {
+            self.key(&mut raw.function);
+            for (function, _) in &mut raw.to {
+                self.key(function);
+            }
+        }
+        for raw in handed_code {
+            self.key(&mut raw.callee);
         }
     }
 
@@ -538,12 +552,15 @@ fn rekey_crate(
         env_gate_calls,
         swallowed_errors,
         blocking_calls,
+        offload_params,
+        handed_code,
         error_text_matches,
         error_text_calls,
         error_text_param_matches,
         traits,
         trait_impls,
         derive_used,
+        left_out_names: _,
         log_swallows,
         source_erasures,
         needless_clones,
@@ -579,8 +596,7 @@ fn rekey_crate(
     } = krate;
     let u = Rekeyer::new(package, segment, target);
 
-    u.modules(modules, files);
-    u.items(items);
+    u.definitions(modules, files, items);
     u.calls(references, dispatches, panic_sites, lock_sections);
     u.generics(generic_params, instantiations, bound_sites);
     u.clocks_and_errors(
@@ -588,9 +604,9 @@ fn rekey_crate(
         clock_contexts,
         env_gate_calls,
         swallowed_errors,
-        blocking_calls,
         log_swallows,
     );
+    u.blocking(blocking_calls, offload_params, handed_code);
     u.sites(
         source_erasures,
         detached_tasks,

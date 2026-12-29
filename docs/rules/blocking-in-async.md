@@ -36,6 +36,7 @@ error[blocking-in-async]: `prec_async::boxed_direct` runs on the async executor 
 ## Exemptions & limitations
 
 - **Recognized offloaders:** `std::thread::spawn` and the `offload` calls of the [Crate Models](../../models/), such as tokio's `spawn_blocking` and `block_in_place`, `async_std::task::spawn_blocking`, `rayon::spawn`, `actix_web::web::block` and `smol::unblock`.
+- **Your own offloaders:** A workspace function that only hands a closure, function or future on to a recognized offloader, such as `fn run_on_thread(work: impl FnOnce() + Send + 'static) { thread::spawn(move || work()); }`, is one too, also through other workspace functions and crates. Work that it stores or sends through a channel is not followed; name such a function in `offload`.
 - **Dedicated blocking pools:** Tasks spawned with `bevy_tasks::IoTaskPool::get().spawn(..)` (receiver typed `IoTaskPool`) may block; `ComputeTaskPool`, `AsyncComputeTaskPool`, and blocking `async fn`s awaited inside are still checked.
 - **Crate Models:** Built-in models in `models/` define additional blocking calls and offloaders; extend them under `[workspace.metadata.korsai.models.blocking]` with `calls` and `offload`.
 - **Dynamic dispatch:** Calls through trait objects, function pointers, and stored closures are not followed.

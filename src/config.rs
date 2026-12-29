@@ -27,13 +27,15 @@ Rule selection:
                  inert-config-field, test-only-api, stringly-matched-error,
                  duplicate-body
   architecture:  tangle, module-cycle, pass-through-layer, field-leak,
-                 wide-directory, long-file, log-and-swallow,
-                 impl-away-from-type, accessor-beside-pub-field,
-                 synonym-function, shim-reexport, pub-without-workspace-user,
-                 dependency-for-one-item, bool-literal-argument,
+                 log-and-swallow, impl-away-from-type,
+                 accessor-beside-pub-field, synonym-function, shim-reexport,
+                 pub-without-workspace-user, dependency-for-one-item,
+                 bool-literal-argument,
                  tuple-return-indexed, forwarding-wrapper,
                  panic-reachable-from-pub, unwrap-on-lookup,
                  single-instantiation-generic, untyped-json
+  off by default: long-file, wide-directory, wide-file; the settings of a
+                 rule or --only turn it on
 
   [workspace.metadata.korsai] in the root Cargo.toml sets the same choices;
   flags override it.

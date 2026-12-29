@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::FxHashSet;
 
 use super::Merger;
+use super::offload::OffloadedCode;
 use crate::facts::program::{
     BlockingCall, BoolArg, DetachedTask, ErrorTextMatch, FileId, ForcedClone, HeldAcrossAwait,
     Item, ItemId, JsonAccess, LockSection, LogSwallow, NeedlessClone, PanicSite, ReadParam,
@@ -14,8 +15,12 @@ type JsonSeen<'a> = (FileId, u32, u32, Option<ItemId>, &'a [String]);
 type LockSeen<'a> = (FileId, u32, u32, (u32, u32), Option<ItemId>, &'a WireLock);
 
 impl Merger {
-    pub(super) fn merge_anti_slop_facts(&mut self, crates: &[CrateFacts]) {
-        self.merge_errors_and_blocking(crates);
+    pub(super) fn merge_anti_slop_facts(
+        &mut self,
+        crates: &[CrateFacts],
+        offloaded: &OffloadedCode<'_>,
+    ) {
+        self.merge_errors_and_blocking(crates, offloaded);
         self.merge_json_accesses(crates);
         self.merge_swallows(crates);
         let faithful: FxHashSet<&CanonicalKey> = crates
@@ -183,7 +188,7 @@ impl Merger {
         self.program.test_dispatches = test_dispatches.into_iter().collect();
     }
 
-    fn merge_errors_and_blocking(&mut self, crates: &[CrateFacts]) {
+    fn merge_errors_and_blocking(&mut self, crates: &[CrateFacts], offloaded: &OffloadedCode<'_>) {
         let mut seen_errors: FxHashSet<(FileId, u32, Option<ItemId>, &str)> = FxHashSet::default();
         let mut seen_blocking: FxHashSet<(FileId, u32, Option<ItemId>, &str, bool)> =
             FxHashSet::default();
@@ -216,7 +221,9 @@ impl Merger {
                 }
             }
             for raw in &krate.blocking_calls {
-                if self.has_dev_only_feature(package, &raw.cfg_features) {
+                if self.has_dev_only_feature(package, &raw.cfg_features)
+                    || offloaded.holds(krate, &raw.file, raw.line, raw.column)
+                {
                     continue;
                 }
                 let Some((file_id, holder)) =

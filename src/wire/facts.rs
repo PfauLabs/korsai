@@ -639,6 +639,33 @@ pub struct RawBlockingCall {
     pub cfg_features: Vec<String>,
 }
 
+/// A parameter that its function only hands on: to calls that run it off the async executor, and
+/// to the parameters in `to`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawOffloadParam {
+    pub function: CanonicalKey,
+    /// The position of the parameter, `self` included.
+    pub index: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<(CanonicalKey, u32)>,
+}
+
+/// A closure, a future or a function that production code passes to a workspace function.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawHandedCode {
+    pub file: String,
+    /// The line and the 1-based character column it starts at.
+    pub start: (u32, u32),
+    /// The last line and the 1-based column after it.
+    pub end: (u32, u32),
+    /// Where the items declared in it start and end: they can run elsewhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<((u32, u32), (u32, u32))>,
+    pub callee: CanonicalKey,
+    /// The position of the parameter it is for, `self` included.
+    pub index: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,

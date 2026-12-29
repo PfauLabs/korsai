@@ -7,8 +7,8 @@ mod graph;
 mod lints;
 mod output;
 mod rules;
-mod scan;
 mod settings;
+pub mod source;
 mod suppress;
 pub mod wire;
 

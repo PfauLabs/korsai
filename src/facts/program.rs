@@ -4,6 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::code::CodeBase;
 use super::tree::{NodeId, Tree};
+use crate::source::NameUse;
 pub use crate::wire::{
     BoolArgVia, ClockContextKind, ItemFlags, LineCount, RawAwaitSite, RawCrateAllow as CrateAllow,
     ReexportKind, RefFlags, WireArgKind as ArgKind, WireFieldFacts as FieldFacts,
@@ -66,6 +67,8 @@ pub struct Program {
     pub traits: Vec<TraitInfo>,
     pub trait_impls: Vec<TraitImpl>,
     pub derive_used: FxHashSet<ItemId>,
+    /// What the code that the build leaves out names, by its package.
+    pub left_out_names: BTreeMap<NodeId, BTreeSet<NameUse>>,
     pub log_swallows: Vec<LogSwallow>,
     pub source_erasures: Vec<SourceErasure>,
     pub needless_clones: Vec<NeedlessClone>,

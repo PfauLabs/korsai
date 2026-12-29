@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -10,6 +11,7 @@ use rustc_span::{BytePos, FileName, RemapPathScopeComponents, SourceFile, Span, 
 use korsai::wire::{LineCount, edit_variable};
 
 mod edits;
+pub mod left_out;
 
 pub use edits::EditedFiles;
 
@@ -116,22 +118,35 @@ impl FilePathCache {
                 continue;
             }
             if let Some(file) = self.rel_path(file) {
-                let name = edit_variable(&file);
-                let value = std::env::var(&name).ok();
-                env_depinfo.insert((Symbol::intern(&name), value.as_deref().map(Symbol::intern)));
+                env_depinfo.insert(edit_entry(&file));
             }
+        }
+    }
+
+    /// Makes the file at `path`, which rustc does not read, part of Cargo's freshness check
+    /// too, with its edited text.
+    pub fn track_unloaded(&self, tcx: TyCtxt<'_>, path: &Path) {
+        if let Some(path) = path.to_str() {
+            tcx.sess.file_depinfo.lock().insert(Symbol::intern(path));
+        }
+        if let Some(file) = self.relative(path) {
+            tcx.sess.env_depinfo.lock().insert(edit_entry(&file));
         }
     }
 
     /// The production lines of the file at `path`, and whether its header says it is generated.
     pub fn stats(&self, path: &Path) -> (LineCount, bool) {
+        self.text(path)
+            .map_or_else(|| (LineCount::default(), false), |text| file_stats(&text))
+    }
+
+    /// The text of the file at `path`, as the compiler would read it.
+    pub fn text(&self, path: &Path) -> Option<Cow<'_, str>> {
         if let Some(text) = self.edits.text(path) {
-            return file_stats(text);
+            return Some(Cow::Borrowed(text));
         }
-        std::fs::read(path).map_or_else(
-            |_| (LineCount::default(), false),
-            |bytes| file_stats(&String::from_utf8_lossy(&bytes)),
-        )
+        let bytes = std::fs::read(path).ok()?;
+        Some(Cow::Owned(String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     pub fn relative(&self, path: &Path) -> Option<String> {
@@ -158,6 +173,13 @@ impl FilePathCache {
         let file = self.rel_path(&loc.file);
         (file, one_based(loc.line), one_based(loc.col.0 + 1))
     }
+}
+
+/// The variable that names the edited text of `file`, and its value.
+fn edit_entry(file: &str) -> (Symbol, Option<Symbol>) {
+    let name = edit_variable(file);
+    let value = std::env::var(&name).ok();
+    (Symbol::intern(&name), value.as_deref().map(Symbol::intern))
 }
 
 /// Resolves `.` and `..` segments lexically without touching the filesystem or following

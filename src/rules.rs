@@ -156,6 +156,9 @@ rules! {
     LongFile => "long-file", Architecture, LAYOUT,
         "Non-generated production files longer than 2,000 lines (`max_lines`).",
         "split the file along its responsibilities into submodules";
+    WideFile => "wide-file", Architecture, LAYOUT,
+        "Files that define more than 15 items for the code outside them (`max_items`).",
+        "move each type, with what belongs to it, into a file of its own";
     TimeInTest => "time-in-test", Slop, TESTS,
         "Tests that rely on real wall-clock sleeps or elapsed-time measurements.",
         "use a paused or fake clock (`tokio::time::pause`, `#[tokio::test(start_paused = true)]`, an injected clock) instead of real sleeps and elapsed-time asserts";
@@ -268,6 +271,13 @@ impl Lint {
             .map(|rule| rule.lint)
     }
 
+    /// Whether the rule runs only when the settings turn it on or `--only` names it: how large a
+    /// file or a directory may be is up to the project.
+    #[must_use]
+    pub const fn is_opt_in(self) -> bool {
+        matches!(self, Self::WideDirectory | Self::LongFile | Self::WideFile)
+    }
+
     /// Whether the rule's findings still hold when some packages did not compile and have
     /// no facts: it reports what the code it looks at contains, never that nothing in the
     /// workspace uses, calls, implements, instantiates or reads something. `long-file` does
@@ -279,6 +289,7 @@ impl Lint {
             self,
             Self::ModuleCycle
                 | Self::WideDirectory
+                | Self::WideFile
                 | Self::SilentError
                 | Self::BlockingInAsync
                 | Self::StringlyError
@@ -383,6 +394,12 @@ mod tests {
                 page.contains("## When the finding is wrong")
                     && page.contains(&format!("korsai-ignore[{}]", rule.name)),
                 "{}: no suppression section",
+                rule.name
+            );
+            assert_eq!(
+                page.contains("\n**Off by default.**"),
+                rule.lint.is_opt_in(),
+                "{}: whether it is off by default",
                 rule.name
             );
         }

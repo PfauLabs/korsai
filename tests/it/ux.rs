@@ -179,6 +179,52 @@ fn write_toml(root: &Path, text: &str) {
 }
 
 #[test]
+fn a_rule_that_is_off_by_default_runs_when_asked_for() {
+    let root = workspace("ux_mixed", None);
+    let directory = root.join("src/wide");
+    fs::create_dir_all(&directory).unwrap();
+    let declared = (0..16)
+        .map(|at| format!("mod m{at};\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    fs::write(directory.join("mod.rs"), declared).unwrap();
+    for at in 0..16 {
+        fs::write(directory.join(format!("m{at}.rs")), "").unwrap();
+    }
+    let main = root.join("src/main.rs");
+    let text = fs::read_to_string(&main).unwrap();
+    fs::write(&main, format!("{text}\nmod wide;\n")).unwrap();
+    let runs = |settings: &str, flags: &[&str]| {
+        write_toml(&root, settings);
+        keys(&root, flags).contains("wide-directory src/wide/")
+    };
+    let enabled = "[rules.wide-directory]\nenabled = true\n";
+    let option = "[rules.wide-directory]\nmax_entries = 10\n";
+
+    for flags in [
+        &[][..],
+        &["--profile", "all"],
+        &["--profile", "architecture"],
+    ] {
+        assert!(!runs("", flags), "{flags:?}");
+        assert!(runs(enabled, flags), "{flags:?}");
+        assert!(runs(option, flags), "{flags:?}");
+    }
+    assert!(!runs("profile = \"all\"\n", &[]));
+    assert!(runs("", &["--only", "wide-directory"]));
+    assert!(runs("only = [\"wide-directory\"]\n", &[]));
+
+    // An option turns on a rule of the chosen profiles and nothing beyond.
+    assert!(!runs(option, &["--profile", "slop"]));
+    assert!(!runs(&format!("only = [\"tangle\"]\n{option}"), &[]));
+    assert!(!runs(&format!("{option}enabled = false\n"), &[]));
+    assert!(!runs(option, &["--ignore", "wide-directory"]));
+    // Where a rule applies does not say that it should run.
+    let scope = "[rules.wide-directory]\nexclude_paths = [\"src/gen\"]\n";
+    assert!(!runs(scope, &[]));
+}
+
+#[test]
 fn korsai_toml_selects_rules_and_excludes_paths() {
     let root = workspace("ux_mixed", None);
     write_toml(&root, "profile = \"architecture\"\n");
@@ -685,14 +731,14 @@ fn fix_makes_the_mechanical_changes_and_counts_the_rest() {
     assert_eq!(fix_keys(&fixed.unmatched), BTreeSet::new());
     assert_eq!(
         fix_keys(&fixed.gated),
-        set(&["unwired-code fixme::engine::elsewhere"])
+        set(&["unwired-code fixme::engine::shadowed"])
     );
     assert_eq!(
         fix_keys(&fixed.left.diagnostics),
         set(&[
             "accessor-beside-pub-field fixme::engine::Gauge::level",
             "silent-error fixme::engine::clean",
-            "unwired-code fixme::engine::elsewhere",
+            "unwired-code fixme::engine::shadowed",
             "unwired-code fixme::engine::tested",
         ])
     );
@@ -708,7 +754,9 @@ fn fix_makes_the_mechanical_changes_and_counts_the_rest() {
         "{after}"
     );
     assert!(
-        after.contains("fn tested") && after.contains("fn elsewhere"),
+        ["fn tested", "fn elsewhere", "fn shadowed"]
+            .iter()
+            .all(|kept| after.contains(kept)),
         "{after}"
     );
 
