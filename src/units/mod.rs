@@ -244,7 +244,7 @@ impl Unit {
     /// Whether the kept metadata may stand for a crate whose inside changed.
     #[must_use]
     pub fn compares_interfaces(&self) -> bool {
-        std::env::var_os(STRICT_VARIABLE).is_none()
+        !is_strict()
     }
 
     /// The interface of the crate that the kept metadata describes.
@@ -766,10 +766,17 @@ fn other_module(path: &Path) -> Option<PathBuf> {
     }
 }
 
+fn is_strict() -> bool {
+    std::env::var_os(STRICT_VARIABLE).is_some()
+}
+
 /// Whether all of these macros give the same output for the same call, see [`macros`].
 fn are_pure(called: &BTreeSet<String>) -> bool {
     if called.is_empty() {
         return true;
+    }
+    if is_strict() {
+        return false;
     }
     let pure: BTreeSet<String> = std::env::var_os(macros::VARIABLE)
         .and_then(|path| fs::read(path).ok())

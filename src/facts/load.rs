@@ -802,7 +802,7 @@ fn query_resolved_crates(
         .target
         .as_deref()
         .is_none_or(|target| target.is_empty() || target == HOST);
-    let pure_macros = if is_host && !configuration.reuse.is_strict() {
+    let pure_macros = if is_host {
         macros::pure(&linkable(&resolved))
     } else {
         BTreeSet::new()
