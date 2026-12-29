@@ -755,6 +755,33 @@ pub fn drop_outdated(units: &Path, root: &Path) -> io::Result<bool> {
         .try_fold(false, |any, dropped| Ok(any | dropped?))
 }
 
+/// Bounds the kept units: beside those of `current`, the names of the facts files of this run,
+/// only as many others stay, the last ones written. Other options of korsai have other units.
+///
+/// # Errors
+///
+/// Returns an error when an old unit cannot be removed.
+pub fn evict(units: &Path, current: &BTreeSet<PathBuf>) -> io::Result<()> {
+    let mut others: Vec<(SystemTime, PathBuf)> = directories(units)?
+        .into_iter()
+        .filter(|unit| !current.contains(unit))
+        .map(|unit| {
+            let written = fs::metadata(&unit).and_then(|metadata| metadata.modified());
+            // korsai-ignore[silent-error]: a unit that cannot be read is the first to go
+            (written.unwrap_or(SystemTime::UNIX_EPOCH), unit)
+        })
+        .collect();
+    others.sort_unstable_by(|a, b| b.cmp(a));
+    others
+        .into_iter()
+        .skip(current.len())
+        .try_for_each(|(_, unit)| match fs::remove_dir_all(unit) {
+            // Another korsai was faster.
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        })
+}
+
 fn directories(units: &Path) -> io::Result<Vec<PathBuf>> {
     match fs::read_dir(units) {
         Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),

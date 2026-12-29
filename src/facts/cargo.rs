@@ -72,6 +72,12 @@ impl CargoCheck<'_> {
             self.configuration.target.as_deref(),
         )?;
         if build.success {
+            let current = units
+                .iter()
+                .filter_map(|unit| Some(unit_dir(&kept, unit.facts_file.file_name()?.to_str()?)))
+                .collect();
+            units::evict(&kept, &current)
+                .map_err(|e| Error::io(format!("failed to clean `{}`", kept.display()), e))?;
             return Ok(Compiled::read(units, None));
         }
         if units.is_empty() || build.errors.iter().any(|e| e.missing_std.is_some()) {
