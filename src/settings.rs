@@ -66,6 +66,8 @@ pub struct RuleOptions {
     pub panic_reachable_from_pub: PanicReachableOptions,
     pub single_impl_trait: SingleImplTraitOptions,
     pub shim_reexport: ShimReexportOptions,
+    pub long_file: LongFileOptions,
+    pub wide_directory: WideDirectoryOptions,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -103,6 +105,40 @@ pub struct ShimReexportOptions {
     /// Packages that gather the API of their dependencies on purpose; their re-exports are
     /// not reported.
     pub facades: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LongFileOptions {
+    /// The most lines a file can have without a finding.
+    pub max_lines: usize,
+    /// Lines with nothing but whitespace do not count.
+    pub skip_blank_lines: bool,
+    /// Lines with nothing but comments do not count. Doc comments never do.
+    pub skip_comments: bool,
+}
+
+impl Default for LongFileOptions {
+    fn default() -> Self {
+        Self {
+            max_lines: 2_000,
+            skip_blank_lines: false,
+            skip_comments: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WideDirectoryOptions {
+    /// The most files and subdirectories a directory can hold without a finding.
+    pub max_entries: usize,
+}
+
+impl Default for WideDirectoryOptions {
+    fn default() -> Self {
+        Self { max_entries: 15 }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -539,6 +575,8 @@ fn rule_tables(tables: BTreeMap<String, toml::Table>) -> Result<ParsedRules, Err
             }
             Lint::SingleImplTrait => options.single_impl_trait = typed(table, &section)?,
             Lint::ShimReexport => options.shim_reexport = typed(table, &section)?,
+            Lint::LongFile => options.long_file = typed(table, &section)?,
+            Lint::WideDirectory => options.wide_directory = typed(table, &section)?,
             _ => {
                 let _: NoOptions = typed(table, &section)?;
             }
@@ -943,6 +981,34 @@ ignore_error_types = ["std::sync::PoisonError"]
                 rule_tables(bad.rules).is_err(),
                 "`{invalid}` should be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn layout_rule_options_parse_and_reject_unknown_keys() {
+        let options = |text: &str| {
+            let file: File = toml::from_str(text).unwrap();
+            rule_tables(file.rules).map(|rules| rules.options)
+        };
+        let defaults = options("").unwrap();
+        assert_eq!(defaults.long_file.max_lines, 2_000);
+        assert!(!defaults.long_file.skip_blank_lines && !defaults.long_file.skip_comments);
+        assert_eq!(defaults.wide_directory.max_entries, 15);
+
+        let set = options(
+            "[rules.long-file]\nmax_lines = 250\nskip_comments = true\n\n[rules.wide-directory]\nmax_entries = 30\n",
+        )
+        .unwrap();
+        assert_eq!(set.long_file.max_lines, 250);
+        assert!(!set.long_file.skip_blank_lines && set.long_file.skip_comments);
+        assert_eq!(set.wide_directory.max_entries, 30);
+
+        for invalid in [
+            "[rules.long-file]\nmax_lines = -1\n",
+            "[rules.long-file]\nmax_entries = 5\n",
+            "[rules.wide-directory]\nmax_lines = 5\n",
+        ] {
+            assert!(options(invalid).is_err(), "`{invalid}` should be rejected");
         }
     }
 

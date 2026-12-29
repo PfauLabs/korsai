@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 use super::load::WorkspacePackages;
 use super::program::{File, FileId, Item, ItemId, Program};
 use super::tree::{NodeId, NodeKind, Tree};
-use crate::wire::{CanonicalKey, CrateFacts};
+use crate::wire::{CanonicalKey, CrateFacts, LineCount};
 
 #[derive(Default)]
 pub(super) struct Merger {
@@ -116,7 +116,7 @@ impl Merger {
         &mut self,
         path: &str,
         module: NodeId,
-        lines: usize,
+        lines: LineCount,
         generated: bool,
     ) -> FileId {
         if let Some(&id) = self.file_ids.get(path) {

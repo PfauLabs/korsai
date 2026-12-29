@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `long-file` has the options `max_lines`, `skip_blank_lines` and `skip_comments`, and `wide-directory` has `max_entries`. The defaults keep the limits of 2,000 lines and 15 entries.
+
 ## [0.23.0] - 2026-12-28
 
 ### Added

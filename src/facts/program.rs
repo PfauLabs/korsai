@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::code::CodeBase;
 use super::tree::{NodeId, Tree};
 pub use crate::wire::{
-    BoolArgVia, ClockContextKind, ItemFlags, RawAwaitSite, RawCrateAllow as CrateAllow,
+    BoolArgVia, ClockContextKind, ItemFlags, LineCount, RawAwaitSite, RawCrateAllow as CrateAllow,
     ReexportKind, RefFlags, WireArgKind as ArgKind, WireFieldFacts as FieldFacts,
     WireItemKind as ItemKind, WireLookupKind as LookupKind, WirePanicKind as PanicKind,
     WireVis as Visibility,
@@ -148,7 +148,8 @@ pub struct File {
     pub module: NodeId,
     pub test: bool,
     pub generated: bool,
-    pub prod_lines: usize,
+    /// Without top-level inline `#[cfg(test)]` modules.
+    pub prod_lines: LineCount,
 }
 
 #[derive(Debug)]

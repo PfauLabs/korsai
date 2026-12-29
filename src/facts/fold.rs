@@ -625,7 +625,8 @@ fn rekey_crate(
 mod tests {
     use super::fold_targets;
     use crate::wire::{
-        CanonicalKey, CrateFacts, ItemFlags, RawItem, RawModule, TargetKind, WireItemKind, WireVis,
+        CanonicalKey, CrateFacts, ItemFlags, LineCount, RawItem, RawModule, TargetKind,
+        WireItemKind, WireVis,
     };
 
     #[test]
@@ -636,7 +637,7 @@ mod tests {
             modules: vec![RawModule {
                 path: vec!["bin:app".to_owned()],
                 file: Some("src/main.rs".to_owned()),
-                lines: 10,
+                lines: LineCount::default(),
                 generated: false,
                 inline_in_file: None,
                 test_only: false,

@@ -51,13 +51,24 @@ pub enum BoolArgVia {
     Const,
 }
 
+/// The lines of a piece of source by what they hold. Doc comments are in none of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineCount {
+    /// Lines with code, also when a comment shares the line.
+    pub code: usize,
+    /// Lines with nothing but whitespace.
+    pub blank: usize,
+    /// Lines with nothing but `//` and `/* */` comments.
+    pub comment: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawModule {
     pub path: Vec<String>,
     pub file: Option<String>,
-    pub lines: usize,
+    pub lines: LineCount,
     pub generated: bool,
-    pub inline_in_file: Option<(String, usize)>,
+    pub inline_in_file: Option<(String, LineCount)>,
     pub test_only: bool,
     /// The file and place of its `mod` item; `None` for a crate root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,7 +80,7 @@ pub struct RawFile {
     pub path: String,
     pub module: Vec<String>,
     pub test: bool,
-    pub lines: usize,
+    pub lines: LineCount,
     pub generated: bool,
 }
 

@@ -1160,6 +1160,58 @@ fn wide_directory_and_long_file_limits() {
 }
 
 #[test]
+fn layout_limits_are_configurable() {
+    let root = layout_workspace(4, 0);
+    // 6 lines of code, 2 blank ones and 4 of comments; docs and the test module do not count.
+    fs::write(
+        root.join("src/m00.rs"),
+        r#"//! Docs.
+
+// A comment.
+/* A block
+   of three
+   lines. */
+
+pub fn f() -> &'static str { // trailing
+    "
+// not a comment
+"
+}
+#[cfg(test)]
+mod tests {
+    // A comment in tests.
+
+    #[test]
+    fn runs() {
+        assert!(!super::f().is_empty());
+    }
+}
+"#,
+    )
+    .unwrap();
+    let with = |options: &str| {
+        fs::write(root.join("korsai.toml"), options).unwrap();
+        layout_keys(root.clone())
+    };
+    let long = BTreeSet::from(["long-file src/m00.rs".to_owned()]);
+    let wide = BTreeSet::from(["wide-directory src/".to_owned()]);
+    let none = BTreeSet::new();
+    assert_eq!(with(""), none);
+    for (skips, counted) in [
+        ("", 12),
+        ("skip_blank_lines = true\n", 10),
+        ("skip_comments = true\n", 8),
+        ("skip_blank_lines = true\nskip_comments = true\n", 6),
+    ] {
+        let limit = |most: usize| format!("[rules.long-file]\nmax_lines = {most}\n{skips}");
+        assert_eq!(with(&limit(counted)), none, "{skips}");
+        assert_eq!(with(&limit(counted - 1)), long, "{skips}");
+    }
+    assert_eq!(with("[rules.wide-directory]\nmax_entries = 4\n"), none);
+    assert_eq!(with("[rules.wide-directory]\nmax_entries = 3\n"), wide);
+}
+
+#[test]
 fn wide_directory_counts_only_hand_written_members() {
     let root = layout_workspace(10, 0);
     let src = root.join("src");

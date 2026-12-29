@@ -151,10 +151,10 @@ rules! {
         "Types and modules whose public functions mostly just forward to one other layer.",
         "let callers use the layer underneath directly and delete the pass-through, or give the layer real work (validation, caching, transactions, error mapping)";
     WideDirectory => "wide-directory", Architecture, LAYOUT,
-        "Directories with more than 15 source files or subdirectories.",
+        "Directories with more than 15 source files or subdirectories (`max_entries`).",
         "group related files into submodules, or split the directory by responsibility";
     LongFile => "long-file", Architecture, LAYOUT,
-        "Non-generated production files longer than 2,000 lines.",
+        "Non-generated production files longer than 2,000 lines (`max_lines`).",
         "split the file along its responsibilities into submodules";
     TimeInTest => "time-in-test", Slop, TESTS,
         "Tests that rely on real wall-clock sleeps or elapsed-time measurements.",

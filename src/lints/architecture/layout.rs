@@ -3,23 +3,37 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::facts::{File, NodeId, Program};
 use crate::lints::report::listed;
 use crate::lints::{Diagnostic, Lint, Location};
-
-const MOST_MEMBERS: usize = 15;
-
-const MOST_LINES: usize = 2_000;
+use crate::settings::{LongFileOptions, WideDirectoryOptions};
+use crate::wire::LineCount;
 
 const ROOT_FILES: [&str; 3] = ["mod.rs", "lib.rs", "main.rs"];
 
-pub fn long_files(program: &Program) -> Vec<Diagnostic> {
+pub fn long_files(program: &Program, options: LongFileOptions) -> Vec<Diagnostic> {
     program
         .files
         .iter()
-        .filter(|file| !file.test && !file.generated && file.prod_lines > MOST_LINES)
-        .map(long_file)
+        .filter(|file| !file.test && !file.generated)
+        .filter_map(|file| {
+            let lines = counted(file.prod_lines, options);
+            (lines > options.max_lines).then(|| long_file(file, lines, options))
+        })
         .collect()
 }
 
-pub fn wide_directories(program: &Program) -> Vec<Diagnostic> {
+/// The lines that count toward the limit.
+fn counted(lines: LineCount, options: LongFileOptions) -> usize {
+    let mut counted = lines.code;
+    if !options.skip_blank_lines {
+        counted += lines.blank;
+    }
+    if !options.skip_comments {
+        counted += lines.comment;
+    }
+    counted
+}
+
+pub fn wide_directories(program: &Program, options: WideDirectoryOptions) -> Vec<Diagnostic> {
+    let most = options.max_entries;
     let mut diagnostics = Vec::new();
     let mut directories: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut packages: BTreeMap<&str, BTreeMap<NodeId, BTreeSet<&str>>> = BTreeMap::new();
@@ -47,10 +61,10 @@ pub fn wide_directories(program: &Program) -> Vec<Diagnostic> {
     diagnostics.extend(
         directories
             .iter()
-            .filter(|(_, members)| members.len() > MOST_MEMBERS)
+            .filter(|(_, members)| members.len() > most)
             .filter(|(directory, _)| !is_bin_directory(directory))
             .filter(|(directory, _)| !packages.get(*directory).is_some_and(holds_packages))
-            .map(|(directory, members)| wide_directory(program, directory, members)),
+            .map(|(directory, members)| wide_directory(program, directory, members, most)),
     );
     diagnostics
 }
@@ -80,20 +94,25 @@ fn holders(path: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-fn long_file(file: &File) -> Diagnostic {
+fn long_file(file: &File, lines: usize, options: LongFileOptions) -> Diagnostic {
+    let left_out = match (options.skip_blank_lines, options.skip_comments) {
+        (false, false) => "doc comments and",
+        (true, false) => "blank lines, doc comments and",
+        (false, true) => "comments and",
+        (true, true) => "blank lines, comments and",
+    };
     Diagnostic {
         edits: Vec::new(),
         declarations: Vec::new(),
         lint: Lint::LongFile,
         key: file.path.clone(),
         message: format!(
-            "`{}` is long: it has {} lines, more than {MOST_LINES}",
-            file.path, file.prod_lines
+            "`{}` is long: it has {lines} lines, more than {}",
+            file.path, options.max_lines
         ),
         location: Some(Location::file_start(file.path.clone())),
         evidence: vec![format!(
-            "{} lines, not counting doc comments and `#[cfg(test)]` modules",
-            file.prod_lines
+            "{lines} lines, not counting {left_out} `#[cfg(test)]` modules"
         )],
         fix: format!(
             "split `{}` along its responsibilities into submodules",
@@ -106,7 +125,12 @@ fn long_file(file: &File) -> Diagnostic {
     }
 }
 
-fn wide_directory(program: &Program, directory: &str, members: &BTreeSet<&str>) -> Diagnostic {
+fn wide_directory(
+    program: &Program,
+    directory: &str,
+    members: &BTreeSet<&str>,
+    most: usize,
+) -> Diagnostic {
     let inside = if directory.is_empty() {
         String::new()
     } else {
@@ -148,7 +172,7 @@ fn wide_directory(program: &Program, directory: &str, members: &BTreeSet<&str>) 
         lint: Lint::WideDirectory,
         key: shown.to_owned(),
         message: format!(
-            "`{shown}` is wide: it holds {} files and directories, more than {MOST_MEMBERS}",
+            "`{shown}` is wide: it holds {} files and directories, more than {most}",
             members.len()
         ),
         location: declaring.map(Location::file_start),
