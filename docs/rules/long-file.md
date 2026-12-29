@@ -2,12 +2,12 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Layout
 
-Flags non-generated production files exceeding 2,000 lines. Overlong files typically bundle multiple responsibilities, slow down review, and force readers and agents to load far more context than a change requires.
+Flags non-generated production files exceeding 2,000 lines, or the limit you set. Overlong files typically bundle multiple responsibilities, slow down review, and force readers and agents to load far more context than a change requires.
 
 ## What it catches
 
-- Non-generated production Rust files with more than 2,000 lines.
-- Doc comments, inline `#[cfg(test)]` modules, and generated files are excluded from the count.
+- Non-generated production Rust files with more than `max_lines` lines (2,000 by default).
+- Doc comments, inline `#[cfg(test)]` modules, and generated files are excluded from the count. Blank lines and plain comments count unless you turn them off.
 
 ## Example
 
@@ -25,6 +25,20 @@ warning[long-file]: `src/m00.rs` is long: it has 2001 lines, more than 2000
 ## How to fix
 
 - Split the file along its responsibilities into focused submodules.
+
+## Options
+
+```toml
+[workspace.metadata.korsai.rules.long-file]
+# The most lines a file can have without a finding (default: 2000).
+max_lines = 250
+# Leave out lines with nothing but whitespace (default: false).
+skip_blank_lines = true
+# Leave out lines with nothing but `//` or `/* */` comments (default: false).
+skip_comments = true
+```
+
+A line with both code and a comment is a line of code. The options hold for the whole workspace; a member crate can only turn the rule off or exclude paths.
 
 ## Exemptions & limitations
 

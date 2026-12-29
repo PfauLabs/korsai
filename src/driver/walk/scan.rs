@@ -12,7 +12,7 @@ use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::{ExpnKind, MacroKind, Symbol, sym};
 
 use korsai::models::schema::ActiveModels;
-use korsai::wire::{CanonicalKey, RawModule, Role, TargetInfo, WirePoint};
+use korsai::wire::{CanonicalKey, LineCount, RawModule, Role, TargetInfo, WirePoint};
 
 use crate::files::{FilePathCache, span_line_count};
 use crate::hir_util;
@@ -324,7 +324,7 @@ impl CrateScan {
             RawModule {
                 path: keys.module_path(item.owner_id.to_def_id()),
                 file: None,
-                lines: 0,
+                lines: LineCount::default(),
                 generated: false,
                 inline_in_file,
                 test_only,

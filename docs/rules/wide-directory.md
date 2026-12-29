@@ -2,11 +2,11 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Layout
 
-Flags source directories holding more than 15 files and subdirectories. Flat directories with dozens of entries hide module boundaries and make it hard for readers and agents to tell which files belong together.
+Flags source directories holding more than 15 files and subdirectories, or the limit you set. Flat directories with dozens of entries hide module boundaries and make it hard for readers and agents to tell which files belong together.
 
 ## What it catches
 
-- Any source directory with more than 15 source files and subdirectories.
+- Any source directory with more than `max_entries` source files and subdirectories (15 by default).
 - Pure test/bench files and the directory's own module root (`mod.rs`, `lib.rs`, `main.rs`) are excluded from the count.
 
 ## Example
@@ -25,6 +25,14 @@ warning[wide-directory]: `src/` is wide: it holds 16 files and directories, more
 ## How to fix
 
 - Group related files into submodules, or split the directory by responsibility.
+
+## Options
+
+```toml
+[workspace.metadata.korsai.rules.wide-directory]
+# The most files and subdirectories a directory can hold without a finding (default: 15).
+max_entries = 30
+```
 
 ## Exemptions & limitations
 

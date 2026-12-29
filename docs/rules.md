@@ -52,5 +52,5 @@ Running `korsai check` without `--profile` runs both profiles. Pass `--profile s
 | [`untyped-json`](rules/untyped-json.md) | | Production code traversing `serde_json::Value` by nested literal keys or extracting 3+ literal keys instead of deserializing a struct |
 | [`module-cycle`](rules/module-cycle.md) | | Circular dependencies between sibling modules in a package |
 | [`tangle`](rules/tangle.md) | | Strongly connected cycles of tightly coupled types and functions spanning modules (or exceeding 7 members) |
-| [`wide-directory`](rules/wide-directory.md) | | Directories holding more than 15 non-generated source files or subdirectories |
-| [`long-file`](rules/long-file.md) | | Non-generated production files longer than 2,000 lines |
+| [`wide-directory`](rules/wide-directory.md) | | Directories holding more than 15 non-generated source files or subdirectories (configurable) |
+| [`long-file`](rules/long-file.md) | | Non-generated production files longer than 2,000 lines (configurable) |

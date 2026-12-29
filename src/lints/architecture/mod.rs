@@ -66,10 +66,14 @@ pub(super) fn push_tasks(tasks: &mut Vec<Task>, selected: &BTreeSet<Lint>) {
         tasks.push(Task::Plain(|ctx| calls::tuple_returns_indexed(ctx.program)));
     }
     if has(Lint::LongFile) {
-        tasks.push(Task::Plain(|ctx| layout::long_files(ctx.program)));
+        tasks.push(Task::Plain(|ctx| {
+            layout::long_files(ctx.program, ctx.options.long_file)
+        }));
     }
     if has(Lint::WideDirectory) {
-        tasks.push(Task::Plain(|ctx| layout::wide_directories(ctx.program)));
+        tasks.push(Task::Plain(|ctx| {
+            layout::wide_directories(ctx.program, ctx.options.wide_directory)
+        }));
     }
     if has(Lint::AccessorBesidePubField) {
         tasks.push(Task::Plain(|ctx| {

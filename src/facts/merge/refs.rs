@@ -442,8 +442,8 @@ pub(super) fn relax(program: &mut Program, accesses: &[WireAccess]) {
 mod tests {
     use crate::facts::load::WorkspacePackages;
     use crate::wire::{
-        CanonicalKey, CrateFacts, RawModule, RawRef, RefFlags, References, Role, WireAccess,
-        WireItemKind,
+        CanonicalKey, CrateFacts, LineCount, RawModule, RawRef, RefFlags, References, Role,
+        WireAccess, WireItemKind,
     };
 
     #[test]
@@ -484,7 +484,7 @@ mod tests {
             modules: vec![RawModule {
                 path: Vec::new(),
                 file: Some("app/src/main.rs".to_owned()),
-                lines: 10,
+                lines: LineCount::default(),
                 generated: false,
                 inline_in_file: None,
                 test_only: false,

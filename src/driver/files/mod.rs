@@ -7,7 +7,7 @@ use rustc_middle::ty::TyCtxt;
 use rustc_span::source_map::SourceMap;
 use rustc_span::{BytePos, FileName, RemapPathScopeComponents, SourceFile, Span, Symbol};
 
-use korsai::wire::edit_variable;
+use korsai::wire::{LineCount, edit_variable};
 
 mod edits;
 
@@ -124,13 +124,14 @@ impl FilePathCache {
     }
 
     /// The production lines of the file at `path`, and whether its header says it is generated.
-    pub fn stats(&self, path: &Path) -> (usize, bool) {
+    pub fn stats(&self, path: &Path) -> (LineCount, bool) {
         if let Some(text) = self.edits.text(path) {
             return file_stats(text);
         }
-        std::fs::read(path).map_or((0, false), |bytes| {
-            file_stats(&String::from_utf8_lossy(&bytes))
-        })
+        std::fs::read(path).map_or_else(
+            |_| (LineCount::default(), false),
+            |bytes| file_stats(&String::from_utf8_lossy(&bytes)),
+        )
     }
 
     pub fn relative(&self, path: &Path) -> Option<String> {
@@ -186,19 +187,23 @@ pub fn relative_path(root: &Path, path: &Path) -> Option<String> {
     Some(rel.to_string_lossy().replace('\\', "/"))
 }
 
-pub fn span_line_count(source_map: &SourceMap, span: Span) -> usize {
+pub fn span_line_count(source_map: &SourceMap, span: Span) -> LineCount {
     if let Ok(snippet) = source_map.span_to_snippet(span) {
         return count_prod_lines(&snippet);
     }
     let lo = source_map.lookup_char_pos(span.lo());
     let hi = source_map.lookup_char_pos(span.hi());
-    hi.line.saturating_sub(lo.line) + 1
+    LineCount {
+        code: hi.line.saturating_sub(lo.line) + 1,
+        ..LineCount::default()
+    }
 }
 
-pub fn count_prod_lines(text: &str) -> usize {
-    let mut lines = 0usize;
+/// Counts the lines of `text` outside doc comments.
+pub fn count_prod_lines(text: &str) -> LineCount {
+    let mut lines = LineCount::default();
     let mut in_block_doc = false;
-    for line in text.lines() {
+    for (line, has_code) in text.lines().zip(lines_with_code(text)) {
         let trimmed = line.trim_start();
         if in_block_doc {
             if trimmed.contains("*/") {
@@ -215,12 +220,41 @@ pub fn count_prod_lines(text: &str) -> usize {
             }
             continue;
         }
-        lines += 1;
+        if trimmed.is_empty() {
+            lines.blank += 1;
+        } else if has_code {
+            lines.code += 1;
+        } else {
+            lines.comment += 1;
+        }
     }
     lines
 }
 
-fn file_stats(text: &str) -> (usize, bool) {
+/// For each line of `text`, whether a token other than whitespace and comments is on it.
+fn lines_with_code(text: &str) -> Vec<bool> {
+    let mut has_code = vec![false; text.lines().count()];
+    let mut line = 0usize;
+    let mut offset = 0usize;
+    for token in rustc_lexer::tokenize(text, FrontmatterAllowed::No) {
+        let end = offset + usize::try_from(token.len).unwrap_or(0);
+        let last = line + text.get(offset..end).unwrap_or("").matches('\n').count();
+        offset = end;
+        if !matches!(
+            token.kind,
+            TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }
+        ) && let Some(touched) = has_code.get_mut(line..=last)
+        {
+            touched.fill(true);
+        }
+        line = last;
+    }
+    has_code
+}
+
+fn file_stats(text: &str) -> (LineCount, bool) {
+    // rustc drops a byte order mark too; the lexer alone takes it for code.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines = count_prod_lines(text);
     let generated = text.lines().take(10).any(|line| {
         let trimmed = line.trim();
@@ -360,7 +394,9 @@ pub fn one_based(value: usize) -> u32 {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{normalize_lexical, split_comments};
+    use korsai::wire::LineCount;
+
+    use super::{count_prod_lines, file_stats, normalize_lexical, split_comments};
 
     #[test]
     fn normalize_lexical_resolves_dots_without_following_symlinks() {
@@ -376,6 +412,48 @@ mod tests {
             normalize_lexical(Path::new("../a/./b/..")),
             PathBuf::from("../a")
         );
+    }
+
+    #[test]
+    fn prod_lines_are_told_apart_by_what_they_hold() {
+        let src = concat!(
+            "//! crate docs\n",
+            "\n",
+            "// plain\n",
+            "/* block\n",
+            "   \n",
+            "   end */\n",
+            "/// item docs\n",
+            "fn f() { // trailing\n",
+            "    /* before */ g();\n",
+            "    let s = \"\n",
+            "// in a string\n",
+            "\";\n",
+            "}\n",
+        );
+        assert_eq!(
+            count_prod_lines(src),
+            LineCount {
+                code: 6,
+                blank: 2,
+                comment: 3
+            }
+        );
+        assert_eq!(
+            count_prod_lines(&src.replace('\n', "\r\n")),
+            count_prod_lines(src)
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_change_the_stats_of_a_file() {
+        for src in [
+            "// comment\nfn f() {}\n",
+            "//! docs\nfn f() {}\n",
+            "// @generated\nfn f() {}\n",
+        ] {
+            assert_eq!(file_stats(&format!("\u{feff}{src}")), file_stats(src));
+        }
     }
 
     #[test]

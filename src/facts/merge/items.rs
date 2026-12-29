@@ -3,7 +3,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::Merger;
 use crate::facts::program::{FileId, Gate, Item, ItemFlags, ItemId, ItemKind};
 use crate::facts::tree::{NodeId, NodeKind};
-use crate::wire::{CanonicalKey, CrateFacts, RawItem, Role, TargetKind};
+use crate::wire::{CanonicalKey, CrateFacts, LineCount, RawItem, Role, TargetKind};
 
 #[derive(Clone, Copy, Default)]
 struct SeenPasses {
@@ -36,7 +36,7 @@ impl Merger {
     pub(super) fn merge_modules_and_files(&mut self, crates: &[CrateFacts]) {
         let mut module_passes: FxHashMap<NodeId, SeenPasses> = FxHashMap::default();
         let mut file_passes: FxHashMap<FileId, SeenPasses> = FxHashMap::default();
-        let mut inline_mods: FxHashMap<NodeId, (&str, usize)> = FxHashMap::default();
+        let mut inline_mods: FxHashMap<NodeId, (&str, LineCount)> = FxHashMap::default();
 
         for krate in crates {
             let non_prod_unit = !krate.is_production_unit();
@@ -99,7 +99,10 @@ impl Merger {
                 && let Some(&file_id) = self.file_ids.get(file_path)
                 && let Some(file) = self.program.files.get_mut(file_id.index())
             {
-                file.prod_lines = file.prod_lines.saturating_sub(span_lines);
+                let lines = &mut file.prod_lines;
+                lines.code = lines.code.saturating_sub(span_lines.code);
+                lines.blank = lines.blank.saturating_sub(span_lines.blank);
+                lines.comment = lines.comment.saturating_sub(span_lines.comment);
             }
         }
     }
@@ -282,7 +285,8 @@ mod tests {
 
     use crate::facts::load::{Dependencies, WorkspacePackages};
     use crate::wire::{
-        CanonicalKey, CrateFacts, ItemFlags, RawItem, RawModule, Role, WireItemKind, WireVis,
+        CanonicalKey, CrateFacts, ItemFlags, LineCount, RawItem, RawModule, Role, WireItemKind,
+        WireVis,
     };
 
     fn connect(line: u32, cfg_features: &[&str]) -> RawItem {
@@ -322,7 +326,7 @@ mod tests {
             modules: vec![RawModule {
                 path: Vec::new(),
                 file: Some("src/lib.rs".to_owned()),
-                lines: 20,
+                lines: LineCount::default(),
                 generated: false,
                 inline_in_file: None,
                 test_only: false,

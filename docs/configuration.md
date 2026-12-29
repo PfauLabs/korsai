@@ -43,7 +43,7 @@ exclude_paths = ["src/builtins.rs"]
 
 ## Per-rule options and scoping
 
-Any rule accepts `enabled`, `exclude_packages`, and `exclude_paths` under `[workspace.metadata.korsai.rules.<rule>]`. Three rules take extra options:
+Any rule accepts `enabled`, `exclude_packages`, and `exclude_paths` under `[workspace.metadata.korsai.rules.<rule>]`. Five rules take extra options:
 
 ```toml
 [workspace.metadata.korsai.rules.bool-literal-argument]
@@ -62,6 +62,14 @@ ignore_error_types = ["std::sync::PoisonError"]
 
 [workspace.metadata.korsai.rules.shim-reexport]
 facades = ["my-facade"]                  # packages allowed to aggregate workspace re-exports
+
+[workspace.metadata.korsai.rules.long-file]
+max_lines = 250                          # default: 2000
+skip_blank_lines = true                  # default: false
+skip_comments = true                     # default: false; doc comments never count
+
+[workspace.metadata.korsai.rules.wide-directory]
+max_entries = 30                         # default: 15
 ```
 
 ## Crate models
