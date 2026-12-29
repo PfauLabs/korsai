@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{copy, diagnostics, facts_files, scratch, write_files};
+use korsai::{Configuration, Reuse};
+
+use super::{copy, facts_files, scratch, write_files};
 
 const BASE: &str = "use std::rc::Rc;
 
@@ -100,6 +102,16 @@ fn workspace() -> PathBuf {
         ],
     );
     root
+}
+
+/// Also in CI, where korsai is strict by default.
+fn diagnostics(root: PathBuf) -> Vec<korsai::Diagnostic> {
+    korsai::run(&Configuration {
+        root,
+        reuse: Reuse::Fast,
+        ..Configuration::default()
+    })
+    .unwrap()
 }
 
 /// The facts of every unit, by the name of its crate.

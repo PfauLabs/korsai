@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use korsai::{Configuration, check};
+use korsai::{Configuration, Reuse, check};
 
 use super::{copy, facts_files, scratch, write_files};
 
@@ -173,11 +173,173 @@ const SEQUENCES: &[Sequence] = &[
             &[("base/src/k/mod.rs", "")],
         ],
     },
+    Sequence {
+        name: "the result of a function that an iterator calls",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "fn secret(_: i32) -> std::sync::Arc<u8> { std::sync::Arc::new(1) }\npub fn hidden() -> impl Sized { [1].into_iter().map(secret).peekable() }\n",
+            ),
+            ("user/src/lib.rs", SEND),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "fn secret(_: i32) -> std::rc::Rc<u8> { std::rc::Rc::new(1) }\npub fn hidden() -> impl Sized { [1].into_iter().map(secret).peekable() }\n",
+        )]],
+    },
+    Sequence {
+        name: "the items of what a function that an iterator calls returns",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "fn secret(_: i32) -> Vec<std::sync::Arc<u8>> { vec![std::sync::Arc::new(1)] }\npub fn hidden() -> impl Sized { [1].into_iter().map(secret).flatten() }\n",
+            ),
+            ("user/src/lib.rs", SEND),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "fn secret(_: i32) -> Vec<std::rc::Rc<u8>> { vec![std::rc::Rc::new(1)] }\npub fn hidden() -> impl Sized { [1].into_iter().map(secret).flatten() }\n",
+        )]],
+    },
+    Sequence {
+        name: "an associated type of a function",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "pub trait Makes { type O; }\nimpl<T, F: Fn() -> T> Makes for F { type O = T; }\npub struct Held<F: Makes>(Option<F::O>);\nimpl<F: Makes> Held<F> { pub fn is_some(&self) -> bool { self.0.is_some() } }\nfn hold<F: Makes>(_: F) -> Held<F> { Held(None) }\nfn secret() -> std::sync::Arc<u8> { std::sync::Arc::new(1) }\npub fn hidden() -> impl Sized { hold(secret) }\n",
+            ),
+            ("user/src/lib.rs", SEND),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "pub trait Makes { type O; }\nimpl<T, F: Fn() -> T> Makes for F { type O = T; }\npub struct Held<F: Makes>(Option<F::O>);\nimpl<F: Makes> Held<F> { pub fn is_some(&self) -> bool { self.0.is_some() } }\nfn hold<F: Makes>(_: F) -> Held<F> { Held(None) }\nfn secret() -> std::rc::Rc<u8> { std::rc::Rc::new(1) }\npub fn hidden() -> impl Sized { hold(secret) }\n",
+        )]],
+    },
+    Sequence {
+        name: "a function inside the one with the opaque type",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "pub fn hidden() -> impl Sized {\n    fn secret(_: i32) -> std::sync::Arc<u8> { std::sync::Arc::new(1) }\n    [1].into_iter().map(secret).peekable()\n}\n",
+            ),
+            ("user/src/lib.rs", SEND),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "pub fn hidden() -> impl Sized {\n    fn secret(_: i32) -> std::rc::Rc<u8> { std::rc::Rc::new(1) }\n    [1].into_iter().map(secret).peekable()\n}\n",
+        )]],
+    },
+    Sequence {
+        name: "an associated type of a function that a coroutine holds",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "pub trait Makes { type O; }\nimpl<T, F: Fn() -> T> Makes for F { type O = T; }\npub struct Held<F: Makes>(Option<F::O>);\nimpl<F: Makes> Held<F> { pub fn is_some(&self) -> bool { self.0.is_some() } }\nfn hold<F: Makes>(_: F) -> Held<F> { Held(None) }\nfn secret() -> std::sync::Arc<u8> { std::sync::Arc::new(1) }\nasync fn tick() {}\npub async fn hidden() -> bool {\n    let held = hold(secret);\n    tick().await;\n    held.is_some()\n}\n",
+            ),
+            ("user/src/lib.rs", SEND),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "pub trait Makes { type O; }\nimpl<T, F: Fn() -> T> Makes for F { type O = T; }\npub struct Held<F: Makes>(Option<F::O>);\nimpl<F: Makes> Held<F> { pub fn is_some(&self) -> bool { self.0.is_some() } }\nfn hold<F: Makes>(_: F) -> Held<F> { Held(None) }\nfn secret() -> std::rc::Rc<u8> { std::rc::Rc::new(1) }\nasync fn tick() {}\npub async fn hidden() -> bool {\n    let held = hold(secret);\n    tick().await;\n    held.is_some()\n}\n",
+        )]],
+    },
+    Sequence {
+        name: "the size of what a closure in a constant returns",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "fn secret() -> [u8; 4] { [0; 4] }\nconst fn size<T>(_: &impl Fn() -> T) -> usize { size_of::<T>() }\npub const SIZE: usize = size(&|| secret());\n",
+            ),
+            (
+                "user/src/lib.rs",
+                "pub fn go(list: [u8; base::SIZE]) -> u8 { list[3] }\n",
+            ),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "fn secret() -> [u8; 2] { [0; 2] }\nconst fn size<T>(_: &impl Fn() -> T) -> usize { size_of::<T>() }\npub const SIZE: usize = size(&|| secret());\n",
+        )]],
+    },
+    Sequence {
+        name: "the size of an associated type of a function in a constant",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "pub trait Makes { type O; }\nimpl<T, F: Fn() -> T> Makes for F { type O = T; }\nconst fn size<F: Makes>(_: &F) -> usize { size_of::<F::O>() }\nfn secret() -> u32 { 0 }\npub const SIZE: usize = size(&secret);\n",
+            ),
+            (
+                "user/src/lib.rs",
+                "pub fn go(list: [u8; base::SIZE]) -> u8 { list[3] }\n",
+            ),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "pub trait Makes { type O; }\nimpl<T, F: Fn() -> T> Makes for F { type O = T; }\nconst fn size<F: Makes>(_: &F) -> usize { size_of::<F::O>() }\nfn secret() -> u16 { 0 }\npub const SIZE: usize = size(&secret);\n",
+        )]],
+    },
+    Sequence {
+        name: "a constant behind a reference that knows its place",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "pub const LINE: &u32 = &std::panic::Location::caller().line();\n",
+            ),
+            (
+                "user/src/lib.rs",
+                "const _: () = assert!(*base::LINE == 1);\n",
+            ),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "\n\npub const LINE: &u32 = &std::panic::Location::caller().line();\n",
+        )]],
+    },
+    Sequence {
+        name: "an item that a macro with hygiene wrote and then a person",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "#![feature(decl_macro)]\npub macro make() {\n    pub struct Made { pub x: u8 }\n}\npub struct Made { pub x: u8 }\n",
+            ),
+            (
+                "user/src/lib.rs",
+                "pub fn go(made: base::Made) -> u8 { made.x }\n",
+            ),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "#![feature(decl_macro)]\npub macro make() {\n    pub struct Made { pub x: u8 }\n}\nmake!();\n",
+        )]],
+    },
+    Sequence {
+        name: "a type of a crate below the one that is used",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "pub struct Inner(std::sync::Arc<u8>);\npub fn make() -> Inner { Inner(std::sync::Arc::new(1)) }\n",
+            ),
+            (
+                "middle/src/lib.rs",
+                "pub struct Outer(base::Inner);\npub fn hidden() -> Outer { Outer(base::make()) }\n",
+            ),
+            (
+                "last/src/lib.rs",
+                "fn send<T: Send>(_: T) {}\npub fn go() { send(middle::hidden()); }\n",
+            ),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "pub struct Inner(std::rc::Rc<u8>);\npub fn make() -> Inner { Inner(std::rc::Rc::new(1)) }\n",
+        )]],
+    },
 ];
 
-fn outcome(root: &Path) -> String {
+const MODES: [Reuse; 2] = [Reuse::Fast, Reuse::Strict];
+
+fn outcome(root: &Path, reuse: Reuse) -> String {
     let report = check(&Configuration {
         root: root.to_path_buf(),
+        reuse,
         ..Configuration::default()
     });
     let text = match report {
@@ -192,6 +354,8 @@ fn outcome(root: &Path) -> String {
     // Cargo ends with a line for each target that failed, in the order in which they did.
     let (mut ends, mut lines): (Vec<&str>, Vec<&str>) = text
         .lines()
+        // The name of that file is different each time.
+        .filter(|line| !line.contains("the full name for the type has been written to"))
         .partition(|line| line.starts_with("error: could not compile"));
     ends.sort_unstable();
     lines.append(&mut ends);
@@ -221,35 +385,45 @@ fn write(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
-fn workspace(files: &[(&str, &str)]) -> std::path::PathBuf {
+/// The crates that a workspace can have, each with the one that it depends on.
+const CRATES: [(&str, &str); 4] = [
+    ("base", ""),
+    ("user", "base"),
+    ("middle", "base"),
+    ("last", "middle"),
+];
+
+/// A workspace of the crates that `files` has a library for.
+fn workspace(files: &[(&str, &str)]) -> PathBuf {
     let root = scratch("incremental");
-    write_files(
-        &root,
-        &[
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"base\", \"user\"]\nresolver = \"3\"\n",
-            ),
-            (
-                "base/Cargo.toml",
-                "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-            ),
-            (
-                "user/Cargo.toml",
-                "[package]\nname = \"user\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nbase = { path = \"../base\" }\n",
-            ),
-        ],
-    );
+    let mut members = Vec::new();
+    for (name, below) in CRATES {
+        if !files.iter().any(|(path, _)| path.starts_with(name)) {
+            continue;
+        }
+        members.push(name);
+        let dependency = if below.is_empty() {
+            String::new()
+        } else {
+            format!("{below} = {{ path = \"../{below}\" }}\n")
+        };
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{dependency}"
+        );
+        write_files(&root, &[(&format!("{name}/Cargo.toml"), &manifest)]);
+    }
+    let manifest = format!("[workspace]\nmembers = {members:?}\nresolver = \"3\"\n");
+    write_files(&root, &[("Cargo.toml", &manifest)]);
     write(&root, files);
     root
 }
 
 /// Checks `root` and a copy without anything kept. Returns whether it compiles.
-fn compare(root: &Path, edit: &str) -> bool {
+fn compare(root: &Path, reuse: Reuse, edit: &str) -> bool {
     let new = scratch("incremental-new");
     copy(root, &new);
-    let found = outcome(root);
-    assert_eq!(found, outcome(&new), "{edit}");
+    let found = outcome(root, reuse);
+    assert_eq!(found, outcome(&new, reuse), "{reuse:?}, {edit}");
     // A crate that did not compile leaves the facts of its last version.
     let compiles = !found.contains("could not compile");
     if compiles {
@@ -261,13 +435,16 @@ fn compare(root: &Path, edit: &str) -> bool {
 #[test]
 fn edits_that_leak_through_an_interface_are_seen() {
     std::thread::scope(|scope| {
-        for sequence in SEQUENCES {
+        for part in SEQUENCES.chunks(SEQUENCES.len().div_ceil(6)) {
             scope.spawn(move || {
-                let root = workspace(sequence.files);
-                outcome(&root);
-                for (at, edit) in sequence.edits.iter().enumerate() {
-                    write(&root, edit);
-                    compare(&root, &format!("{}, edit {at}", sequence.name));
+                for (sequence, reuse) in part.iter().flat_map(|part| MODES.map(|mode| (part, mode)))
+                {
+                    let root = workspace(sequence.files);
+                    outcome(&root, reuse);
+                    for (at, edit) in sequence.edits.iter().enumerate() {
+                        write(&root, edit);
+                        compare(&root, reuse, &format!("{}, edit {at}", sequence.name));
+                    }
                 }
             });
         }
@@ -283,8 +460,8 @@ fn a_macro_that_reads_on_its_own_is_asked_again() {
     };
     let root = workspace(&[
         ("base/src/lib.rs", "embed::data!();\n"),
-        ("base/data.txt", "pub fn one() -> u8 { 1 }"),
-        ("user/src/lib.rs", "pub fn go() -> u8 { base::one() }\n"),
+        ("base/data.txt", "// nothing yet\n"),
+        ("user/src/lib.rs", "pub use base::*;\n"),
     ]);
     write_files(
         &root,
@@ -310,18 +487,18 @@ fn a_macro_that_reads_on_its_own_is_asked_again() {
         ],
     );
     let touch = || write_files(&root, &[("base/src/lib.rs", "embed::data!();\n")]);
-    outcome(&root);
-    for data in ["pub fn two() -> u8 { 1 }", "pub fn one() -> u8 { 2 }"] {
+    outcome(&root, Reuse::Fast);
+    for data in ["pub fn one() -> u8 { 1 }", "pub fn two() -> u8 { 2 }"] {
         write_files(&root, &[("base/data.txt", data)]);
         // Cargo does not know the file, so nothing else would have the unit compiled.
         touch();
-        compare(&root, data);
+        compare(&root, Reuse::Fast, data);
     }
     let pure = embed("\"pub fn one() -> u8 { 3 }\".parse().unwrap()");
     write_files(&root, &[("embed/src/lib.rs", pure.as_str())]);
-    compare(&root, "a pure macro");
+    compare(&root, Reuse::Fast, "a macro that reads nothing");
     touch();
-    compare(&root, "a unit with a pure macro");
+    compare(&root, Reuse::Fast, "a unit with such a macro");
 }
 
 #[test]
@@ -329,7 +506,7 @@ fn a_damaged_unit_is_not_used() {
     let base = "pub fn first(list: &[u8]) -> u8 { *list.first().unwrap() }\n";
     let user = "pub fn go() -> u8 { base::first(&[1]) }\n";
     let root = workspace(&[("base/src/lib.rs", base), ("user/src/lib.rs", user)]);
-    outcome(&root);
+    outcome(&root, Reuse::Fast);
     for (at, name) in ["record", "metadata", "facts", "dep-info"]
         .iter()
         .enumerate()
@@ -345,7 +522,7 @@ fn a_damaged_unit_is_not_used() {
             &root,
             &[("base/src/lib.rs", base), ("user/src/lib.rs", user)],
         );
-        compare(&root, name);
+        compare(&root, Reuse::Fast, name);
     }
 }
 
@@ -355,15 +532,84 @@ fn old_units_do_not_pile_up() {
         ("base/src/lib.rs", "pub fn plain() -> u8 { 1 }\n"),
         ("user/src/lib.rs", "pub fn go() -> u8 { base::plain() }\n"),
     ]);
-    outcome(&root);
+    let found = outcome(&root, Reuse::Fast);
     let units = root.join("target/korsai/units");
     let count = || fs::read_dir(&units).unwrap().count();
     let current = count();
+    // As Finder does.
+    fs::write(units.join(".DS_Store"), "").unwrap();
     for old in 0..3 * current {
         fs::create_dir(units.join(format!("libold-{old}"))).unwrap();
     }
-    outcome(&root);
-    assert_eq!(count(), 2 * current);
+    assert_eq!(outcome(&root, Reuse::Fast), found);
+    assert_eq!(count(), 2 * current + 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_copy_of_a_workspace_leaves_the_original_alone() {
+    let root = workspace(&[
+        ("base/src/lib.rs", "mod k;\npub use k::plain;\n"),
+        ("base/src/k.rs", "pub fn plain() -> u8 { 1 }\n"),
+        ("user/src/lib.rs", "pub fn go() -> u8 { base::plain() }\n"),
+    ]);
+    outcome(&root, Reuse::Fast);
+    let copied = scratch("incremental-copy").join("workspace");
+    let status = std::process::Command::new("cp")
+        .arg("-Rp")
+        .args([&root, &copied])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let metadata = |root: &Path| -> Vec<PathBuf> {
+        facts_files(root)
+            .iter()
+            .map(|facts| PathBuf::from(facts.to_str().unwrap().replace(".korsai.json", ".rmeta")))
+            .filter(|path| path.exists())
+            .collect()
+    };
+    let before = metadata(&root);
+    assert_ne!(before, Vec::<PathBuf>::new());
+    write_files(
+        &copied,
+        &[("base/src/k/mod.rs", "pub fn plain() -> u8 { 1 }\n")],
+    );
+    assert!(!compare(&copied, Reuse::Fast, "a second file for a module"));
+    assert_eq!(metadata(&root), before);
+}
+
+#[test]
+fn a_strict_run_takes_nothing_from_a_fast_one() {
+    let root = workspace(&[
+        ("base/src/lib.rs", "pub fn plain() -> u8 { 1 }\n"),
+        ("user/src/lib.rs", "pub fn go() -> u8 { base::plain() }\n"),
+    ]);
+    let written = |name: &str| {
+        facts_files(&root)
+            .into_iter()
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with(name)
+            })
+            .map(|path| fs::metadata(path).unwrap().modified().unwrap())
+            .collect::<Vec<_>>()
+    };
+    outcome(&root, Reuse::Fast);
+    let first = written("libuser");
+    let edit = |text| write_files(&root, &[("base/src/lib.rs", text)]);
+    edit("pub fn plain() -> u8 {\n    let one = 1;\n    one\n}\n");
+    outcome(&root, Reuse::Fast);
+    assert_eq!(written("libuser"), first);
+    outcome(&root, Reuse::Strict);
+    let strict = written("libuser");
+    assert!(strict.iter().all(|time| !first.contains(time)));
+    edit("pub fn plain() -> u8 {\n    let two = 2;\n    two\n}\n");
+    outcome(&root, Reuse::Strict);
+    let last = written("libuser");
+    assert!(last.iter().all(|time| !strict.contains(time)));
 }
 
 /// The texts that one place in the sources can have. Each crate is made of its places, and an
@@ -385,6 +631,7 @@ const BASE: &[Place] = &[
         "pub fn hidden() -> impl Sized {\n    let held = secret();\n    move || size_of_val(&held)\n}\n",
         "pub fn hidden() -> impl Sized {\n    let held = secret();\n    async move {\n        std::future::ready(1).await;\n        size_of_val(&held)\n    }\n}\n",
         "pub fn hidden() -> impl Sized { [1].into_iter().map(|_: i32| secret()) }\n",
+        "pub fn hidden() -> impl Sized { std::iter::repeat_with(secret).peekable() }\n",
         "pub fn hidden() -> u8 {\n    drop(secret());\n    1\n}\n",
     ],
     &[
@@ -483,7 +730,7 @@ fn text(places: &[Place], chosen: &[usize]) -> String {
         .collect()
 }
 
-fn random_edits(seed: u64, edits: usize) {
+fn random_edits(seed: u64, edits: usize, reuse: Reuse) {
     let mut choices = Choices(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut crates = [
         ("base/src/lib.rs", BASE, vec![0; BASE.len()]),
@@ -493,7 +740,7 @@ fn random_edits(seed: u64, edits: usize) {
         ("base/src/lib.rs", &text(BASE, &crates[0].2)),
         ("user/src/lib.rs", &text(USER, &crates[1].2)),
     ]);
-    outcome(&root);
+    outcome(&root, reuse);
     // Most edits of code that does not compile show nothing new, so such an edit is taken back.
     let mut broken = None;
     for edit in 0..edits {
@@ -510,7 +757,11 @@ fn random_edits(seed: u64, edits: usize) {
         let before = std::mem::replace(&mut chosen[at], to);
         let source = text(places, chosen);
         write_files(&root, &[(path, source.as_str())]);
-        if !compare(&root, &format!("seed {seed}, edit {edit}:\n{source}")) {
+        if !compare(
+            &root,
+            reuse,
+            &format!("seed {seed}, edit {edit}:\n{source}"),
+        ) {
             broken = Some((from, at, before));
         }
     }
@@ -520,7 +771,8 @@ fn random_edits(seed: u64, edits: usize) {
 fn random_edits_are_seen() {
     std::thread::scope(|scope| {
         for seed in 1..=4 {
-            scope.spawn(move || random_edits(seed, 8));
+            let reuse = MODES[usize::from(seed == 4)];
+            scope.spawn(move || random_edits(seed, 8, reuse));
         }
     });
 }
@@ -535,7 +787,8 @@ fn many_random_edits_are_seen() {
     for seeds in seeds.chunks(8) {
         std::thread::scope(|scope| {
             for &seed in seeds {
-                scope.spawn(move || random_edits(seed, 25));
+                let reuse = MODES[usize::from(seed % 5 == 0)];
+                scope.spawn(move || random_edits(seed, 25, reuse));
             }
         });
     }
