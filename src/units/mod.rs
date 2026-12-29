@@ -826,12 +826,20 @@ pub fn evict(units: &Path, current: &BTreeSet<PathBuf>) -> io::Result<()> {
         })
 }
 
+/// The directories in `units`; Finder and other programs leave files of their own there.
 fn directories(units: &Path) -> io::Result<Vec<PathBuf>> {
-    match fs::read_dir(units) {
-        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error),
+    let entries = match fs::read_dir(units) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            found.push(entry.path());
+        }
     }
+    Ok(found)
 }
 
 fn remove(path: &Path) -> io::Result<()> {
