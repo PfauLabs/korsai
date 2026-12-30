@@ -658,6 +658,22 @@ fn a_macro_that_reads_on_its_own_is_asked_again() {
     }
 }
 
+/// The file has no code at first, so nothing but its name tells that the crate has it.
+#[test]
+fn a_file_that_a_macro_includes_is_known() {
+    for reuse in MODES {
+        let root = with_macro("pub fn one() -> u8 { 1 }");
+        write_files(&root, &[("base/src/more.rs", "// nothing yet\n")]);
+        warm(&root, reuse);
+        let data = "pub fn one() -> u8 { 1 } include!(\"more.rs\");";
+        fs::write(root.join("base/data.txt"), data).unwrap();
+        write_files(&root, &[("base/src/lib.rs", CALL)]);
+        compare(&root, reuse, data);
+        write_files(&root, &[("base/src/more.rs", "pub fn two() -> u8 { 2 }\n")]);
+        compare(&root, reuse, "more.rs");
+    }
+}
+
 /// Whatever the macro is, and wherever it comes from.
 #[test]
 fn a_macro_that_gives_the_same_leaves_the_unit_as_it_is() {

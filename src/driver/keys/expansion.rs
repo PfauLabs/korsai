@@ -40,14 +40,24 @@ pub fn hash(tcx: TyCtxt<'_>) -> String {
 /// The files and the variables that the dep-info will list, without those of korsai: the plan
 /// changes with other packages too, and the record of the unit looks at its own part.
 fn declared(tcx: TyCtxt<'_>) -> Vec<String> {
-    let variables = tcx.sess.env_depinfo.lock();
-    let files = tcx.sess.file_depinfo.lock();
-    let mut declared: Vec<String> = variables
+    let mut declared: Vec<String> = tcx
+        .sess
+        .env_depinfo
+        .lock()
         .iter()
         .filter(|(name, _)| !name.as_str().starts_with("KORSAI_"))
         .map(|(name, value)| format!("{name}={value:?}"))
-        .chain(files.iter().map(ToString::to_string))
         .collect();
+    declared.extend(tcx.sess.file_depinfo.lock().iter().map(ToString::to_string));
+    // Also a file that a macro includes and that has no code yet.
+    declared.extend(
+        tcx.sess
+            .source_map()
+            .files()
+            .iter()
+            .filter(|file| file.is_real_file() && !file.is_imported())
+            .map(|file| file.name.prefer_local_unconditionally().to_string()),
+    );
     declared.sort_unstable();
     declared
 }

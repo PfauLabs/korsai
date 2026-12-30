@@ -143,7 +143,8 @@ the time of a unit.
 each token, the visibility of each item, and the files and variables that the macros declared. It
 does not matter which macro it is, in which version, or where it comes from. A macro whose output
 differs from run to run, because it uses the clock or the order of a `HashMap`, has its units
-compiled each time.
+compiled each time that Cargo asks for them. Cargo does not ask when only an input changed that the
+macro did not declare: the output of the last run then stays, as it does in `cargo check`.
 
 A unit that only loads a macro, because a crate below calls it, is restored without the driver: each
 call has an expansion in rustc, and the driver reads these.
