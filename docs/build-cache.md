@@ -211,7 +211,8 @@ The driver does not use the cache for `korsai fix` and for the older state of `-
 
 The outputs are hard links to the files of Cargo, so the cache needs almost no more space. Each
 unit has one record, the last one. The record has the identity of the kept outputs, so a damaged
-output is not used. Beside the units of the current run, `korsai` keeps at most as many others.
+output is not used. Beside the units of the current run, `korsai` keeps at most as many others,
+and those with old metadata: only the record tells that the metadata is old.
 
 A cache above `korsai` that replays a unit does not run `korsai`, so the unit gets no new record.
 The next edit then compiles the dependents of this unit again. Do not declare `korsai` to such a

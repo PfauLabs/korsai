@@ -176,7 +176,10 @@ impl Callbacks for ExtractCallbacks {
         } else {
             None
         };
-        let same_interface = interface.is_some() && interface == unit.interface();
+        // Before rustc stops: when it fails, rustc writes the metadata.
+        let same_interface = interface
+            .as_deref()
+            .is_some_and(|interface| unit.borrow_metadata(interface));
         self.compiled = Some(Compiled {
             crates: tcx
                 .crates(())
@@ -225,18 +228,10 @@ fn called_macros(tcx: TyCtxt<'_>) -> BTreeSet<String> {
 
 impl ExtractCallbacks {
     /// Keeps the outputs of the unit after rustc ended without an error.
-    fn finish(self) -> ExitCode {
-        let (Some(unit), Some(compiled)) = (self.unit, self.compiled) else {
-            return ExitCode::SUCCESS;
-        };
-        if compiled.same_interface
-            && let Err(error) = unit.restore_metadata()
-        {
-            eprintln!("korsai-driver: failed to put the metadata of the crate back: {error}");
-            return ExitCode::FAILURE;
+    fn finish(self) {
+        if let (Some(unit), Some(compiled)) = (self.unit, self.compiled) {
+            unit.keep(compiled);
         }
-        unit.keep(compiled);
-        ExitCode::SUCCESS
     }
 }
 
@@ -313,10 +308,12 @@ fn main() -> ExitCode {
             rustc_driver::compiler_entrypoint(&rustc_args, &mut callbacks);
         }
     });
-    match callbacks {
-        Some(callbacks) if exit == ExitCode::SUCCESS => callbacks.finish(),
-        _ => exit,
+    if exit == ExitCode::SUCCESS
+        && let Some(callbacks) = callbacks
+    {
+        callbacks.finish();
     }
+    exit
 }
 
 fn runtime_sysroot() -> Option<String> {

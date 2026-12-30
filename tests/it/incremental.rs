@@ -736,6 +736,77 @@ fn a_unit_that_could_not_be_removed_is_removed_later() {
     assert!(!compare(&root, Reuse::Fast, "a second file for a module"));
 }
 
+/// An error in a dependent names places of the crate, so korsai must know when it put old metadata
+/// back, or not do so.
+#[test]
+#[cfg(unix)]
+fn old_metadata_is_not_put_back_without_a_record_of_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let base = "pub fn plain(x: u8) -> u8 { x }\n";
+    let root = workspace(&[
+        ("base/src/lib.rs", base),
+        ("user/src/lib.rs", "pub fn go() -> u8 { base::plain(1) }\n"),
+    ]);
+    warm(&root, Reuse::Fast);
+    let allow = |mode| {
+        for unit in fs::read_dir(root.join("target/korsai/units")).unwrap() {
+            let permissions = fs::Permissions::from_mode(mode);
+            fs::set_permissions(unit.unwrap().path(), permissions).unwrap();
+        }
+    };
+    let moved = format!("// moved\n\n{base}");
+    write_files(&root, &[("base/src/lib.rs", moved.as_str())]);
+    allow(0o555);
+    outcome(&root, Reuse::Fast);
+    allow(0o755);
+    let user = "pub fn go() -> u8 { base::plain() }\n";
+    write_files(&root, &[("user/src/lib.rs", user)]);
+    assert!(!compare(
+        &root,
+        Reuse::Fast,
+        "an error about an item that moved"
+    ));
+}
+
+/// Runs with other options have other units, and push out the ones of this run.
+#[test]
+fn old_metadata_is_known_after_runs_with_other_options() {
+    let base = "pub fn plain(x: u8) -> u8 { x }\n";
+    let root = workspace(&[
+        ("base/src/lib.rs", base),
+        ("user/src/lib.rs", "pub fn go() -> u8 { base::plain(1) }\n"),
+    ]);
+    for name in ["base", "user"] {
+        let path = format!("{name}/Cargo.toml");
+        let manifest = fs::read_to_string(root.join(&path)).unwrap();
+        let manifest = format!("{manifest}\n[features]\nextra = []\n");
+        write_files(&root, &[(path.as_str(), manifest.as_str())]);
+    }
+    warm(&root, Reuse::Fast);
+    let moved = format!("// moved\n\n{base}");
+    write_files(&root, &[("base/src/lib.rs", moved.as_str())]);
+    outcome(&root, Reuse::Fast);
+    let units = root.join("target/korsai/units");
+    for new in 0..2 * fs::read_dir(&units).unwrap().count() {
+        fs::create_dir(units.join(format!("libnew-{new}"))).unwrap();
+    }
+    let other = check(&Configuration {
+        root: root.clone(),
+        reuse: Reuse::Fast,
+        all_features: true,
+        ..Configuration::default()
+    });
+    assert!(other.unwrap().partial.is_none());
+    let user = "pub fn go() -> u8 { base::plain() }\n";
+    write_files(&root, &[("user/src/lib.rs", user)]);
+    assert!(!compare(
+        &root,
+        Reuse::Fast,
+        "an error about an item that moved"
+    ));
+}
+
 /// rustc does not look at the module, so the directory in its place is no error.
 #[test]
 fn a_directory_with_the_name_of_a_module_left_out_is_not_its_file() {

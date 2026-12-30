@@ -261,29 +261,35 @@ impl Unit {
         !is_strict()
     }
 
-    /// The interface of the crate that the kept metadata describes.
+    /// Puts the kept metadata in the place of the one that rustc is about to write, when it describes
+    /// a crate with this interface. The record says so first: with a later error in a dependent the
+    /// metadata has to go. Returns `false` when rustc has to write the metadata.
     #[must_use]
-    pub fn interface(&self) -> Option<String> {
-        self.record()
-            .filter(|record| self.is_intact(record))?
-            .interface
+    pub fn borrow_metadata(&self, interface: &str) -> bool {
+        let Some(record) = self.record().filter(|record| {
+            record.interface.as_deref() == Some(interface) && self.is_intact(record)
+        }) else {
+            return false;
+        };
+        let record = Record {
+            is_borrowed: true,
+            ..record
+        };
+        self.write_record(&record).is_ok() && self.restore_metadata().is_ok()
     }
 
-    /// Puts the kept metadata in the place of the one that rustc did not write.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the kept metadata cannot be linked or copied.
-    pub fn restore_metadata(&self) -> io::Result<()> {
+    fn restore_metadata(&self) -> io::Result<()> {
         link(&self.kept.join(METADATA), &self.metadata)
     }
 
     /// Keeps the outputs of the compilation that just ended, unless an input may have changed
     /// while it ran.
     pub fn keep(&self, compiled: Compiled) {
+        let is_borrowed = compiled.same_interface;
         let record = self.new_record(compiled);
-        // Without its record a kept output is never used.
-        if remove(&self.kept.join(RECORD)).is_err() {
+        // Without its record a kept output is never used. The record of borrowed metadata stays until
+        // the new one takes its place, and does not hold for the outputs of this compilation.
+        if !is_borrowed && remove(&self.kept.join(RECORD)).is_err() {
             return;
         }
         if let Some(record) = record {
@@ -293,8 +299,7 @@ impl Unit {
     }
 
     fn record(&self) -> Option<Record> {
-        let bytes = fs::read(self.kept.join(RECORD)).ok()?;
-        let record: Record = serde_json::from_slice(&bytes).ok()?;
+        let record = Record::read(&self.kept)?;
         (record.invocation == self.invocation).then_some(record)
     }
 
@@ -453,7 +458,11 @@ impl Unit {
             kept: self.identities(),
             ..record
         };
-        replace(&self.kept.join(RECORD), &serde_json::to_vec(&record)?)
+        self.write_record(&record)
+    }
+
+    fn write_record(&self, record: &Record) -> io::Result<()> {
+        replace(&self.kept.join(RECORD), &serde_json::to_vec(record)?)
     }
 
     /// Hashes the part of the plan that the driver uses for this unit: its own targets and
@@ -497,6 +506,13 @@ impl Unit {
             .collect();
         let bytes = serde_json::to_vec(&(targets, packages)).ok()?;
         Some(StableHash::new().bytes(&bytes).finish())
+    }
+}
+
+impl Record {
+    fn read(unit: &Path) -> Option<Self> {
+        let bytes = fs::read(unit.join(RECORD)).ok()?;
+        serde_json::from_slice(&bytes).ok()
     }
 }
 
@@ -824,10 +840,7 @@ pub fn drop_outdated(units: &Path, root: &Path, borrowed: bool) -> io::Result<bo
     let kept = directories(units)?;
     let target_dir = units.parent().unwrap_or(units);
     let dropped = crate::parallel_map(&kept, |unit| -> io::Result<bool> {
-        let Some(record) = fs::read(unit.join(RECORD))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
-        else {
+        let Some(record) = Record::read(unit) else {
             return Ok(false);
         };
         let is_outdated = record.absent.iter().any(|path| root.join(path).exists());
@@ -851,7 +864,8 @@ pub fn drop_outdated(units: &Path, root: &Path, borrowed: bool) -> io::Result<bo
 }
 
 /// Bounds the kept units: beside those of `current`, the names of the facts files of this run,
-/// only as many others stay, the last ones written. Other options of korsai have other units.
+/// only as many others stay, the last ones written. Other options of korsai have other units. One
+/// with borrowed metadata stays too, since only its record tells that.
 ///
 /// # Errors
 ///
@@ -870,6 +884,7 @@ pub fn evict(units: &Path, current: &BTreeSet<PathBuf>) -> io::Result<()> {
     others
         .into_iter()
         .skip(current.len())
+        .filter(|(_, unit)| !Record::read(unit).is_some_and(|record| record.is_borrowed))
         .try_for_each(|(_, unit)| match fs::remove_dir_all(unit) {
             // Another korsai was faster.
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
