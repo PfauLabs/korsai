@@ -6,6 +6,15 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `korsai check` is faster after an edit when crates call procedural macros such as `#[derive(Serialize)]`. korsai now runs the macros of such a crate, compares the code they give with that of the last run, and skips the rest when it is the same. Before, it did this only for macros of a few reviewed versions, so most projects compiled these crates again after each edit. It works for every macro, also on Windows and with `--reuse strict`.
+- An edit in a function that has an attribute in its body, which `matches!` writes too, no longer compiles again every crate that depends on it, and neither does a new run of a build script whose output is the same.
+
+### Fixed
+
+- `korsai check --reuse fast`, the default outside CI, could report wrong findings after an edit in a file that also has a `#[macro_export]` macro: rustc did not give korsai the text of the macro any more. `panic-reachable-from-pub` then reported code under `if cfg!(debug_assertions)`, and `accessor-beside-pub-field` missed the `pub` fields that the macro writes.
+
 ## [0.25.0] - 2026-12-30
 
 ### Added

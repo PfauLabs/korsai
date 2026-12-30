@@ -9,7 +9,6 @@
 //! A record that is wrong hides a finding, so whatever cannot be told for certain means no record.
 
 pub mod invocation;
-pub mod macros;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -59,7 +58,7 @@ pub fn answer() -> Option<ExitCode> {
         .collect();
     if args
         .and_then(|args| Unit::new(&expand_argfiles(&driver_args(args)), started))
-        .is_some_and(|unit| unit.restore())
+        .is_some_and(|unit| unit.restore(None))
     {
         return Some(ExitCode::SUCCESS);
     }
@@ -118,8 +117,8 @@ struct Record {
     externs: Vec<Extern>,
     /// The other compiled crates that the dep-info lists, which `-Zbinary-dep-depinfo` asks for.
     loaded: Vec<Extern>,
-    /// The crates of the procedural macros that the unit called.
-    macros: BTreeSet<String>,
+    /// The hash of the crate after the expansion of its macros, when it called a procedural one.
+    expansion: Option<String>,
     /// Files that would be read, or make a module ambiguous, if they were there.
     absent: Vec<PathBuf>,
     /// Cleared when something that this record cannot tell may have been read. The interface is
@@ -170,8 +169,8 @@ struct Identity {
 /// What a compilation tells about the crate it compiled.
 pub struct Compiled {
     pub crates: BTreeSet<String>,
-    /// The crates of the procedural macros that it called.
-    pub macros: BTreeSet<String>,
+    /// The hash of the crate after the expansion, when it called a procedural macro.
+    pub expansion: Option<String>,
     /// The libraries of all the procedural macros that it loaded.
     pub libraries: Vec<PathBuf>,
     /// The files that rustc and the driver asked for.
@@ -246,13 +245,17 @@ impl Unit {
         self.invocation
     }
 
-    /// Puts the outputs of the last compilation back when nothing it was made from changed.
+    /// Puts the outputs of the last compilation back when nothing it was made from changed. A unit
+    /// that calls a procedural macro is restored only with the hash of its `expansion`: the macro
+    /// can read what no record has.
     #[must_use]
-    pub fn restore(&self) -> bool {
+    pub fn restore(&self, expansion: Option<&str>) -> bool {
         let Some(record) = self.record() else {
             return false;
         };
-        self.holds(&record) && self.put_back(&record).is_ok()
+        record.expansion.as_deref() == expansion
+            && self.holds(&record)
+            && self.put_back(&record).is_ok()
     }
 
     /// Whether the kept metadata may stand for a crate whose inside changed.
@@ -319,7 +322,6 @@ impl Unit {
 
     fn holds(&self, record: &Record) -> bool {
         record.is_complete
-            && are_pure(&record.macros)
             && self.is_intact(record)
             && !record.absent.iter().any(|path| path.exists())
             && record
@@ -363,29 +365,10 @@ impl Unit {
     fn new_record(&self, compiled: Compiled) -> Option<Record> {
         let dep_info = DepInfo::parse(&fs::read_to_string(&self.dep_info).ok()?)?;
         let mut paths = dep_info.sources;
-        let mut missing = None;
-        // Macros read the manifests without telling rustc, for one to find how a crate is named.
-        // rustc has all it needs of them in its arguments and variables.
-        if !compiled.macros.is_empty() {
-            let package = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
-            if let Some(package) = package {
-                paths.insert(package.join("Cargo.toml"));
-                let published = package.join("Cargo.toml.orig");
-                if published.exists() {
-                    paths.insert(published);
-                } else {
-                    missing = Some((published, Read::Missing));
-                }
-            }
-            let workspace = PathBuf::from("Cargo.toml");
-            if workspace.is_file() {
-                paths.insert(workspace);
-            }
-        }
         let mut is_complete = true;
         let mut absent = Vec::new();
         let mut sources = Vec::with_capacity(paths.len());
-        for (path, read) in compiled.reads.into_iter().chain(missing) {
+        for (path, read) in compiled.reads {
             paths.remove(&path);
             match read {
                 Read::Text(hash) => sources.push(Source { path, hash }),
@@ -435,7 +418,7 @@ impl Unit {
             real_paths: compiled.real_paths,
             externs,
             loaded,
-            macros: compiled.macros,
+            expansion: compiled.expansion,
             absent,
             is_complete,
             interface: compiled.interface,
@@ -593,7 +576,7 @@ fn place(metadata: &fs::Metadata) -> Option<[u64; 2]> {
 
 /// Whether the file has the content that a compiler that ran since `started` used: it was last
 /// written, and put in its place, before. For the inputs that the driver does not see the read of:
-/// the manifests, which macros read, what a macro declares, and the compiled crates.
+/// what a macro declares, and the compiled crates.
 fn is_settled(path: &Path, started: SystemTime) -> bool {
     let is_before = |time: SystemTime| {
         // A file system that counts whole seconds needs a wider margin.
@@ -630,8 +613,7 @@ const fn placed(_metadata: &fs::Metadata) -> Option<SystemTime> {
 }
 
 /// Hashes what Cargo gives the compiler: the arguments, the directory and the variables that
-/// describe the package. `None` when a build script ran for the unit and its run cannot be told
-/// from another one, since macros read what it wrote without telling rustc.
+/// describe the package. `None` when korsai did not start Cargo.
 fn invocation(args: &[String]) -> Option<u64> {
     let mut hash = StableHash::new();
     let directory = std::env::current_dir().ok()?;
@@ -659,14 +641,6 @@ fn invocation(args: &[String]) -> Option<u64> {
     // The driver reads these two, and its dep-info lists them only for a unit of the plan.
     for name in ["KORSAI_DRIVER_STAMP", "KORSAI_MODELS_HASH"] {
         hash = hash.field(std::env::var(name).ok()?.as_bytes());
-    }
-    if let Some(out_dir) = std::env::var_os("OUT_DIR") {
-        let run = Path::new(&out_dir).parent()?;
-        let modified = ["run/stdout", "output"]
-            .iter()
-            .find_map(|file| fs::metadata(run.join(file)).ok()?.modified().ok())?;
-        let time = modified.duration_since(SystemTime::UNIX_EPOCH).ok()?;
-        hash = hash.field(&time.as_nanos().to_le_bytes());
     }
     Some(hash.finish())
 }
@@ -811,21 +785,6 @@ fn beside(path: &Path) -> PathBuf {
 
 fn is_strict() -> bool {
     std::env::var_os(STRICT_VARIABLE).is_some()
-}
-
-/// Whether all of these macros give the same output for the same call, see [`macros`].
-fn are_pure(called: &BTreeSet<String>) -> bool {
-    if called.is_empty() {
-        return true;
-    }
-    if is_strict() {
-        return false;
-    }
-    let pure: BTreeSet<String> = std::env::var_os(macros::VARIABLE)
-        .and_then(|path| fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    called.is_subset(&pure)
 }
 
 /// Removes the metadata of each unit in `units`, which has the kept units, that Cargo would take

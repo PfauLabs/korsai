@@ -37,7 +37,6 @@ pub(super) struct CargoCheck<'a> {
     pub(super) plan_hash: String,
     pub(super) models_path: PathBuf,
     pub(super) models_hash: String,
-    pub(super) macros_path: PathBuf,
     pub(super) driver_stamp: String,
     pub(super) lockfile: PathBuf,
     /// Text the driver reads in place of workspace files, and the file that holds it.
@@ -157,7 +156,6 @@ impl CargoCheck<'_> {
             .env("KORSAI_PLAN_HASH", &self.plan_hash)
             .env("KORSAI_MODELS", &self.models_path)
             .env("KORSAI_MODELS_HASH", &self.models_hash)
-            .env(units::macros::VARIABLE, &self.macros_path)
             .env("KORSAI_DRIVER_STAMP", &self.driver_stamp)
             .env("KORSAI_RUNTIME_SYSROOT", &self.sysroot)
             .env("CARGO_TERM_COLOR", "never");
@@ -1096,7 +1094,6 @@ mod tests {
             target_dir: PathBuf::from("/ws/target/korsai"),
             plan_path: PathBuf::from("/ws/target/korsai/plan.json"),
             plan_hash: String::new(),
-            macros_path: PathBuf::new(),
             models_path: PathBuf::from("/ws/target/korsai/models.json"),
             models_hash: String::new(),
             driver_stamp: String::new(),

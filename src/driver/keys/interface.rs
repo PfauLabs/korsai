@@ -103,7 +103,13 @@ fn hash_owner(
         node => node.stable_hash(state, hasher),
     }
     let attributes = tcx.hir_attr_map(owner);
-    attributes.map.stable_hash(state, hasher);
+    for &(id, attributes) in attributes.map.iter() {
+        // `matches!` alone puts one into a body.
+        if private.is_none_or(|body| id != body.local_id && !is_within(tcx, owner, id, body)) {
+            id.stable_hash(state, hasher);
+            attributes.stable_hash(state, hasher);
+        }
+    }
     attributes.define_opaque.stable_hash(state, hasher);
     for &(id, body) in nodes.bodies.iter() {
         match private {
@@ -507,5 +513,34 @@ fn macro_text(
     if span.from_expansion() {
         // The tokens of a macro that a macro wrote can come from anywhere in the call.
         place(span.source_callsite());
+    }
+    if tcx.local_visibility(owner.def_id).is_public() {
+        files_of_macro(tcx, span, state, hasher);
+    }
+}
+
+/// The whole text of each file that the code of a macro comes from. The driver reads the code that a
+/// dependent expands from these files, and rustc does not give it the text of a file that is not
+/// the one that the metadata was made from.
+fn files_of_macro(
+    tcx: TyCtxt<'_>,
+    span: Span,
+    state: &mut StableHashState<'_>,
+    hasher: &mut StableHasher,
+) {
+    let source_map = tcx.sess.source_map();
+    let mut at = span;
+    loop {
+        let file = source_map.lookup_source_file(at.lo());
+        file.name.stable_hash(state, hasher);
+        file.src_hash.stable_hash(state, hasher);
+        if !at.from_expansion() {
+            return;
+        }
+        let expansion = at.ctxt().outer_expn_data();
+        let definition = source_map.lookup_source_file(expansion.def_site.lo());
+        definition.name.stable_hash(state, hasher);
+        definition.src_hash.stable_hash(state, hasher);
+        at = expansion.call_site;
     }
 }
