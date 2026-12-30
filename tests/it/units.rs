@@ -9,7 +9,10 @@ use korsai::{Configuration, Reuse};
 
 use super::{copy, facts_files, scratch, write_files};
 
-const BASE: &str = "use std::rc::Rc;
+/// In a file of its own: an edit anywhere in the file of a macro is one that a dependent can see.
+const MACROS: &str = "pub fn beside() -> u32 {
+    1
+}
 
 #[macro_export]
 macro_rules! first {
@@ -17,6 +20,12 @@ macro_rules! first {
         $list.first().unwrap()
     };
 }
+";
+
+const BASE: &str = "use std::rc::Rc;
+
+mod macros;
+pub use macros::beside;
 
 pub struct Plain {
     pub size: usize,
@@ -58,6 +67,18 @@ pub use std::rc::Rc as Shared;
 pub fn keeps(value: Rc<u32>) -> u32 {
     *value
 }
+
+pub fn small(x: u32) -> bool {
+    #[cfg(not(windows))]
+    {
+        drop(x);
+    }
+    match x {
+        #[cfg(not(windows))]
+        5 => true,
+        _ => matches!(x, 1 | 2),
+    }
+}
 ";
 
 const USER: &str = "use base::Shape;
@@ -98,6 +119,7 @@ fn workspace() -> PathBuf {
                 "[package]\nname = \"user\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nbase = { path = \"../base\" }\n",
             ),
             ("base/src/lib.rs", BASE),
+            ("base/src/macros.rs", MACROS),
             ("user/src/lib.rs", USER),
         ],
     );
@@ -169,6 +191,18 @@ fn only_what_a_dependent_cannot_see_keeps_the_metadata() {
             true,
         ),
         ("        4\n", "        let four = 4;\n        four\n", true),
+        // The attributes in a body, of which `matches!` writes one, are a part of the body.
+        ("-> bool {\n", "-> bool {\n    let x = x + 1;\n", true),
+        (
+            "pub fn small(x: u32)",
+            "#[must_use]\npub fn small(x: u32)",
+            false,
+        ),
+        (
+            "pub fn small(x: u32)",
+            "pub fn small(#[allow(unused)] x: u32)",
+            false,
+        ),
         (
             "pub trait Shape",
             "/// Adds.\nfn private(x: u32) -> u32 {\n    x + 1\n}\n\npub trait Shape",
@@ -203,8 +237,11 @@ fn only_what_a_dependent_cannot_see_keeps_the_metadata() {
             false,
         ),
         ("$list.first()", "$list.iter().next()", false),
+        ("use std::rc::Rc;\n", "\n\nuse std::rc::Rc;\n", true),
         // The macro moves: a finding about its body has its place there.
-        ("use std::rc::Rc;\n", "\n\nuse std::rc::Rc;\n", false),
+        ("#[macro_export]\n", "\n\n#[macro_export]\n", false),
+        // rustc gives a dependent the text of a file only while it is the one of the metadata.
+        ("    1\n}\n\n#[macro", "    2\n}\n\n#[macro", false),
         ("pub struct Spare;", "struct Spare;", false),
         (
             "pub use std::rc::Rc as",
@@ -214,12 +251,17 @@ fn only_what_a_dependent_cannot_see_keeps_the_metadata() {
         ("pub struct Plain", "#[must_use]\npub struct Plain", false),
     ];
     for (from, to, keeps) in edits {
-        write_files(&root, &[("base/src/lib.rs", BASE)]);
+        write_files(
+            &root,
+            &[("base/src/lib.rs", BASE), ("base/src/macros.rs", MACROS)],
+        );
         let _ = diagnostics(root.clone());
         let before = metadata(&root);
         assert_eq!(before.len(), 1);
+        let macros = MACROS.replacen(from, to, 1);
+        write_files(&root, &[("base/src/macros.rs", macros.as_str())]);
         let edited = BASE.replacen(from, to, 1);
-        assert_ne!(edited, BASE, "{from}");
+        assert_ne!((edited.as_str(), macros.as_str()), (BASE, MACROS), "{from}");
         // `more` is read, and every version compiles.
         let edited = edited.replace(
             "impl Shape for Plain {}",

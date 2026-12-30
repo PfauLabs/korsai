@@ -414,6 +414,41 @@ const SEQUENCES: &[Sequence] = &[
         )]],
     },
     Sequence {
+        name: "the text of a macro beside a function",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "pub fn plain() -> u8 { 1 }\n#[macro_export]\nmacro_rules! look {\n    ($map:expr, $key:expr) => {\n        if cfg!(debug_assertions) {\n            let _: &u8 = $map.get($key).unwrap();\n        }\n    };\n}\n#[macro_export]\nmacro_rules! item {\n    ($name:ident) => {\n        pub struct $name {\n            pub size: u8,\n        }\n    };\n}\n",
+            ),
+            (
+                "user/src/lib.rs",
+                "base::item!(Thing);\nimpl Thing {\n    pub fn size(&self) -> u8 { self.size }\n}\npub fn go(map: &std::collections::HashMap<u8, u8>, key: u8) -> usize {\n    base::look!(map, &key);\n    map.len()\n}\n",
+            ),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "pub fn plain() -> u8 { 1 + 1 }\n#[macro_export]\nmacro_rules! look {\n    ($map:expr, $key:expr) => {\n        if cfg!(debug_assertions) {\n            let _: &u8 = $map.get($key).unwrap();\n        }\n    };\n}\n#[macro_export]\nmacro_rules! item {\n    ($name:ident) => {\n        pub struct $name {\n            pub size: u8,\n        }\n    };\n}\n",
+        )]],
+    },
+    Sequence {
+        name: "the text of a macro that another file wrote",
+        files: &[
+            (
+                "base/src/lib.rs",
+                "#[macro_use]\nmod outer;\nwrite_look!();\n",
+            ),
+            (
+                "base/src/outer.rs",
+                "pub fn plain() -> u8 { 1 }\nmacro_rules! write_look {\n    () => {\n        #[macro_export]\n        macro_rules! look {\n            () => { if cfg!(debug_assertions) { None::<u8>.unwrap(); } };\n        }\n    };\n}\n",
+            ),
+            ("user/src/lib.rs", "pub fn go() { base::look!(); }\n"),
+        ],
+        edits: &[&[(
+            "base/src/outer.rs",
+            "pub fn plain() -> u8 { 1 + 1 }\nmacro_rules! write_look {\n    () => {\n        #[macro_export]\n        macro_rules! look {\n            () => { if cfg!(debug_assertions) { None::<u8>.unwrap(); } };\n        }\n    };\n}\n",
+        )]],
+    },
+    Sequence {
         name: "a module of another platform",
         files: &[
             (
@@ -568,16 +603,12 @@ fn edits_that_leak_through_an_interface_are_seen() {
     });
 }
 
-#[test]
-fn a_macro_that_reads_on_its_own_is_asked_again() {
-    let embed = |body: &str| {
-        format!(
-            "use proc_macro::TokenStream;\n\n#[proc_macro]\npub fn data(_: TokenStream) -> TokenStream {{\n    {body}\n}}\n"
-        )
-    };
+/// A workspace in which `base` calls a macro that gives the text of `base/data.txt` and does not
+/// tell rustc.
+fn with_macro(data: &str) -> PathBuf {
     let root = workspace(&[
-        ("base/src/lib.rs", "embed::data!();\n"),
-        ("base/data.txt", "// nothing yet\n"),
+        ("base/src/lib.rs", CALL),
+        ("base/data.txt", data),
         ("user/src/lib.rs", "pub use base::*;\n"),
     ]);
     write_files(
@@ -593,9 +624,7 @@ fn a_macro_that_reads_on_its_own_is_asked_again() {
             ),
             (
                 "embed/src/lib.rs",
-                &embed(
-                    "std::fs::read_to_string(std::env::var(\"CARGO_MANIFEST_DIR\").unwrap() + \"/data.txt\").unwrap().parse().unwrap()",
-                ),
+                "use proc_macro::TokenStream;\n\n#[proc_macro]\npub fn data(_: TokenStream) -> TokenStream {\n    let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    std::fs::read_to_string(dir + \"/data.txt\").unwrap().parse().unwrap()\n}\n",
             ),
             (
                 "base/Cargo.toml",
@@ -603,25 +632,65 @@ fn a_macro_that_reads_on_its_own_is_asked_again() {
             ),
         ],
     );
-    let touch = || write_files(&root, &[("base/src/lib.rs", "embed::data!();\n")]);
-    warm(&root, Reuse::Fast);
-    for data in ["pub fn one() -> u8 { 1 }", "pub fn two() -> u8 { 2 }"] {
-        write_files(&root, &[("base/data.txt", data)]);
-        // Cargo does not know the file, so nothing else would have the unit compiled.
-        touch();
-        compare(&root, Reuse::Fast, data);
+    root
+}
+
+const CALL: &str = "embed::data!();\n";
+
+#[test]
+fn a_macro_that_reads_on_its_own_is_asked_again() {
+    for reuse in MODES {
+        let root = with_macro("pub fn one() -> u8 { 1 }");
+        warm(&root, reuse);
+        for data in [
+            "pub fn two() -> u8 { 1 }",
+            // The HIR of the two differs only in the place of the `pub`, which is the call here.
+            "pub(crate) fn two() -> u8 { 1 }",
+            "#[must_use] pub fn two() -> u8 { 1 }",
+            "pub fn two() -> u8 { missing }",
+            "",
+        ] {
+            fs::write(root.join("base/data.txt"), data).unwrap();
+            // Cargo does not know the file, so nothing else would have the unit compiled.
+            write_files(&root, &[("base/src/lib.rs", CALL)]);
+            compare(&root, reuse, data);
+        }
     }
-    let pure = embed("\"pub fn one() -> u8 { 3 }\".parse().unwrap()");
-    write_files(&root, &[("embed/src/lib.rs", pure.as_str())]);
-    compare(&root, Reuse::Fast, "a macro that reads nothing");
-    touch();
-    compare(&root, Reuse::Fast, "a unit with such a macro");
-    write_files(&root, &[("base/Cargo.toml.orig", "# published\n")]);
-    touch();
-    let found = outcome(&root, Reuse::Fast);
-    let before = written(&root);
-    assert_eq!(outcome(&root, Reuse::Fast), found);
-    assert_eq!(written(&root), before, "a run without a change");
+}
+
+/// The file has no code at first, so nothing but its name tells that the crate has it.
+#[test]
+fn a_file_that_a_macro_includes_is_known() {
+    for reuse in MODES {
+        let root = with_macro("pub fn one() -> u8 { 1 }");
+        write_files(&root, &[("base/src/more.rs", "// nothing yet\n")]);
+        warm(&root, reuse);
+        let data = "pub fn one() -> u8 { 1 } include!(\"more.rs\");";
+        fs::write(root.join("base/data.txt"), data).unwrap();
+        write_files(&root, &[("base/src/lib.rs", CALL)]);
+        compare(&root, reuse, data);
+        write_files(&root, &[("base/src/more.rs", "pub fn two() -> u8 { 2 }\n")]);
+        compare(&root, reuse, "more.rs");
+    }
+}
+
+/// Whatever the macro is, and wherever it comes from.
+#[test]
+fn a_macro_that_gives_the_same_leaves_the_unit_as_it_is() {
+    for reuse in MODES {
+        let root = with_macro("pub fn one() -> u8 { 1 }");
+        let found = warm(&root, reuse);
+        let before = written(&root);
+        // The macro reads another text and gives the same code.
+        fs::write(
+            root.join("base/data.txt"),
+            "pub  fn one() -> u8 { /* one */ 1 }",
+        )
+        .unwrap();
+        write_files(&root, &[("base/src/lib.rs", CALL)]);
+        assert_eq!(outcome(&root, reuse), found, "{reuse:?}");
+        assert_eq!(written(&root), before, "{reuse:?}");
+    }
 }
 
 /// When the facts of each unit were written.
@@ -690,44 +759,6 @@ fn a_link_that_goes_elsewhere_is_seen() {
         fs::remove_dir_all(root.join("target")).unwrap();
         assert_eq!(found, outcome(&root, reuse), "{name}, {reuse:?}");
     }
-}
-
-/// Cargo names crates.io as the source of a package also when a directory stands in for it.
-#[test]
-fn a_macro_from_a_replaced_registry_is_asked_again() {
-    let root = workspace(&[("base/src/lib.rs", "mutants::data!();\n")]);
-    write_files(
-        &root,
-        &[
-            (
-                ".cargo/config.toml",
-                "[source.crates-io]\nreplace-with = \"mine\"\n\n[source.mine]\ndirectory = \"vendor\"\n",
-            ),
-            (
-                "base/Cargo.toml",
-                "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nmutants = \"0.0.3\"\n",
-            ),
-            ("base/data.txt", "pub fn one() -> u8 { 1 }"),
-            (
-                "vendor/mutants/Cargo.toml",
-                "[package]\nname = \"mutants\"\nversion = \"0.0.3\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
-            ),
-            ("vendor/mutants/.cargo-checksum.json", "{\"files\":{}}"),
-            (
-                "vendor/mutants/src/lib.rs",
-                "use proc_macro::TokenStream;\n\n#[proc_macro]\npub fn data(_: TokenStream) -> TokenStream {\n    let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    std::fs::read_to_string(dir + \"/data.txt\").unwrap().parse().unwrap()\n}\n",
-            ),
-        ],
-    );
-    warm(&root, Reuse::Fast);
-    write_files(
-        &root,
-        &[
-            ("base/data.txt", "pub fn two() -> u8 { missing }"),
-            ("base/src/lib.rs", "mutants::data!();\n"),
-        ],
-    );
-    assert!(!compare(&root, Reuse::Fast, "a macro from a directory"));
 }
 
 #[test]
@@ -1059,7 +1090,7 @@ fn a_strict_run_takes_nothing_from_a_fast_one() {
     assert!(last.iter().all(|time| !strict.contains(time)));
 }
 
-/// The texts that one place in the sources can have. Each crate is made of its places, and an
+/// The texts that one place in the sources can have. Each file is made of its places, and an
 /// edit changes one of them.
 type Place = &'static [&'static str];
 
@@ -1118,14 +1149,25 @@ const BASE: &[Place] = &[
         "pub trait Shape {\n    fn sides(&self) -> usize { 4 }\n}\nimpl<T: Sync> Shape for T {}\n",
         "pub trait Shape {\n    fn sides(&self) -> usize;\n}\nimpl Shape for Outer {\n    fn sides(&self) -> usize { 3 }\n}\n",
     ],
-    &[
-        "#[macro_export]\nmacro_rules! take {\n    ($list:expr) => { $list.first().unwrap() };\n}\n",
-        "#[macro_export]\nmacro_rules! take {\n    ($list:expr) => { $list.iter().next().unwrap_or(&0) };\n}\n",
-    ],
+    &["mod macros;\n"],
     &[
         "",
         "fn alone() -> u8 { 1 }\n",
         "#[must_use]\npub fn alone() -> u8 { 1 }\n",
+    ],
+];
+
+/// Apart from `BASE`: an edit in the file of a macro has all dependents compiled.
+const MACROS: &[Place] = &[
+    &[
+        "pub fn beside() -> u8 { 1 }\n",
+        "pub fn beside() -> u8 { 1 + 1 }\n",
+        "// a comment\n\npub fn beside() -> u8 { 1 }\n",
+    ],
+    &[
+        "#[macro_export]\nmacro_rules! take {\n    ($list:expr) => { $list.first().unwrap() };\n}\n",
+        "#[macro_export]\nmacro_rules! take {\n    ($list:expr) => { $list.iter().next().unwrap_or(&0) };\n}\n",
+        "#[macro_export]\nmacro_rules! take {\n    ($list:expr) => {{\n        if cfg!(debug_assertions) { $list.last().unwrap(); }\n        $list.first().unwrap_or(&0)\n    }};\n}\n",
     ],
 ];
 
@@ -1179,28 +1221,30 @@ fn text(places: &[Place], chosen: &[usize]) -> String {
 
 fn random_edits(seed: u64, edits: usize, reuse: Reuse) {
     let mut choices = Choices(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-    let mut crates = [
+    let mut files = [
         ("base/src/lib.rs", BASE, vec![0; BASE.len()]),
         ("user/src/lib.rs", USER, vec![0; USER.len()]),
+        ("base/src/macros.rs", MACROS, vec![0; MACROS.len()]),
     ];
     let root = workspace(&[
-        ("base/src/lib.rs", &text(BASE, &crates[0].2)),
-        ("user/src/lib.rs", &text(USER, &crates[1].2)),
+        ("base/src/lib.rs", &text(BASE, &files[0].2)),
+        ("user/src/lib.rs", &text(USER, &files[1].2)),
+        ("base/src/macros.rs", &text(MACROS, &files[2].2)),
     ]);
     warm(&root, reuse);
     // Most edits of code that does not compile show nothing new, so such an edit is taken back.
     let mut broken = None;
     for edit in 0..edits {
         let (from, at, to) = broken.take().unwrap_or_else(|| {
-            let from = usize::from(choices.below(4) == 0);
+            let from = [0, 0, 0, 0, 0, 1, 1, 2][choices.below(8)];
             let at = if from == 0 && choices.below(2) == 0 {
                 choices.below(LEAKS.len()) + LEAKS.start
             } else {
-                choices.below(crates[from].1.len())
+                choices.below(files[from].1.len())
             };
-            (from, at, choices.below(crates[from].1[at].len()))
+            (from, at, choices.below(files[from].1[at].len()))
         });
-        let (path, places, chosen) = &mut crates[from];
+        let (path, places, chosen) = &mut files[from];
         let before = std::mem::replace(&mut chosen[at], to);
         let source = text(places, chosen);
         write_files(&root, &[(path, source.as_str())]);

@@ -13,7 +13,6 @@ use crate::config::Configuration;
 use crate::diagnostic::Error;
 use crate::models::normalize_crate_name;
 use crate::models::schema::ModelsConfig;
-use crate::units::macros;
 use crate::wire::{
     CrateFacts, EditedSources, PackageInfo, Role, StableHash, TargetInfo, TargetKind, WorkspacePlan,
 };
@@ -250,16 +249,14 @@ pub(super) fn compile<'a>(
     let plan_bytes = write_json(&plan_path, &plan, "workspace plan")?;
 
     let lockfile = seed_lockfile(&workspace_root, &target_dir)?;
-    let resolved = query_resolved_crates(
+    let resolved_crates = query_resolved_crates(
         &cargo_bin,
         &rustc_bin,
         &workspace_root,
         &lockfile,
         configuration,
     )?;
-    let active_models = crate::models::resolve(&resolved.crates, models_config)?;
-    let macros_path = target_dir.join("macros.json");
-    write_json(&macros_path, &resolved.pure_macros, "procedural macros")?;
+    let active_models = crate::models::resolve(&resolved_crates, models_config)?;
     let models_path = target_dir.join("models.json");
     let models_bytes = write_json(&models_path, &active_models, "crate models")?;
 
@@ -278,7 +275,6 @@ pub(super) fn compile<'a>(
         lockfile,
         plan_hash: format!("{:016x}", hash_bytes(&plan_bytes)),
         models_path,
-        macros_path,
         models_hash: format!("{:016x}", hash_bytes(&models_bytes)),
         driver_stamp: driver_stamp(&driver_bin, configuration.reuse.is_strict()),
         sysroot,
@@ -710,49 +706,12 @@ fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Met
 #[derive(Deserialize)]
 struct ResolvedMetadata {
     packages: Vec<ResolvedPackage>,
-    resolve: Resolve,
-}
-
-#[derive(Default, Deserialize)]
-struct Resolve {
-    nodes: Vec<ResolvedNode>,
-}
-
-#[derive(Deserialize)]
-struct ResolvedNode {
-    id: String,
-    features: BTreeSet<String>,
-    deps: Vec<ResolvedDep>,
-}
-
-#[derive(Deserialize)]
-struct ResolvedDep {
-    pkg: String,
-    dep_kinds: Vec<ResolvedDepKind>,
-}
-
-#[derive(Deserialize)]
-struct ResolvedDepKind {
-    #[serde(default, deserialize_with = "deserialize_dep_kind")]
-    kind: DepKind,
-}
-
-/// What Cargo resolved for the whole workspace.
-struct Resolved {
-    /// The versions of each package and library, by crate name.
-    crates: BTreeMap<String, BTreeSet<String>>,
-    /// The procedural macros that read nothing on their own.
-    pure_macros: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
 struct ResolvedPackage {
-    id: String,
     name: String,
     version: String,
-    #[serde(default)]
-    source: Option<String>,
-    manifest_path: PathBuf,
     #[serde(default)]
     targets: Vec<ResolvedTarget>,
 }
@@ -772,7 +731,7 @@ fn query_resolved_crates(
     workspace_root: &Path,
     lockfile: &Path,
     configuration: &Configuration,
-) -> Result<Resolved, Error> {
+) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
     let resolved: ResolvedMetadata = run_cargo_metadata(cargo_bin, rustc_bin, |cmd| {
         cmd.current_dir(workspace_root).arg("--config").arg(format!(
             "resolver.lockfile-path={}",
@@ -798,16 +757,6 @@ fn query_resolved_crates(
         }
     })?;
     let mut crates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    // A macro runs on the host, and for another platform Cargo leaves out what only the host links.
-    let is_host = configuration
-        .target
-        .as_deref()
-        .is_none_or(|target| target.is_empty() || target == HOST);
-    let pure_macros = if is_host {
-        macros::pure(&linkable(&resolved))
-    } else {
-        BTreeSet::new()
-    };
     for pkg in resolved.packages {
         let pkg_key = normalize_crate_name(&pkg.name);
         crates
@@ -824,46 +773,7 @@ fn query_resolved_crates(
             }
         }
     }
-    Ok(Resolved {
-        crates,
-        pure_macros,
-    })
-}
-
-fn linkable(resolved: &ResolvedMetadata) -> BTreeMap<String, macros::Package> {
-    let nodes: HashMap<&str, &ResolvedNode> = resolved
-        .resolve
-        .nodes
-        .iter()
-        .map(|node| (node.id.as_str(), node))
-        .collect();
-    resolved
-        .packages
-        .iter()
-        .filter_map(|package| {
-            let node = nodes.get(package.id.as_str())?;
-            let is_macro = |target: &ResolvedTarget| target.kind.iter().any(|k| k == "proc-macro");
-            let library = package
-                .targets
-                .iter()
-                .find(|target| is_lib(&target.kind) || is_macro(target));
-            let links = node
-                .deps
-                .iter()
-                .filter(|dep| dep.dep_kinds.iter().any(|dep| dep.kind == DepKind::Normal));
-            let linkable = macros::Package {
-                name: package.name.clone(),
-                version: package.version.clone(),
-                source: package.source.clone(),
-                manifest: package.manifest_path.clone(),
-                features: node.features.clone(),
-                is_macro: package.targets.iter().any(is_macro),
-                library: library.map(|target| normalize_crate_name(&target.name)),
-                links: links.map(|dep| dep.pkg.clone()).collect(),
-            };
-            Some((package.id.clone(), linkable))
-        })
-        .collect()
+    Ok(crates)
 }
 
 /// korsai's nightly Cargo may rewrite or create `Cargo.lock` (a newer lockfile

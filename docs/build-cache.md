@@ -93,13 +93,12 @@ was made from:
 - the arguments of rustc, the working directory and the `CARGO_*`, `RUSTC_*` and `OUT_DIR`
   variables
 - the variables that the dep-info lists, and `KORSAI_DRIVER_STAMP` and `KORSAI_MODELS_HASH`
-- the content of each file that the dep-info lists. When the unit calls a procedural macro, also
-  the content of the manifests of the package and the workspace. For a source, and for a file that `include!`, `include_str!` or `include_bytes!` names,
+- the content of each file that the dep-info lists. For a source, and for a file that `include!`, `include_str!` or `include_bytes!` names,
   and for a module that this build leaves out, this is what the compilation read, not what is on
   disk after it.
 - the canonical path of each source, because the facts name a file by it: a link that goes elsewhere
   gives other facts also when the content is the same
-- the crates of the procedural macros that the unit calls
+- the hash of the crate after the expansion of its macros, when the unit calls a procedural macro
 - the identity of each `--extern` file, of each compiled crate that the dep-info lists and of
   each procedural macro that the unit loads: its size, its time and its inode (on Windows, its
   volume and its file index). A dynamic library
@@ -107,7 +106,6 @@ was made from:
 - the paths at which the compilation looked for the file of a module and found none
 - the part of the plan that the driver uses for the unit: its targets, its package and the
   packages of the crates that it loads
-- the time of the last run of the build script, when the package has one
 
 When the record holds, `korsai` puts the outputs back and does not start the driver. A new
 package or target changes the plan, but it does not change the record of the other units.
@@ -120,9 +118,9 @@ variable `CI` is set and `fast` when it is not. Any value counts, also `CI=false
 | | `strict` | `fast` |
 |---|---|---|
 | New metadata of a dependency | Compiles each dependent again | Does not compile a dependent again when the interface of the dependency is the same |
-| Restores a unit that calls a procedural macro | Never | Only when each such macro is reviewed |
-| Restores a unit that calls no procedural macro | When the record holds | When the record holds |
-| What a correct result rests on | The inputs that rustc lists, and the freshness check of Cargo | Also the interface hash and the list of reviewed macros |
+| Restores a unit that calls a procedural macro | When the record holds and the macros give the same code | The same |
+| Restores a unit that calls no procedural macro | When the record holds | The same |
+| What a correct result rests on | The inputs that rustc lists, and the freshness check of Cargo | Also the interface hash |
 
 `strict` gives the findings and the errors of a new run, with the limits of Cargo itself (see
 below). `fast` aims at the same result, but the list of what a body shows to a dependent is written
@@ -134,17 +132,22 @@ unit again, so a strict run uses nothing that a fast run made.
 
 ### Procedural macros
 
-A procedural macro can read a file, a variable or the clock and not tell rustc. A macro is pure only
-when `src/units/macros.rs` lists its package and all packages that it links, each with the exact
-version that a person examined, and Cargo got each one from crates.io. A macro of the workspace, of
-a Git repository or of a patched directory is never pure. The same is true for a macro from a
-directory or a mirror that replaces crates.io in the configuration of Cargo, as `cargo vendor` does. `korsai` does not restore a unit that
-calls another macro. A unit that only loads such a macro, because a crate below calls it, can be
-restored: each call has an expansion in rustc, and the driver reads these.
+A procedural macro can read a file, a variable or the clock and not tell rustc, so a record cannot
+say that a unit is unchanged. For a unit that calls one, `korsai` starts the driver also when the
+record holds. The driver parses the crate and runs its macros, and then compares a hash with the one
+in the record. When the two are the same, it puts the kept outputs back and stops: no type check, no
+borrow check and no extraction of facts. In helix, the part up to this point takes about a fifth of
+the time of a unit.
 
-A new version of a listed package, for example of `syn`, makes the units that call its macros slow
-until the list has it. It does not make a result wrong. With `--target`, no macro is pure, because
-Cargo does not list all that a macro links.
+`src/driver/keys/expansion.rs` makes the hash from the whole HIR with the position and the hygiene of
+each token, the visibility of each item, and the files and variables that the macros declared. It
+does not matter which macro it is, in which version, or where it comes from. A macro whose output
+differs from run to run, because it uses the clock or the order of a `HashMap`, has its units
+compiled each time that Cargo asks for them. Cargo does not ask when only an input changed that the
+macro did not declare: the output of the last run then stays, as it does in `cargo check`.
+
+A unit that only loads a macro, because a crate below calls it, is restored without the driver: each
+call has an expansion in rustc, and the driver reads these.
 
 ### The interface
 
@@ -156,7 +159,8 @@ file is still the same file.
 The hash has the HIR of each item without positions, the attributes, the macros with their text
 and position, and the hash of each loaded crate. It does not have the body of a plain function: a
 function that is not `const`, not `async`, not a member of a `const` trait or `impl`, and that
-defines no opaque type (`impl Trait`). It does not have a plain function at all when the function
+defines no opaque type (`impl Trait`). The attributes inside such a body, for example the one that
+`matches!` writes, are a part of the body. It does not have a plain function at all when the function
 is outside an `impl`, is private to the crate, has no attribute, and no inferred type names it.
 
 The body of a plain function can still change what rustc infers for another item. rustc writes
@@ -177,6 +181,12 @@ such a result into the metadata, and the hash has each one that rustc writes for
 | The deduced attributes of parameters, the exported symbols | Nothing: rustc writes them only for code generation |
 | Positions and private names, in an error message | Nothing, see below |
 
+The driver reads the code that a dependent expands from the file of the macro, and rustc gives it the
+text of a file only while the file is the one that the metadata was made from. So the hash has the
+whole text of each file with a macro that other crates can call. An edit anywhere in such a file, also
+in the body of a plain function, compiles the dependents again. A macro in a file of its own avoids
+this.
+
 An error in a dependent can name a position or a private item of a crate whose metadata is an old
 one. When Cargo fails and such metadata exists, `korsai` removes it and runs Cargo again. The
 first failure after an edit in a base crate is therefore slow.
@@ -190,17 +200,14 @@ KORSAI_SEEDS=0..200 cargo nextest run --locked --run-ignored only many_random_ed
 
 ### Limits
 
-The driver does not see the read of some inputs: the manifests, which only macros read, the files
-that a macro declares, and the compiled crates outside the search path of the unit. A record does not restore the unit when such an
-input was written, or put in its place, after the start of the compilation. If a parent directory of
-a manifest is replaced in this time, `korsai` does not see it. This matters only for a macro that
-reads the manifest, and thus only in the mode `fast`.
+The driver does not see the read of some inputs: the files that a macro declares, and the compiled
+crates outside the search path of the unit. A record does not restore the unit when such an input was
+written, or put in its place, after the start of the compilation.
 
 Windows gives `korsai` no time at which a file got its place: the standard library does not have
 the change time, and a new file can get the creation time of the file that it replaces. Thus on
-Windows a record with such an input never restores the unit. A unit that calls a procedural macro is
-always one of these, so Cargo compiles it again also in the mode `fast`. The other units are
-restored as on Unix. When a file system gives no file index, `korsai` keeps no unit there.
+Windows a record with such an input never restores the unit. The other units are restored as on
+Unix. When a file system gives no file index, `korsai` keeps no unit there.
 
 An edit that keeps the time of a file is not seen, because Cargo does not ask for the unit. With
 incremental compilation and `-Zcache-proc-macros`, rustc itself keeps the output of a derive macro.

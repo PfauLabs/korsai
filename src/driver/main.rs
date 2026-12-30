@@ -103,6 +103,8 @@ struct ExtractCallbacks {
     reads: FileReads,
     /// The unit whose outputs are kept for the next run.
     unit: Option<units::Unit>,
+    /// The hash of the crate after the expansion, when it calls a procedural macro.
+    expansion: Option<String>,
     /// What the analysis told about it; `None` until the analysis succeeds.
     compiled: Option<Compiled>,
 }
@@ -114,6 +116,15 @@ impl Callbacks for ExtractCallbacks {
     }
 
     fn after_expansion(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
+        if let Some(unit) = &self.unit
+            && calls_procedural_macro(tcx)
+        {
+            let expansion = keys::expansion::hash(tcx);
+            if tcx.dcx().has_errors().is_none() && unit.restore(Some(&expansion)) {
+                return Compilation::Stop;
+            }
+            self.expansion = Some(expansion);
+        }
         let paths = FilePathCache::new(&self.root, self.reads.clone());
         if matches!(self.plan, PlanSource::File { .. }) {
             paths.track_edits(tcx);
@@ -186,7 +197,7 @@ impl Callbacks for ExtractCallbacks {
                 .iter()
                 .map(|&krate| tcx.crate_name(krate).to_string())
                 .collect(),
-            macros: called_macros(tcx),
+            expansion: self.expansion.take(),
             libraries: loaded_libraries(tcx),
             reads: self.reads.of_unit(tcx),
             real_paths: self.reads.real_paths(),
@@ -212,18 +223,16 @@ fn loaded_libraries(tcx: TyCtxt<'_>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The crates of the procedural macros that this crate called. rustc loads many more, since a
+/// Whether this crate calls a procedural macro. rustc loads many that it does not call, since a
 /// crate below that called one names it. Each call of a macro has an expansion, also when the
 /// macro gives back nothing.
-fn called_macros(tcx: TyCtxt<'_>) -> BTreeSet<String> {
+fn calls_procedural_macro(tcx: TyCtxt<'_>) -> bool {
     let end = LocalExpnId::fresh_empty();
     (0..end.as_u32())
         .filter_map(|at| LocalExpnId::from_u32(at).expn_data().macro_def_id)
-        .filter(|macro_id| {
+        .any(|macro_id| {
             !macro_id.is_local() && tcx.used_crate_source(macro_id.krate).dylib.is_some()
         })
-        .map(|macro_id| tcx.crate_name(macro_id.krate).to_string())
-        .collect()
 }
 
 impl ExtractCallbacks {
@@ -277,7 +286,7 @@ fn main() -> ExitCode {
     } else {
         units::Unit::new(&inspected_args, started)
     };
-    if unit.as_ref().is_some_and(units::Unit::restore) {
+    if unit.as_ref().is_some_and(|unit| unit.restore(None)) {
         return ExitCode::SUCCESS;
     }
 
@@ -413,6 +422,7 @@ fn load_context(
         copies: Copies::default(),
         left_out_names: BTreeSet::new(),
         unit: None,
+        expansion: None,
         compiled: None,
     }))
 }
@@ -431,6 +441,7 @@ fn discover_context(args: &[String], third_party: Vec<String>) -> Result<Extract
         left_out_names: BTreeSet::new(),
         reads: FileReads::default(),
         unit: None,
+        expansion: None,
         compiled: None,
     })
 }
