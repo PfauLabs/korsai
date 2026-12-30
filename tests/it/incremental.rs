@@ -330,6 +330,52 @@ const SEQUENCES: &[Sequence] = &[
         )]],
     },
     Sequence {
+        name: "a constant that knows its place in a crate named like the standard library",
+        files: &[
+            (
+                "base/Cargo.toml",
+                "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nname = \"core\"\n",
+            ),
+            (
+                "base/src/lib.rs",
+                "#[track_caller]\npub const fn place() -> u32 { std::panic::Location::caller().line() }\npub const LINE: u32 = place();\n",
+            ),
+            (
+                "user/src/lib.rs",
+                "const _: () = assert!(core::LINE == 3);\n",
+            ),
+        ],
+        edits: &[&[(
+            "base/src/lib.rs",
+            "#[track_caller]\npub const fn place() -> u32 { std::panic::Location::caller().line() }\n\npub const LINE: u32 = place();\n",
+        )]],
+    },
+    Sequence {
+        name: "a constant that knows its place from a crate named like the standard library",
+        files: &[
+            (
+                "base/Cargo.toml",
+                "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nname = \"core\"\n",
+            ),
+            (
+                "base/src/lib.rs",
+                "#[track_caller]\npub const fn place() -> u32 { std::panic::Location::caller().line() }\n",
+            ),
+            (
+                "middle/src/lib.rs",
+                "pub const LINE: u32 = core::place();\n",
+            ),
+            (
+                "last/src/lib.rs",
+                "const _: () = assert!(middle::LINE == 1);\n",
+            ),
+        ],
+        edits: &[&[(
+            "middle/src/lib.rs",
+            "\npub const LINE: u32 = core::place();\n",
+        )]],
+    },
+    Sequence {
         name: "an item that a macro with hygiene wrote and then a person",
         files: &[
             (

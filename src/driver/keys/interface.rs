@@ -16,7 +16,7 @@ use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_data_structures::fingerprint::Fingerprint;
 use rustc_data_structures::stable_hash::{StableHash, StableHasher};
 use rustc_hir::def::DefKind;
-use rustc_hir::def_id::{CRATE_DEF_ID, DefId, LOCAL_CRATE, LocalDefId};
+use rustc_hir::def_id::{CRATE_DEF_ID, CrateNum, DefId, LOCAL_CRATE, LocalDefId};
 use rustc_hir::{
     BodyId, HirId, ImplItemKind, Item, ItemKind, ItemLocalId, Node, OpaqueTyOrigin, OwnerId,
     OwnerNode, TraitFn, TraitItem, TraitItemKind,
@@ -27,7 +27,7 @@ use rustc_middle::mir::{Body, TerminatorKind};
 use rustc_middle::ty::{
     self, Ty, TyCtxt, TypeSuperVisitable as _, TypeVisitable as _, TypeVisitor,
 };
-use rustc_span::{Span, sym};
+use rustc_span::Span;
 use rustc_structures::CrateType;
 
 /// `None` when no crate depends on the metadata of this unit: a binary, a test, a proc macro.
@@ -376,11 +376,7 @@ fn tells_place(tcx: TyCtxt<'_>, callee: DefId) -> bool {
     if tcx.trait_of_assoc(callee).is_some() {
         return true;
     }
-    let is_std = matches!(
-        tcx.crate_name(callee.krate),
-        sym::core | sym::alloc | sym::std
-    );
-    if is_std {
+    if is_from_sysroot(tcx, callee.krate) {
         tcx.item_name(callee).as_str().contains("caller")
     } else {
         tcx.codegen_fn_attrs(callee)
@@ -388,6 +384,17 @@ fn tells_place(tcx: TyCtxt<'_>, callee: DefId) -> bool {
             .contains(CodegenFnAttrFlags::TRACK_CALLER)
             || ends_in_tail_call(tcx, callee)
     }
+}
+
+/// Whether `krate` comes with the compiler. Its name does not tell: any package can have the name
+/// `core`.
+fn is_from_sysroot(tcx: TyCtxt<'_>, krate: CrateNum) -> bool {
+    let sysroot = tcx.sess.opts.sysroot.path();
+    krate != LOCAL_CRATE
+        && tcx
+            .used_crate_source(krate)
+            .paths()
+            .all(|path| path.starts_with(sysroot))
 }
 
 /// Whether `callee` can hand over to another function with `become`. That one then has the place of
