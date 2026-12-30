@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -60,7 +60,7 @@ pub struct Tree<'a> {
     pub token: u32,
     base: &'a CodeBase,
     code: &'a Code,
-    habits: Rc<Habits<'a>>,
+    habits: Arc<Habits<'a>>,
     nodes: Vec<Node>,
     /// Where each local is bound.
     binders: FxHashMap<u32, NodeIndex>,
@@ -167,7 +167,7 @@ impl<'a> Tree<'a> {
             token: code.token,
             base,
             code,
-            habits: Rc::default(),
+            habits: Arc::default(),
             nodes,
             binders: FxHashMap::default(),
             used: FxHashSet::default(),
@@ -182,8 +182,8 @@ impl<'a> Tree<'a> {
     }
 
     /// Takes what is known about the functions that the code calls.
-    pub fn learn(&mut self, habits: &Rc<Habits<'a>>) {
-        self.habits = Rc::clone(habits);
+    pub fn learn(&mut self, habits: &Arc<Habits<'a>>) {
+        self.habits = Arc::clone(habits);
     }
 
     /// Whether the function that is called or named there is known to only compute a value.

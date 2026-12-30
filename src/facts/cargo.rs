@@ -12,9 +12,10 @@ use crate::BUG_REPORT_URL;
 use crate::config::Configuration;
 use crate::diagnostic::Error;
 use crate::models::normalize_crate_name;
+use crate::units::{self, DRIVER_VARIABLE};
 use crate::wire::{
     CrateFacts, EditedSources, Role, StableHash, TargetInfo, WIRE_VERSION, WorkspacePlan,
-    edit_variable, facts_file_name,
+    edit_variable, facts_file_name, unit_dir,
 };
 
 /// rustc errors printed for a failed `cargo check`; a workspace missing a
@@ -36,6 +37,7 @@ pub(super) struct CargoCheck<'a> {
     pub(super) plan_hash: String,
     pub(super) models_path: PathBuf,
     pub(super) models_hash: String,
+    pub(super) macros_path: PathBuf,
     pub(super) driver_stamp: String,
     pub(super) lockfile: PathBuf,
     /// Text the driver reads in place of workspace files, and the file that holds it.
@@ -45,16 +47,31 @@ pub(super) struct CargoCheck<'a> {
 }
 
 impl CargoCheck<'_> {
-    /// Runs `cargo check` and reads the facts of exactly the units it reported, so
+    /// Runs `cargo check` and reads the facts files of exactly the units it reported, so
     /// leftovers of an earlier run never stand in for code that no longer compiles.
-    /// When some units failed, the facts of the others come with the failure; fails
+    /// When some units failed, the files of the others come with the failure; fails
     /// when no workspace unit compiled or the standard library is missing.
-    pub(super) fn facts(
+    pub(super) fn compile(
         &self,
         plan: &WorkspacePlan,
         members: &HashMap<String, String>,
-    ) -> Result<Facts, Error> {
-        let build = self.run()?;
+    ) -> Result<Compiled, Error> {
+        let kept = units_dir(&self.target_dir);
+        let drop_outdated = |borrowed| {
+            units::drop_outdated(&kept, &self.workspace_root, borrowed).map_err(|e| {
+                Error::io(
+                    format!("failed to remove stale output in `{}`", kept.display()),
+                    e,
+                )
+            })
+        };
+        drop_outdated(false)?;
+        let mut build = self.run()?;
+        // rustc names places and private items of the crates below in an error. The metadata of
+        // an earlier compilation has the old ones.
+        if !build.success && drop_outdated(true)? {
+            build = self.run()?;
+        }
         let units = build.units(
             plan,
             members,
@@ -63,7 +80,13 @@ impl CargoCheck<'_> {
             self.configuration.target.as_deref(),
         )?;
         if build.success {
-            return Ok(read_facts(units, None));
+            let current = units
+                .iter()
+                .filter_map(|unit| Some(unit_dir(&kept, unit.facts_file.file_name()?.to_str()?)))
+                .collect();
+            units::evict(&kept, &current)
+                .map_err(|e| Error::io(format!("failed to clean `{}`", kept.display()), e))?;
+            return Ok(Compiled::read(units, None));
         }
         if units.is_empty() || build.errors.iter().any(|e| e.missing_std.is_some()) {
             return Err(Error::cargo(build.failure(members, self.configuration)));
@@ -72,7 +95,7 @@ impl CargoCheck<'_> {
             packages: build.failed_packages(),
             errors: build.errors(members),
         };
-        Ok(read_facts(units, Some(failure)))
+        Ok(Compiled::read(units, Some(failure)))
     }
 
     fn command(&self) -> Command {
@@ -128,14 +151,26 @@ impl CargoCheck<'_> {
         // The caller's `RUSTC_WRAPPER` stays: a compile cache keys each unit on the
         // `RUSTC` below, so it can serve the dependency units (docs/build-cache.md).
         cmd.env("RUSTC", &self.rustc_bin)
-            .env("RUSTC_WORKSPACE_WRAPPER", &self.driver_bin)
+            .env("RUSTC_WORKSPACE_WRAPPER", self.wrapper())
+            .env(DRIVER_VARIABLE, &self.driver_bin)
             .env("KORSAI_PLAN", &self.plan_path)
             .env("KORSAI_PLAN_HASH", &self.plan_hash)
             .env("KORSAI_MODELS", &self.models_path)
             .env("KORSAI_MODELS_HASH", &self.models_hash)
+            .env(units::macros::VARIABLE, &self.macros_path)
             .env("KORSAI_DRIVER_STAMP", &self.driver_stamp)
             .env("KORSAI_RUNTIME_SYSROOT", &self.sysroot)
             .env("CARGO_TERM_COLOR", "never");
+        if configuration.reuse.is_strict() {
+            cmd.env(units::STRICT_VARIABLE, "1");
+        } else {
+            cmd.env_remove(units::STRICT_VARIABLE);
+        }
+        if self.edits.is_empty() && !configuration.temporary {
+            cmd.env("KORSAI_UNITS", units_dir(&self.target_dir));
+        } else {
+            cmd.env_remove("KORSAI_UNITS");
+        }
         if !self.edits.is_empty() {
             cmd.env("KORSAI_EDITS", &self.edits_path);
             for (file, text) in self.edits.iter() {
@@ -157,6 +192,18 @@ impl CargoCheck<'_> {
             cmd.env("CARGO_INCREMENTAL", "0");
         }
         cmd
+    }
+
+    /// The `korsai` beside the driver, which starts the driver only for a unit that changed.
+    fn wrapper(&self) -> PathBuf {
+        let korsai = self
+            .driver_bin
+            .with_file_name(format!("korsai{}", std::env::consts::EXE_SUFFIX));
+        if korsai.is_file() {
+            korsai
+        } else {
+            self.driver_bin.clone()
+        }
     }
 
     fn run(&self) -> Result<Build, Error> {
@@ -182,7 +229,12 @@ impl CargoCheck<'_> {
         if let Some(stdout) = child.stdout.take() {
             for line in BufReader::new(stdout).lines() {
                 match line {
-                    Ok(line) => build.record(&line, &mut progress),
+                    Ok(line) => {
+                        build.record(&line, &mut progress);
+                        if build.finished {
+                            break;
+                        }
+                    }
                     Err(error) => {
                         read_error = Some(error);
                         break;
@@ -191,6 +243,14 @@ impl CargoCheck<'_> {
             }
         }
         progress.finish();
+        if build.finished && read_error.is_none() {
+            // Every unit is compiled and recorded. What Cargo does next, writing a `.d` file for
+            // each target, reads the dep-info of all the units below each of them, which takes
+            // seconds in a large workspace, and nothing reads those files.
+            child
+                .kill()
+                .map_err(|e| Error::io("failed to stop cargo check", e))?;
+        }
         let status = child
             .wait()
             .map_err(|e| Error::io("failed to wait for cargo check", e))?;
@@ -201,7 +261,7 @@ impl CargoCheck<'_> {
         if let Some(error) = read_error {
             return Err(Error::io("failed to read cargo output", error));
         }
-        build.success = status.success();
+        build.success = build.finished || status.success();
         Ok(build)
     }
 }
@@ -218,6 +278,8 @@ struct CargoMessage {
     #[serde(default)]
     filenames: Vec<PathBuf>,
     message: Option<RustcDiagnostic>,
+    #[serde(default)]
+    success: bool,
 }
 
 #[derive(Deserialize)]
@@ -266,6 +328,8 @@ struct CompileError {
 #[derive(Default)]
 struct Build {
     success: bool,
+    /// Cargo said that it compiled everything.
+    finished: bool,
     artifacts: Vec<Artifact>,
     errors: Vec<CompileError>,
     stderr: String,
@@ -311,6 +375,7 @@ impl Build {
                     missing_std,
                 });
             }
+            "build-finished" => self.finished = message.success,
             _ => {}
         }
     }
@@ -519,9 +584,20 @@ pub(super) struct Unit {
 }
 
 impl Unit {
-    /// Removes the unit's outputs, which makes Cargo compile it (and so run
-    /// the driver) again on the next `cargo check`.
+    /// Removes the unit's outputs, also those that the driver keeps, which makes Cargo compile
+    /// it (and so extract the facts) again on the next `cargo check`.
     pub(super) fn invalidate(&self, target_dir: &Path) -> Result<(), Error> {
+        if let Some(facts) = self.facts_file.file_name().and_then(|name| name.to_str()) {
+            let kept = unit_dir(&units_dir(target_dir), facts);
+            if kept.is_dir() {
+                fs::remove_dir_all(&kept).map_err(|e| {
+                    Error::io(
+                        format!("failed to remove stale output `{}`", kept.display()),
+                        e,
+                    )
+                })?;
+            }
+        }
         for file in &self.filenames {
             if !file.starts_with(target_dir) || !file.is_file() {
                 continue;
@@ -535,6 +611,10 @@ impl Unit {
         }
         Ok(())
     }
+}
+
+fn units_dir(target_dir: &Path) -> PathBuf {
+    target_dir.join("units")
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -593,7 +673,67 @@ fn facts_file(crate_name: &str, artifact: &Path) -> Option<PathBuf> {
     Some(out_dir.join(facts_file_name(crate_name, extra)))
 }
 
-pub(super) struct Facts {
+/// The compiled units, each with the content of its facts file and the hash of it. A file that
+/// is not there has no content.
+pub(super) struct Compiled {
+    units: Vec<(Unit, Vec<u8>, u64)>,
+    /// Set when `cargo check` failed for some units: the facts are of the others.
+    failure: Option<BuildFailure>,
+}
+
+impl Compiled {
+    fn read(units: Vec<Unit>, failure: Option<BuildFailure>) -> Self {
+        let contents = crate::parallel_map(&units, |unit| {
+            // korsai-ignore[silent-error]: a unit whose facts cannot be read is stale, and compiled again
+            let bytes = fs::read(&unit.facts_file).unwrap_or_default();
+            let hash = StableHash::new().field(&bytes).finish();
+            (bytes, hash)
+        });
+        Self {
+            units: units
+                .into_iter()
+                .zip(contents)
+                .map(|(unit, (bytes, hash))| (unit, bytes, hash))
+                .collect(),
+            failure,
+        }
+    }
+
+    /// Hashes which units there are and all their facts; `None` when some did not compile.
+    pub(super) fn hash(&self) -> Option<StableHash> {
+        if self.failure.is_some() {
+            return None;
+        }
+        let mut whole = StableHash::new();
+        for (unit, _, hash) in &self.units {
+            whole = whole
+                .field(unit.package.as_bytes())
+                .field(unit.target_src.as_bytes())
+                .field(&[u8::from(unit.test)])
+                .field(&hash.to_le_bytes());
+        }
+        Some(whole)
+    }
+
+    pub(super) fn parse(self) -> ParsedFacts {
+        let loaded = crate::parallel_map(&self.units, |(unit, bytes, _)| parse_facts(unit, bytes));
+        let mut crates = Vec::new();
+        let mut stale = Vec::new();
+        for ((unit, ..), maybe_facts) in self.units.into_iter().zip(loaded) {
+            match maybe_facts {
+                Some(crate_facts) => crates.push(crate_facts),
+                None => stale.push(unit),
+            }
+        }
+        ParsedFacts {
+            crates,
+            stale,
+            failure: self.failure,
+        }
+    }
+}
+
+pub(super) struct ParsedFacts {
     pub(super) crates: Vec<CrateFacts>,
     pub(super) stale: Vec<Unit>,
     /// Set when `cargo check` failed for some units: the facts are of the others.
@@ -609,29 +749,11 @@ pub struct BuildFailure {
     pub errors: String,
 }
 
-fn read_facts(units: Vec<Unit>, failure: Option<BuildFailure>) -> Facts {
-    let loaded = crate::parallel_map(&units, read_unit_facts);
-    let mut crates = Vec::new();
-    let mut stale = Vec::new();
-    for (unit, maybe_facts) in units.into_iter().zip(loaded) {
-        match maybe_facts {
-            Some(crate_facts) => crates.push(crate_facts),
-            None => stale.push(unit),
-        }
-    }
-    Facts {
-        crates,
-        stale,
-        failure,
-    }
-}
-
-/// Reads a unit's facts, or `None` when they are missing, unreadable, from
+/// Parses a unit's facts, or `None` when they are missing, unreadable, from
 /// another wire version or about another target: Cargo considered the unit
 /// fresh, but korsai has nothing it can trust for it.
-fn read_unit_facts(unit: &Unit) -> Option<CrateFacts> {
-    let bytes = fs::read(&unit.facts_file).ok()?;
-    let facts: CrateFacts = serde_json::from_slice(&bytes).ok()?;
+fn parse_facts(unit: &Unit, bytes: &[u8]) -> Option<CrateFacts> {
+    let facts: CrateFacts = serde_json::from_slice(bytes).ok()?;
     (facts.wire_version == WIRE_VERSION
         && facts.package == unit.package
         && facts.target_src == unit.target_src
@@ -974,6 +1096,7 @@ mod tests {
             target_dir: PathBuf::from("/ws/target/korsai"),
             plan_path: PathBuf::from("/ws/target/korsai/plan.json"),
             plan_hash: String::new(),
+            macros_path: PathBuf::new(),
             models_path: PathBuf::from("/ws/target/korsai/models.json"),
             models_hash: String::new(),
             driver_stamp: String::new(),

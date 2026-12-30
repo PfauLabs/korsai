@@ -234,6 +234,7 @@ korsai check . --since origin/main
 korsai check . --format json
 korsai check . --format sarif > korsai.sarif
 korsai check . --color always   # auto (default), always, never
+korsai check . --reuse strict   # auto (default: strict when CI is set), fast, strict
 korsai check . --facts-manifest out/korsai-manifest.json
 ```
 

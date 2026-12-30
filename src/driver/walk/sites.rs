@@ -71,7 +71,7 @@ impl<'tcx> Sites<'tcx> {
         let rel = self.paths.rel_path(&loc.file)?;
         if !self.known.contains(&rel) {
             let abs = self.paths.abs_path(&loc.file)?;
-            let (lines, generated) = self.paths.stats(&abs);
+            let (lines, generated) = self.paths.stats_of(&loc.file, &abs);
             self.known.insert(rel.clone());
             self.included.push(RawFile {
                 path: rel.clone(),

@@ -19,7 +19,7 @@ mod unify;
 mod wording;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::report::{bare_name, handwritten, item_display, leaf_name};
 use super::{Diagnostic, Lint};
@@ -59,7 +59,7 @@ fn trees(program: &Program) -> Vec<Tree<'_>> {
         .iter()
         .filter(|tree| !is_default(program, tree.item))
         .collect();
-    let habits = Rc::new(order::habits(&sure));
+    let habits = Arc::new(order::habits(&sure));
     trees.retain(|tree| {
         program
             .item(tree.item)
@@ -403,17 +403,21 @@ fn search<'t, 'a>(
             .all(|tree| !emptied.contains(tree) && !represented.contains(tree))
     };
     pairs.retain(is_left);
-    let mut runs = Vec::new();
+    let mut compared = Vec::new();
     for (a, b) in pairs {
         if let Some((host, helper, repeat)) = apart.remove(&(a, b)) {
             let hosts = hosts.entry((helper, Reach::Apart)).or_default();
             hosts.push((host, repeat));
         } else {
-            runs.extend(blocks::find(a, b));
+            compared.push((a, b));
         }
     }
     large.retain(|pair| is_left(pair) && may_share(program, pair.0, pair.1));
-    runs.extend(large.iter().flat_map(|&(a, b)| blocks::find(a, b)));
+    compared.extend(&large);
+    let runs = crate::parallel_map(&compared, |&(a, b)| blocks::find(a, b))
+        .into_iter()
+        .flatten()
+        .collect();
     let mut blocks = blocks::cluster(runs, &together);
     blocks.retain(|cluster| {
         let mut functions: Vec<ItemId> =

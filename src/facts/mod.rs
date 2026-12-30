@@ -23,7 +23,7 @@ use models::schema::ModelsConfig;
 pub use crate::wire::TargetKind;
 pub use cargo::BuildFailure;
 pub use code::{Code, CodeBase};
-pub use load::{TARGET_DIR, WorkspaceMember};
+pub use load::{TARGET_DIR, WorkspaceMember, file_stamp};
 pub use program::{
     BlockingCall, BoolArg, BoolArgVia, BoundKind, BoundSite, Callee, ClockContextKind, ClockUse,
     CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, ForcedClone, Forwarder, Gate,
@@ -90,21 +90,67 @@ pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
     }
 }
 
-/// Compiles the workspace, with `edits` in place of the files they name (or loads pre-extracted
-/// facts), and merges the facts. Comes with the failure
-/// when some packages did not compile: the program then holds the facts of the others.
-pub fn analyze(
+/// A compiled workspace whose facts are not parsed yet.
+pub struct CompiledWorkspace<'a> {
+    kind: CompiledKind<'a>,
+}
+
+enum CompiledKind<'a> {
+    Cargo(Box<load::CompiledCargo<'a>>),
+    Manifest(Box<manifest::ManifestLocated>),
+}
+
+/// The facts of a workspace, merged.
+pub struct Analysis {
+    pub program: Program,
+    /// Set when some packages did not compile: the program holds the facts of the others.
+    pub failure: Option<BuildFailure>,
+    /// The hash of all that `program` is made from, when that is the whole workspace.
+    pub input: Option<u64>,
+}
+
+/// Compiles the workspace, with `edits` in place of the files they name, unless its facts come
+/// from a manifest.
+pub fn compile<'a>(
     located: Located,
-    configuration: &Configuration,
+    configuration: &'a Configuration,
     models: &ModelsConfig,
-    edits: &EditedSources,
-) -> Result<(Program, Option<BuildFailure>), Error> {
-    let loaded = match located.kind {
-        LocatedKind::Cargo(cargo) => load::load(cargo, configuration, models, edits)?,
-        LocatedKind::Manifest(manifest) => manifest::load(manifest)?,
+    edits: &'a EditedSources,
+) -> Result<CompiledWorkspace<'a>, Error> {
+    let kind = match located.kind {
+        LocatedKind::Cargo(cargo) => CompiledKind::Cargo(Box::new(load::compile(
+            cargo,
+            configuration,
+            models,
+            edits,
+        )?)),
+        LocatedKind::Manifest(manifest) => CompiledKind::Manifest(Box::new(manifest)),
     };
-    let program = merge::merge(loaded.crates, &loaded.packages);
-    Ok((program, loaded.failure))
+    Ok(CompiledWorkspace { kind })
+}
+
+impl CompiledWorkspace<'_> {
+    /// The hash of all that the rules get to see; `None` when that is not the whole workspace or
+    /// not known before the facts are parsed.
+    pub fn input(&self) -> Option<u64> {
+        match &self.kind {
+            CompiledKind::Cargo(cargo) => cargo.input(),
+            CompiledKind::Manifest(_) => None,
+        }
+    }
+
+    /// Parses and merges the facts.
+    pub fn analyze(self) -> Result<Analysis, Error> {
+        let (loaded, input) = match self.kind {
+            CompiledKind::Cargo(cargo) => cargo.load()?,
+            CompiledKind::Manifest(manifest) => (manifest::load(*manifest)?, None),
+        };
+        Ok(Analysis {
+            program: merge::merge(loaded.crates, &loaded.packages),
+            failure: loaded.failure,
+            input,
+        })
+    }
 }
 
 pub fn setup(target: Option<&str>) -> Result<(), Error> {

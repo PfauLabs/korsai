@@ -349,6 +349,12 @@ impl Settings {
         &self.options
     }
 
+    /// Every setting that the rules read, as text that is equal only for equal settings.
+    #[must_use]
+    pub fn judged_by(&self) -> String {
+        format!("{:?}", (&self.selected, &self.options, &self.generated))
+    }
+
     #[must_use]
     pub fn models(&self) -> &ModelsConfig {
         &self.models

@@ -101,7 +101,10 @@ impl Rule {
 macro_rules! rules {
     ($($lint:ident => $name:literal, $profile:ident, $category:ident, $summary:literal, $help:literal;)*) => {
         /// A korsai rule. Variant order is the report order of the JSON output.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
+            serde::Serialize, serde::Deserialize,
+        )]
         pub enum Lint {
             $($lint),*
         }

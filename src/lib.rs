@@ -1,7 +1,9 @@
-mod baseline;
+#![cfg_attr(windows, feature(windows_by_handle))]
+
 mod config;
 mod diagnostic;
 mod facts;
+mod findings;
 mod fix;
 mod graph;
 mod lints;
@@ -9,18 +11,19 @@ mod output;
 mod rules;
 mod settings;
 pub mod source;
-mod suppress;
+pub mod units;
 pub mod wire;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use baseline::{Fingerprint, fingerprint};
-use facts::{Base, Located, WorkspaceMember};
+use facts::{Analysis, Base, BuildFailure, Located, Program, WorkspaceMember};
+use findings::baseline::{self, Fingerprint, fingerprint};
+use findings::{Findings, Kept, suppress};
 use settings::Settings;
 use wire::EditedSources;
 
-pub use config::{Color, Configuration, Fixing, Format, Request, USAGE, parse};
+pub use config::{Color, Configuration, Fixing, Format, Request, Reuse, USAGE, parse};
 pub use diagnostic::{Change, Diagnostic, Edit, Error, Lint, Location, Note};
 pub use facts::models;
 pub use fix::{Fixed, fix, render as render_fixed};
@@ -205,69 +208,48 @@ fn check_located(
         Some(path) => baseline::read(path)?,
         None => BTreeSet::new(),
     };
-    let (mut program, failure) = facts::analyze(located, configuration, settings.models(), edits)?;
-    for file in &mut program.files {
-        if settings.generated(&file.path) {
-            file.generated = true;
-        }
-    }
-    // Without the facts of the packages that did not compile, only the rules that judge the
-    // code where it is written can tell; nothing may be recorded or fixed from a part.
-    let (selected, partial) = match failure {
-        None => (settings.selected().clone(), None),
-        Some(failure) if configuration.write_baseline.is_some() => {
-            return Err(Error::cargo(format!(
-                "cargo check failed, so korsai cannot record a baseline:\n{}",
-                failure.errors
-            )));
-        }
-        Some(failure) => {
-            let (kept, skipped): (BTreeSet<Lint>, BTreeSet<Lint>) = settings
-                .selected()
-                .iter()
-                .partition(|lint| lint.holds_on_partial_facts());
-            let partial = Partial {
-                failed: failure.packages,
-                skipped: skipped.into_iter().collect(),
-                errors: failure.errors,
-            };
-            (kept, Some(partial))
-        }
-    };
-    let file_packages: std::collections::BTreeMap<String, String> = program
-        .files
-        .iter()
-        .filter_map(|file| {
-            let pkg_id = program.tree.package_of(file.module)?;
-            let pkg_name = &program.tree.node(pkg_id)?.name;
-            Some((file.path.clone(), models::normalize_crate_name(pkg_name)))
-        })
-        .collect();
-    let mut diagnostics = lints::check(&program, &selected, settings.options());
+    let kept = Kept::new(&root, settings);
+    let compiled = facts::compile(located, configuration, settings.models(), edits)?;
+    let (findings, selected, partial) =
+        if let Some(findings) = compiled.input().and_then(|input| kept.find(input)) {
+            (findings, settings.selected().clone(), None)
+        } else {
+            let Analysis {
+                program,
+                failure,
+                input,
+            } = compiled.analyze()?;
+            let (selected, partial) = select(settings, configuration, failure)?;
+            let findings = judge(program, &selected, settings);
+            if let Some(input) = input {
+                kept.keep(input, &findings);
+            }
+            (findings, selected, partial)
+        };
+    let Findings {
+        mut diagnostics,
+        files: packages,
+    } = findings;
+    let package_of = |file: &str| packages.get(file).and_then(Option::as_deref);
     diagnostics.retain(|diagnostic| {
         selected.contains(&diagnostic.lint)
             && !diagnostic.location.as_ref().is_some_and(|location| {
-                let pkg = file_packages.get(&location.file).map(String::as_str);
+                let pkg = package_of(&location.file);
                 settings.out_of_scope(&location.file, pkg)
                     || settings.rule_excluded(diagnostic.lint, &location.file, pkg)
             })
     });
-    let files: BTreeSet<String> = program
-        .files
+    let files: BTreeSet<String> = packages
         .iter()
-        .filter(|file| {
-            let pkg = file_packages.get(&file.path).map(String::as_str);
-            !settings.out_of_scope(&file.path, pkg)
-        })
-        .map(|file| file.path.clone())
+        .filter(|(file, package)| !settings.out_of_scope(file, package.as_deref()))
+        .map(|(file, _)| file.clone())
         .collect();
     let outcome = suppress::apply(
         &root,
         edits,
         &files,
         |file, lint| {
-            let pkg = file_packages.get(file).map(String::as_str);
-            selected.contains(&lint) && !settings.rule_excluded(lint, file, pkg)
+            selected.contains(&lint) && !settings.rule_excluded(lint, file, package_of(file))
         },
         diagnostics,
     );
@@ -291,6 +273,45 @@ fn check_located(
         neighbours,
         partial,
     })
+}
+
+/// The rules to run, and what is left out when some packages did not compile.
+fn select(
+    settings: &Settings,
+    configuration: &Configuration,
+    failure: Option<BuildFailure>,
+) -> Result<(BTreeSet<Lint>, Option<Partial>), Error> {
+    // Without the facts of the packages that did not compile, only the rules that judge the
+    // code where it is written can tell; nothing may be recorded or fixed from a part.
+    match failure {
+        None => Ok((settings.selected().clone(), None)),
+        Some(failure) if configuration.write_baseline.is_some() => Err(Error::cargo(format!(
+            "cargo check failed, so korsai cannot record a baseline:\n{}",
+            failure.errors
+        ))),
+        Some(failure) => {
+            let (kept, skipped): (BTreeSet<Lint>, BTreeSet<Lint>) = settings
+                .selected()
+                .iter()
+                .partition(|lint| lint.holds_on_partial_facts());
+            let partial = Partial {
+                failed: failure.packages,
+                skipped: skipped.into_iter().collect(),
+                errors: failure.errors,
+            };
+            Ok((kept, Some(partial)))
+        }
+    }
+}
+
+fn judge(mut program: Program, selected: &BTreeSet<Lint>, settings: &Settings) -> Findings {
+    for file in &mut program.files {
+        if settings.generated(&file.path) {
+            file.generated = true;
+        }
+    }
+    let diagnostics = lints::check(&program, selected, settings.options());
+    Findings::new(&program, diagnostics)
 }
 
 /// Ensures the pinned nightly toolchain is installed via `rustup`

@@ -5,7 +5,7 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use super::cargo::{BuildFailure, CargoCheck, toml_string};
+use super::cargo::{BuildFailure, CargoCheck, Compiled, toml_string};
 use super::neighbours::{self, Neighbours};
 use super::toolchain::{HOST, cargo_path, find_driver, resolve_sysroot, tool_path};
 use crate::BUG_REPORT_URL;
@@ -13,6 +13,7 @@ use crate::config::Configuration;
 use crate::diagnostic::Error;
 use crate::models::normalize_crate_name;
 use crate::models::schema::ModelsConfig;
+use crate::units::macros;
 use crate::wire::{
     CrateFacts, EditedSources, PackageInfo, Role, StableHash, TargetInfo, TargetKind, WorkspacePlan,
 };
@@ -87,7 +88,7 @@ pub(super) struct LoadedWorkspace {
     pub(super) packages: WorkspacePackages,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct WorkspacePackages {
     pub(super) publishable_packages: BTreeSet<String>,
     /// Publishable libraries that a registry would accept: `publish` names a registry, or the
@@ -206,12 +207,12 @@ pub(super) fn locate(configuration: &Configuration) -> Result<CargoLocated, Erro
     })
 }
 
-pub(super) fn load(
+pub(super) fn compile<'a>(
     located: CargoLocated,
-    configuration: &Configuration,
+    configuration: &'a Configuration,
     models_config: &ModelsConfig,
-    edits: &EditedSources,
-) -> Result<LoadedWorkspace, Error> {
+    edits: &'a EditedSources,
+) -> Result<CompiledCargo<'a>, Error> {
     let CargoLocated {
         sysroot,
         cargo_bin,
@@ -249,14 +250,16 @@ pub(super) fn load(
     let plan_bytes = write_json(&plan_path, &plan, "workspace plan")?;
 
     let lockfile = seed_lockfile(&workspace_root, &target_dir)?;
-    let resolved_crates = query_resolved_crates(
+    let resolved = query_resolved_crates(
         &cargo_bin,
         &rustc_bin,
         &workspace_root,
         &lockfile,
         configuration,
     )?;
-    let active_models = crate::models::resolve(&resolved_crates, models_config)?;
+    let active_models = crate::models::resolve(&resolved.crates, models_config)?;
+    let macros_path = target_dir.join("macros.json");
+    write_json(&macros_path, &resolved.pure_macros, "procedural macros")?;
     let models_path = target_dir.join("models.json");
     let models_bytes = write_json(&models_path, &active_models, "crate models")?;
 
@@ -275,8 +278,9 @@ pub(super) fn load(
         lockfile,
         plan_hash: format!("{:016x}", hash_bytes(&plan_bytes)),
         models_path,
+        macros_path,
         models_hash: format!("{:016x}", hash_bytes(&models_bytes)),
-        driver_stamp: driver_stamp(&driver_bin),
+        driver_stamp: driver_stamp(&driver_bin, configuration.reuse.is_strict()),
         sysroot,
         cargo_bin,
         rustc_bin,
@@ -289,36 +293,77 @@ pub(super) fn load(
         configuration,
     };
 
-    let mut found = check.facts(&plan, &members)?;
-    if !found.stale.is_empty() {
-        // A fresh unit without valid facts (deleted facts dir, facts from another
-        // wire version): drop its outputs so Cargo runs the driver on it again.
-        for unit in &found.stale {
-            unit.invalidate(&check.target_dir)?;
+    let packages = WorkspacePackages {
+        publishable_packages,
+        registry_packages,
+        dev_only_packages,
+        build_only_packages,
+        has_binary_target,
+        uncompiled_bin_packages: BTreeSet::new(),
+        dependencies,
+    };
+    let compiled = check.compile(&plan, &members)?;
+    Ok(CompiledCargo {
+        check,
+        plan,
+        members,
+        packages,
+        feature_gated_bins,
+        compiled,
+    })
+}
+
+/// A workspace that Cargo compiled, with what it takes to compile a part of it again.
+pub(super) struct CompiledCargo<'a> {
+    check: CargoCheck<'a>,
+    plan: WorkspacePlan,
+    members: HashMap<String, String>,
+    /// Without the binaries that did not compile, which follow from the facts.
+    packages: WorkspacePackages,
+    feature_gated_bins: Vec<(String, String)>,
+    compiled: Compiled,
+}
+
+impl CompiledCargo<'_> {
+    /// Hashes the facts and the packages; `None` when some units did not compile.
+    pub(super) fn input(&self) -> Option<u64> {
+        let packages = format!("{:?} {:?}", self.packages, self.feature_gated_bins);
+        self.compiled
+            .hash()
+            .map(|hash| hash.field(packages.as_bytes()).finish())
+    }
+
+    /// Parses the facts, and gives them with the hash of the input that they are of.
+    pub(super) fn load(mut self) -> Result<(LoadedWorkspace, Option<u64>), Error> {
+        let mut input = self.input();
+        let mut found = self.compiled.parse();
+        if !found.stale.is_empty() {
+            // A fresh unit without valid facts (deleted facts dir, facts from another
+            // wire version): drop its outputs so Cargo runs the driver on it again.
+            for unit in &found.stale {
+                unit.invalidate(&self.check.target_dir)?;
+            }
+            self.compiled = self.check.compile(&self.plan, &self.members)?;
+            input = self.input();
+            found = self.compiled.parse();
         }
-        found = check.facts(&plan, &members)?;
         if let Some(unit) = found.stale.first() {
             return Err(Error::cargo(format!(
                 "korsai-driver wrote no valid facts for `{}` ({}); please report this at {BUG_REPORT_URL}",
                 unit.crate_name, unit.target_src
             )));
         }
+        self.packages.uncompiled_bin_packages =
+            uncompiled_bin_packages(self.feature_gated_bins, &found.crates);
+        Ok((
+            LoadedWorkspace {
+                crates: found.crates,
+                failure: found.failure,
+                packages: self.packages,
+            },
+            input,
+        ))
     }
-    let uncompiled_bin_packages = uncompiled_bin_packages(feature_gated_bins, &found.crates);
-
-    Ok(LoadedWorkspace {
-        crates: found.crates,
-        failure: found.failure,
-        packages: WorkspacePackages {
-            publishable_packages,
-            registry_packages,
-            dev_only_packages,
-            build_only_packages,
-            has_binary_target,
-            uncompiled_bin_packages,
-            dependencies,
-        },
-    })
 }
 
 /// Writes `value` for the driver to read, and returns the bytes.
@@ -602,17 +647,28 @@ fn manifest_dir(pkg: &MetaPackage, workspace_root: &Path) -> Result<PathBuf, Err
         .map_or_else(|| Ok(workspace_root.to_path_buf()), canonical)
 }
 
-fn driver_stamp(driver_bin: &Path) -> String {
-    let Ok(meta) = fs::metadata(driver_bin) else {
-        return env!("CARGO_PKG_VERSION").to_owned();
-    };
+/// Differs between the two modes, so that Cargo compiles each unit of the workspace again after a
+/// change of the mode: a strict run uses nothing that a fast one made.
+fn driver_stamp(driver_bin: &Path, is_strict: bool) -> String {
+    let stamp = file_stamp(driver_bin).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    if is_strict {
+        format!("{stamp}-strict")
+    } else {
+        stamp
+    }
+}
+
+/// Tells one build of an executable of korsai from another; `None` when it cannot be read.
+#[must_use]
+pub fn file_stamp(executable: &Path) -> Option<String> {
+    let meta = fs::metadata(executable).ok()?;
     let len = meta.len();
     let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    format!("{}-{len}-{mtime}", env!("CARGO_PKG_VERSION"))
+    Some(format!("{}-{len}-{mtime}", env!("CARGO_PKG_VERSION")))
 }
 
 fn run_cargo_metadata<T: serde::de::DeserializeOwned>(
@@ -654,12 +710,49 @@ fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Met
 #[derive(Deserialize)]
 struct ResolvedMetadata {
     packages: Vec<ResolvedPackage>,
+    resolve: Resolve,
+}
+
+#[derive(Default, Deserialize)]
+struct Resolve {
+    nodes: Vec<ResolvedNode>,
+}
+
+#[derive(Deserialize)]
+struct ResolvedNode {
+    id: String,
+    features: BTreeSet<String>,
+    deps: Vec<ResolvedDep>,
+}
+
+#[derive(Deserialize)]
+struct ResolvedDep {
+    pkg: String,
+    dep_kinds: Vec<ResolvedDepKind>,
+}
+
+#[derive(Deserialize)]
+struct ResolvedDepKind {
+    #[serde(default, deserialize_with = "deserialize_dep_kind")]
+    kind: DepKind,
+}
+
+/// What Cargo resolved for the whole workspace.
+struct Resolved {
+    /// The versions of each package and library, by crate name.
+    crates: BTreeMap<String, BTreeSet<String>>,
+    /// The procedural macros that read nothing on their own.
+    pure_macros: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
 struct ResolvedPackage {
+    id: String,
     name: String,
     version: String,
+    #[serde(default)]
+    source: Option<String>,
+    manifest_path: PathBuf,
     #[serde(default)]
     targets: Vec<ResolvedTarget>,
 }
@@ -679,7 +772,7 @@ fn query_resolved_crates(
     workspace_root: &Path,
     lockfile: &Path,
     configuration: &Configuration,
-) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
+) -> Result<Resolved, Error> {
     let resolved: ResolvedMetadata = run_cargo_metadata(cargo_bin, rustc_bin, |cmd| {
         cmd.current_dir(workspace_root).arg("--config").arg(format!(
             "resolver.lockfile-path={}",
@@ -705,6 +798,16 @@ fn query_resolved_crates(
         }
     })?;
     let mut crates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // A macro runs on the host, and for another platform Cargo leaves out what only the host links.
+    let is_host = configuration
+        .target
+        .as_deref()
+        .is_none_or(|target| target.is_empty() || target == HOST);
+    let pure_macros = if is_host {
+        macros::pure(&linkable(&resolved))
+    } else {
+        BTreeSet::new()
+    };
     for pkg in resolved.packages {
         let pkg_key = normalize_crate_name(&pkg.name);
         crates
@@ -721,7 +824,46 @@ fn query_resolved_crates(
             }
         }
     }
-    Ok(crates)
+    Ok(Resolved {
+        crates,
+        pure_macros,
+    })
+}
+
+fn linkable(resolved: &ResolvedMetadata) -> BTreeMap<String, macros::Package> {
+    let nodes: HashMap<&str, &ResolvedNode> = resolved
+        .resolve
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    resolved
+        .packages
+        .iter()
+        .filter_map(|package| {
+            let node = nodes.get(package.id.as_str())?;
+            let is_macro = |target: &ResolvedTarget| target.kind.iter().any(|k| k == "proc-macro");
+            let library = package
+                .targets
+                .iter()
+                .find(|target| is_lib(&target.kind) || is_macro(target));
+            let links = node
+                .deps
+                .iter()
+                .filter(|dep| dep.dep_kinds.iter().any(|dep| dep.kind == DepKind::Normal));
+            let linkable = macros::Package {
+                name: package.name.clone(),
+                version: package.version.clone(),
+                source: package.source.clone(),
+                manifest: package.manifest_path.clone(),
+                features: node.features.clone(),
+                is_macro: package.targets.iter().any(is_macro),
+                library: library.map(|target| normalize_crate_name(&target.name)),
+                links: links.map(|dep| dep.pkg.clone()).collect(),
+            };
+            Some((package.id.clone(), linkable))
+        })
+        .collect()
 }
 
 /// korsai's nightly Cargo may rewrite or create `Cargo.lock` (a newer lockfile

@@ -44,9 +44,15 @@ pub fn names(tcx: TyCtxt<'_>, paths: &FilePathCache) -> BTreeSet<NameUse> {
             ));
             let read = |path: &Path| -> Result<String, Infallible> {
                 paths.track_unloaded(tcx, path);
-                Ok(paths.text(path).unwrap_or_default().into_owned())
+                Ok(paths.text(path).unwrap_or_default())
             };
-            let Ok(files) = module_files((&path, text), &region.modules, TestModules::Skip, read);
+            let Ok(files) = module_files(
+                (&path, text),
+                &region.modules,
+                TestModules::Skip,
+                |path| paths.is_file(tcx, path),
+                read,
+            );
             for (_, text) in files {
                 names.extend(production_names(&text));
             }

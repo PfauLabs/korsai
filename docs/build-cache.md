@@ -46,9 +46,11 @@ An earlier version set `RUSTC_WRAPPER` to the empty string. The commit that adde
 gives no reason. Cargo starts the wrapper with the full path of the rustc of korsai, so a
 wrapper that keys on its compiler stays correct.
 
-`RUSTC_WORKSPACE_WRAPPER` stays `korsai-driver`. A wrapper above it sees the call
-`<wrapper> korsai-driver rustc ...` for a workspace member. A cache that does not know
-the driver must pass this call through uncached.
+`RUSTC_WORKSPACE_WRAPPER` is the `korsai` beside `korsai-driver`. It answers a unit from the
+unit cache (see below), or it runs the driver that `KORSAI_UNIT_DRIVER` names. The start of the
+driver loads the compiler, and the start of `korsai` does not. A wrapper above it sees the call
+`<wrapper> korsai rustc ...` for a workspace member. A cache that does not know `korsai` must
+pass this call through uncached. When no `korsai` is beside the driver, the driver is the wrapper.
 
 ## The member units are the same in each checkout
 
@@ -76,6 +78,153 @@ worktrees when it knows these facts:
   identifies the text for one file. The dep-info of a unit lists the variable of each
   workspace file that the unit reads. The variables are not set in a `korsai check`.
 - The facts file is an output of the unit, next to its metadata.
+
+## The unit cache
+
+A member unit reads the metadata of each crate below it. rustc writes new metadata after each
+edit, because the metadata holds the position of each item and a hash of the full HIR. Cargo
+then compiles all dependents again. In mcrs, an edit in one function body of a base crate
+compiled 871 units again, and the facts of 869 of them did not change.
+
+`korsai-driver` keeps the last outputs of each checked unit in `target/korsai/units`. The
+outputs are the metadata, the facts and the dep-info. A record beside them lists what the unit
+was made from:
+
+- the arguments of rustc, the working directory and the `CARGO_*`, `RUSTC_*` and `OUT_DIR`
+  variables
+- the variables that the dep-info lists, and `KORSAI_DRIVER_STAMP` and `KORSAI_MODELS_HASH`
+- the content of each file that the dep-info lists. When the unit calls a procedural macro, also
+  the content of the manifests of the package and the workspace. For a source, and for a file that `include!`, `include_str!` or `include_bytes!` names,
+  and for a module that this build leaves out, this is what the compilation read, not what is on
+  disk after it.
+- the canonical path of each source, because the facts name a file by it: a link that goes elsewhere
+  gives other facts also when the content is the same
+- the crates of the procedural macros that the unit calls
+- the identity of each `--extern` file, of each compiled crate that the dep-info lists and of
+  each procedural macro that the unit loads: its size, its time and its inode (on Windows, its
+  volume and its file index). A dynamic library
+  with another identity also holds when its content is the same.
+- the paths at which the compilation looked for the file of a module and found none
+- the part of the plan that the driver uses for the unit: its targets, its package and the
+  packages of the crates that it loads
+- the time of the last run of the build script, when the package has one
+
+When the record holds, `korsai` puts the outputs back and does not start the driver. A new
+package or target changes the plan, but it does not change the record of the other units.
+
+### The two modes
+
+`--reuse` chooses how much `korsai` trusts the unit cache. The default, `auto`, is `strict` when the
+variable `CI` is set and `fast` when it is not. Any value counts, also `CI=false` and an empty one.
+
+| | `strict` | `fast` |
+|---|---|---|
+| New metadata of a dependency | Compiles each dependent again | Does not compile a dependent again when the interface of the dependency is the same |
+| Restores a unit that calls a procedural macro | Never | Only when each such macro is reviewed |
+| Restores a unit that calls no procedural macro | When the record holds | When the record holds |
+| What a correct result rests on | The inputs that rustc lists, and the freshness check of Cargo | Also the interface hash and the list of reviewed macros |
+
+`strict` gives the findings and the errors of a new run, with the limits of Cargo itself (see
+below). `fast` aims at the same result, but the list of what a body shows to a dependent is written
+by hand. If the list misses a way, a run can report no finding or no error where a new run does.
+Use `strict` for each check that a merge depends on.
+
+The mode is a part of `KORSAI_DRIVER_STAMP`. After a change of the mode, Cargo compiles each member
+unit again, so a strict run uses nothing that a fast run made.
+
+### Procedural macros
+
+A procedural macro can read a file, a variable or the clock and not tell rustc. A macro is pure only
+when `src/units/macros.rs` lists its package and all packages that it links, each with the exact
+version that a person examined, and Cargo got each one from crates.io. A macro of the workspace, of
+a Git repository or of a patched directory is never pure. The same is true for a macro from a
+directory or a mirror that replaces crates.io in the configuration of Cargo, as `cargo vendor` does. `korsai` does not restore a unit that
+calls another macro. A unit that only loads such a macro, because a crate below calls it, can be
+restored: each call has an expansion in rustc, and the driver reads these.
+
+A new version of a listed package, for example of `syn`, makes the units that call its macros slow
+until the list has it. It does not make a result wrong. With `--target`, no macro is pure, because
+Cargo does not list all that a macro links.
+
+### The interface
+
+In the mode `fast`, the record of a library also has a hash of the interface. When the facts change and the
+interface does not, the driver writes the new facts and puts the old metadata back. rustc then
+stops before it writes metadata. The records of the dependents hold, because their `--extern`
+file is still the same file.
+
+The hash has the HIR of each item without positions, the attributes, the macros with their text
+and position, and the hash of each loaded crate. It does not have the body of a plain function: a
+function that is not `const`, not `async`, not a member of a `const` trait or `impl`, and that
+defines no opaque type (`impl Trait`). It does not have a plain function at all when the function
+is outside an `impl`, is private to the crate, has no attribute, and no inferred type names it.
+
+The body of a plain function can still change what rustc infers for another item. rustc writes
+such a result into the metadata, and the hash has each one that rustc writes for a check
+(`should_encode_mir` and `should_encode_type` of rustc):
+
+| What a dependent can see of a body | How the hash has it |
+|---|---|
+| The type behind an `impl Trait`: its auto traits, its size, its drop glue | The inferred type of each opaque type, with the captured types of each closure in it |
+| The signature of a private function that an inferred type names, as `Map<_, F>` and `F::Output` do | The function, without its body, for each function type in a hidden type or in the MIR below |
+| What a coroutine holds across an `await` | The MIR of each coroutine outside the plain bodies, which has its layout |
+| The value of a constant, a static or an array length; a `const fn` | The body in the HIR, and the MIR for compile time, which has the inferred types, with the promoted parts |
+| The place in a value, by `Location::caller` | The position of each such call in the MIR for compile time and in its promoted parts, also of a call of a function that ends in a tail call (`become`) |
+| The fields of a private type: its auto traits, its layout, its drop glue | The HIR of each type and of each `Drop` impl, private ones and those in a body too |
+| A private `impl` that changes the choice of a trait | The HIR of each `impl`, also of one in a body |
+| A default method, a conditionally `const` method | The signature; the body too when it is `const` |
+| A generic, an `#[inline]` or a small function | Nothing: rustc writes no MIR for them when it only checks. With `-Zalways-encode-mir` there is no hash |
+| The deduced attributes of parameters, the exported symbols | Nothing: rustc writes them only for code generation |
+| Positions and private names, in an error message | Nothing, see below |
+
+An error in a dependent can name a position or a private item of a crate whose metadata is an old
+one. When Cargo fails and such metadata exists, `korsai` removes it and runs Cargo again. The
+first failure after an edit in a base crate is therefore slow.
+
+`tests/it/incremental.rs` compares runs that use the kept outputs with new runs, after fixed and
+after random edits, in both modes. Each part of the hash has a fixed edit that fails without it. When you change the hash or the record, run the long mode too:
+
+```
+KORSAI_SEEDS=0..200 cargo nextest run --locked --run-ignored only many_random_edits
+```
+
+### Limits
+
+The driver does not see the read of some inputs: the manifests, which only macros read, the files
+that a macro declares, and the compiled crates outside the search path of the unit. A record does not restore the unit when such an
+input was written, or put in its place, after the start of the compilation. If a parent directory of
+a manifest is replaced in this time, `korsai` does not see it. This matters only for a macro that
+reads the manifest, and thus only in the mode `fast`.
+
+Windows gives `korsai` no time at which a file got its place: the standard library does not have
+the change time, and a new file can get the creation time of the file that it replaces. Thus on
+Windows a record with such an input never restores the unit. A unit that calls a procedural macro is
+always one of these, so Cargo compiles it again also in the mode `fast`. The other units are
+restored as on Unix. When a file system gives no file index, `korsai` keeps no unit there.
+
+An edit that keeps the time of a file is not seen, because Cargo does not ask for the unit. With
+incremental compilation and `-Zcache-proc-macros`, rustc itself keeps the output of a derive macro.
+The output of a macro that reads a file then stays old in both modes, as it does without the unit
+cache. In CI, `korsai` turns incremental compilation off when `CARGO_INCREMENTAL` is not set.
+
+The driver does not use the cache for `korsai fix` and for the older state of `--since`.
+
+The outputs are hard links to the files of Cargo, so the cache needs almost no more space. Each
+unit has one record, the last one. The record has the identity of the kept outputs, so a damaged
+output is not used. Beside the units of the current run, `korsai` keeps at most as many others,
+and those with old metadata: only the record tells that the metadata is old.
+
+A cache above `korsai` that replays a unit does not run `korsai`, so the unit gets no new record.
+The next edit then compiles the dependents of this unit again. Do not declare `korsai` to such a
+cache when most runs are in the same checkout.
+
+## The findings of the last run
+
+The rules read only the facts, the settings and the data of `cargo metadata`. `korsai` keeps the
+findings of the last full run in `target/korsai/findings.json`, with a hash of this input and of
+the `korsai` executable. When the hash is the same, `korsai` does not parse the facts and does
+not run the rules. It always applies the suppressions, the excluded paths and the baseline
+again, because these read other files. A run in which a package did not compile keeps nothing.
 
 ## The older state of `--since`
 

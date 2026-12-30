@@ -1,6 +1,8 @@
+use serde::{Deserialize, Serialize};
+
 pub use crate::rules::Lint;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Location {
     pub file: String,
     pub line: u32,
@@ -37,7 +39,7 @@ pub struct Note {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
     pub lint: Lint,
     pub key: String,
@@ -59,7 +61,7 @@ pub struct Diagnostic {
 
 /// A change to one file that `korsai fix` makes. Points are 1-based lines and columns
 /// counted in characters.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Edit {
     pub file: String,
     pub start: (u32, u32),
@@ -68,7 +70,7 @@ pub struct Edit {
     pub change: Change,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Change {
     /// The code, which reads `from`, becomes `to`.
     Replace { from: String, to: String },

@@ -2724,11 +2724,13 @@ fn exclude_and_setup_target_options() {
     korsai::parse(args("setup somewhere")).unwrap_err();
 }
 
+mod incremental;
 mod models;
 mod neighbours;
 mod offload;
 mod other_builds;
 mod since;
+mod units;
 mod ux;
 
 fn located(found: &[korsai::Diagnostic]) -> BTreeSet<(String, String, String)> {

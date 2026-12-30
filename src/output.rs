@@ -6,8 +6,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::Report;
-use crate::baseline::{Fingerprint, fingerprint};
 use crate::diagnostic::{Diagnostic, Error, Location};
+use crate::findings::baseline::{Fingerprint, fingerprint};
 use crate::lints::counted;
 use crate::rules::{RULES, Severity};
 

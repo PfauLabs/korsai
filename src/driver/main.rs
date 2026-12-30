@@ -38,21 +38,27 @@ use std::fs;
 use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
 use rustc_session::Session;
 use rustc_span::Symbol;
+use rustc_span::hygiene::LocalExpnId;
 
 use korsai::BUG_REPORT_URL;
 use korsai::models::schema::ActiveModels;
 use korsai::source::NameUse;
+use korsai::units::invocation::{
+    codegen_option, driver_args, expand_argfiles, find_source_arg, flag_value, has_flag, is_probe,
+};
+use korsai::units::{self, Compiled};
 use korsai::wire::{EditedSources, Role, TargetInfo, TargetKind, WIRE_VERSION, WorkspacePlan};
 
 use crate::discover::Discovery;
 use crate::extract::Unit;
-use crate::files::{EditedFiles, FilePathCache, normalize_lexical};
+use crate::files::{EditedFiles, FilePathCache, FileReads, normalize_lexical};
 use crate::passes::copies::{self, Copies};
 
 const BUILD_SYSROOT: &str = env!("KORSAI_BUILD_SYSROOT");
@@ -88,24 +94,27 @@ struct ExtractCallbacks {
     root: PathBuf,
     plan: PlanSource,
     models: ActiveModels,
-    edits: EditedFiles,
     is_test_harness: bool,
     facts_file: PathBuf,
     /// Found before the analysis, which uses up what they are read from.
     copies: Copies,
     left_out_names: BTreeSet<NameUse>,
+    /// Every file that rustc or an extraction pass read.
+    reads: FileReads,
+    /// The unit whose outputs are kept for the next run.
+    unit: Option<units::Unit>,
+    /// What the analysis told about it; `None` until the analysis succeeds.
+    compiled: Option<Compiled>,
 }
 
 impl Callbacks for ExtractCallbacks {
     fn config(&mut self, config: &mut Config) {
         config.track_state = Some(Box::new(track_driver));
-        if !self.edits.is_empty() {
-            config.file_loader = Some(Box::new(self.edits.clone()));
-        }
+        config.file_loader = Some(Box::new(self.reads.clone()));
     }
 
     fn after_expansion(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
-        let paths = FilePathCache::new(&self.root, self.edits.clone());
+        let paths = FilePathCache::new(&self.root, self.reads.clone());
         if matches!(self.plan, PlanSource::File { .. }) {
             paths.track_edits(tcx);
         }
@@ -127,7 +136,7 @@ impl Callbacks for ExtractCallbacks {
         let (plan, target) = match &self.plan {
             PlanSource::File { plan, target } => (plan, target),
             PlanSource::Discover(discovery) => {
-                let paths = FilePathCache::new(&self.root, self.edits.clone());
+                let paths = FilePathCache::new(&self.root, self.reads.clone());
                 discovered = discovery
                     .plan(tcx, &paths, self.is_test_harness)
                     .unwrap_or_else(|error| tcx.dcx().fatal(format!("korsai-driver: {error}")));
@@ -139,7 +148,7 @@ impl Callbacks for ExtractCallbacks {
             &self.root,
             plan,
             &self.models,
-            self.edits.clone(),
+            self.reads.clone(),
             Unit {
                 target,
                 is_test_harness: self.is_test_harness,
@@ -153,10 +162,75 @@ impl Callbacks for ExtractCallbacks {
             // next run extracts it again instead of trusting a missing file.
             tcx.dcx().fatal(format!("korsai-driver: {error}"));
         }
-        match self.plan {
-            PlanSource::File { .. } => Compilation::Continue,
+        if matches!(self.plan, PlanSource::Discover(_)) {
             // The facts took the place of the metadata, which rustc must not write over them.
-            PlanSource::Discover(_) => Compilation::Stop,
+            return Compilation::Stop;
+        }
+        let Some(unit) = &self.unit else {
+            return Compilation::Continue;
+        };
+        // An error that did not stop the analysis must fail the unit, not end up in a record.
+        tcx.dcx().abort_if_errors();
+        let interface = if unit.compares_interfaces() {
+            keys::interface::hash(tcx, unit.invocation())
+        } else {
+            None
+        };
+        // Before rustc stops: when it fails, rustc writes the metadata.
+        let same_interface = interface
+            .as_deref()
+            .is_some_and(|interface| unit.borrow_metadata(interface));
+        self.compiled = Some(Compiled {
+            crates: tcx
+                .crates(())
+                .iter()
+                .map(|&krate| tcx.crate_name(krate).to_string())
+                .collect(),
+            macros: called_macros(tcx),
+            libraries: loaded_libraries(tcx),
+            reads: self.reads.of_unit(tcx),
+            real_paths: self.reads.real_paths(),
+            interface,
+            same_interface,
+        });
+        if same_interface {
+            Compilation::Stop
+        } else {
+            Compilation::Continue
+        }
+    }
+}
+
+/// The dynamic libraries that the compiler loaded for this crate, which are procedural macros,
+/// except those of the standard library.
+fn loaded_libraries(tcx: TyCtxt<'_>) -> Vec<PathBuf> {
+    let sysroot = tcx.sess.opts.sysroot.path();
+    tcx.crates(())
+        .iter()
+        .filter_map(|&krate| tcx.used_crate_source(krate).dylib.clone())
+        .filter(|library| !library.starts_with(sysroot))
+        .collect()
+}
+
+/// The crates of the procedural macros that this crate called. rustc loads many more, since a
+/// crate below that called one names it. Each call of a macro has an expansion, also when the
+/// macro gives back nothing.
+fn called_macros(tcx: TyCtxt<'_>) -> BTreeSet<String> {
+    let end = LocalExpnId::fresh_empty();
+    (0..end.as_u32())
+        .filter_map(|at| LocalExpnId::from_u32(at).expn_data().macro_def_id)
+        .filter(|macro_id| {
+            !macro_id.is_local() && tcx.used_crate_source(macro_id.krate).dylib.is_some()
+        })
+        .map(|macro_id| tcx.crate_name(macro_id.krate).to_string())
+        .collect()
+}
+
+impl ExtractCallbacks {
+    /// Keeps the outputs of the unit after rustc ended without an error.
+    fn finish(self) {
+        if let (Some(unit), Some(compiled)) = (self.unit, self.compiled) {
+            unit.keep(compiled);
         }
     }
 }
@@ -177,6 +251,7 @@ fn track_driver(sess: &Session) {
 }
 
 fn main() -> ExitCode {
+    let started = SystemTime::now();
     let mut rustc_args = driver_args(std::env::args().collect());
     let discover = match discover::take_flags(&mut rustc_args) {
         Ok(discover) => discover,
@@ -197,7 +272,16 @@ fn main() -> ExitCode {
         rustc_args.push(sysroot);
     }
 
-    let callbacks = match load_context(&inspected_args, probe, discover) {
+    let unit = if discover.is_some() {
+        None
+    } else {
+        units::Unit::new(&inspected_args, started)
+    };
+    if unit.as_ref().is_some_and(units::Unit::restore) {
+        return ExitCode::SUCCESS;
+    }
+
+    let mut callbacks = match load_context(&inspected_args, probe, discover) {
         Ok(callbacks) => callbacks,
         Err(error) => {
             eprintln!("korsai-driver: {error}");
@@ -215,53 +299,21 @@ fn main() -> ExitCode {
     }
 
     rustc_driver::install_ice_hook(BUG_REPORT_URL, |_| ());
-    rustc_driver::catch_with_exit_code(|| {
-        if let Some(mut callbacks) = callbacks {
-            rustc_driver::compiler_entrypoint(&rustc_args, &mut callbacks);
+    let exit = rustc_driver::catch_with_exit_code(|| {
+        if let Some(callbacks) = &mut callbacks {
+            callbacks.unit = unit;
+            rustc_driver::compiler_entrypoint(&rustc_args, callbacks);
         } else {
             let mut callbacks = DefaultCallbacks;
             rustc_driver::compiler_entrypoint(&rustc_args, &mut callbacks);
         }
-    })
-}
-
-/// Supports both Cargo's `RUSTC_WORKSPACE_WRAPPER` mode (`korsai-driver /path/to/rustc ...`)
-/// and direct invocation (`korsai-driver --crate-name ...`), matching `clippy-driver`.
-fn driver_args(args: Vec<String>) -> Vec<String> {
-    let is_wrapper = args
-        .get(1)
-        .and_then(|arg| Path::new(arg).file_stem())
-        .is_some_and(|stem| stem == "rustc");
-    if is_wrapper { args[1..].to_vec() } else { args }
-}
-
-/// Expands rustc `@argfile` response files (used by Bazel `rules_rust` and long Windows command
-/// lines) for local flag inspection while leaving `rustc_args` untouched for `rustc_driver`.
-fn expand_argfiles(args: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(args.len());
-    if let Some(first) = args.first() {
-        out.push(first.clone());
+    });
+    if exit == ExitCode::SUCCESS
+        && let Some(callbacks) = callbacks
+    {
+        callbacks.finish();
     }
-    if args.len() > 1 {
-        expand_argfiles_inner(&args[1..], 0, &mut out);
-    }
-    out
-}
-
-fn expand_argfiles_inner(args: &[String], depth: usize, out: &mut Vec<String>) {
-    const MAX_DEPTH: usize = 16;
-    for arg in args {
-        if depth < MAX_DEPTH
-            && let Some(path) = arg.strip_prefix('@')
-            && !path.is_empty()
-            && let Ok(text) = fs::read_to_string(path)
-        {
-            let nested: Vec<String> = text.lines().map(str::to_owned).collect();
-            expand_argfiles_inner(&nested, depth + 1, out);
-            continue;
-        }
-        out.push(arg.clone());
-    }
+    exit
 }
 
 fn runtime_sysroot() -> Option<String> {
@@ -318,7 +370,8 @@ fn load_context(
     };
     let joined_src = root.join(&source_path);
     let lexical_src = normalize_lexical(&joined_src);
-    let canonical_src = korsai::wire::canonicalize(&joined_src).ok();
+    let reads = FileReads::new(load_edits(&root)?);
+    let canonical_src = reads.canonicalize(&joined_src);
     // Match lexically first so symlinked source files inside a Bazel sandbox stay under `root`,
     // then fall back to canonical path equality for Cargo's canonicalized target paths.
     let is_source = |t: &&TargetInfo| {
@@ -351,7 +404,7 @@ fn load_context(
     };
 
     Ok(Some(ExtractCallbacks {
-        edits: load_edits(&root)?,
+        reads,
         facts_file: explicit_out.unwrap_or_else(|| facts_file_path(args, &target)),
         root,
         plan: PlanSource::File { plan, target },
@@ -359,6 +412,8 @@ fn load_context(
         is_test_harness,
         copies: Copies::default(),
         left_out_names: BTreeSet::new(),
+        unit: None,
+        compiled: None,
     }))
 }
 
@@ -371,10 +426,12 @@ fn discover_context(args: &[String], third_party: Vec<String>) -> Result<Extract
         facts_file: discovery.facts_file.clone(),
         plan: PlanSource::Discover(discovery),
         models: load_models()?,
-        edits: EditedFiles::default(),
         is_test_harness: is_test_build(args),
         copies: Copies::default(),
         left_out_names: BTreeSet::new(),
+        reads: FileReads::default(),
+        unit: None,
+        compiled: None,
     })
 }
 
@@ -420,48 +477,6 @@ fn is_test_build(args: &[String]) -> bool {
     false
 }
 
-fn has_flag(args: &[String], flag: &str) -> bool {
-    args.iter().any(|arg| {
-        arg == flag
-            || arg
-                .strip_prefix(flag)
-                .is_some_and(|rest| rest.starts_with('='))
-    })
-}
-
-fn is_probe(args: &[String]) -> bool {
-    has_flag(args, "--print")
-        || args
-            .iter()
-            .any(|arg| matches!(arg.as_str(), "-vV" | "-V" | "--version" | "--help" | "-h"))
-        || flag_value(args, "--crate-name").as_deref() == Some("___")
-}
-
-fn flag_value(args: &[String], flag: &str) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == flag {
-            return iter.next().cloned();
-        }
-        if let Some(rest) = arg.strip_prefix(flag).and_then(|r| r.strip_prefix('=')) {
-            return Some(rest.to_owned());
-        }
-    }
-    None
-}
-
-fn find_source_arg(args: &[String]) -> Option<PathBuf> {
-    args.iter()
-        .skip(1)
-        .find(|arg| {
-            !arg.starts_with('-')
-                && Path::new(arg)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
-        })
-        .map(PathBuf::from)
-}
-
 fn facts_file_path(args: &[String], target: &TargetInfo) -> PathBuf {
     let out_dir = flag_value(args, "--out-dir").unwrap_or_default();
     let extra = codegen_option(args, "extra-filename").unwrap_or_default();
@@ -469,24 +484,6 @@ fn facts_file_path(args: &[String], target: &TargetInfo) -> PathBuf {
         &target.crate_name,
         extra.trim_start_matches('-'),
     ))
-}
-
-fn codegen_option(args: &[String], key: &str) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        let option = if arg == "-C" || arg == "--codegen" {
-            iter.next().map(String::as_str)
-        } else {
-            arg.strip_prefix("-C")
-                .or_else(|| arg.strip_prefix("--codegen="))
-        };
-        if let Some((name, value)) = option.and_then(|o| o.split_once('='))
-            && name == key
-        {
-            return Some(value.to_owned());
-        }
-    }
-    None
 }
 
 fn write_facts(path: &Path, facts: &korsai::wire::CrateFacts) -> Result<(), String> {
@@ -525,54 +522,10 @@ fn write_facts(path: &Path, facts: &korsai::wire::CrateFacts) -> Result<(), Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{driver_args, expand_argfiles, is_test_build};
+    use super::is_test_build;
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|&value| value.to_owned()).collect()
-    }
-
-    #[test]
-    fn driver_args_supports_cargo_wrapper_and_direct_invocation() {
-        assert_eq!(
-            driver_args(args(&[
-                "/bin/korsai-driver",
-                "/sysroot/bin/rustc",
-                "--crate-name",
-                "app",
-                "src/lib.rs",
-            ])),
-            args(&["/sysroot/bin/rustc", "--crate-name", "app", "src/lib.rs"])
-        );
-        assert_eq!(
-            driver_args(args(&[
-                "/bin/korsai-driver",
-                "--crate-name",
-                "app",
-                "src/lib.rs",
-            ])),
-            args(&["/bin/korsai-driver", "--crate-name", "app", "src/lib.rs"])
-        );
-    }
-
-    #[test]
-    fn expand_argfiles_reads_response_files() {
-        let dir = std::env::temp_dir().join(format!("korsai-argfile-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let rsp = dir.join("args.rsp");
-        std::fs::write(&rsp, "--crate-name\napp\n--test\nsrc/lib.rs\n").unwrap();
-        let expanded = expand_argfiles(&args(&["korsai-driver", &format!("@{}", rsp.display())]));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(
-            expanded,
-            args(&[
-                "korsai-driver",
-                "--crate-name",
-                "app",
-                "--test",
-                "src/lib.rs"
-            ])
-        );
     }
 
     #[test]
