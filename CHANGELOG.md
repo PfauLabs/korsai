@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-30
+
 ### Changed
 
 - `korsai check` is faster after an edit when crates call procedural macros such as `#[derive(Serialize)]`. korsai now runs the macros of such a crate, compares the code they give with that of the last run, and skips the rest when it is the same. Before, it did this only for macros of a few reviewed versions, so most projects compiled these crates again after each edit. It works for every macro, also on Windows and with `--reuse strict`.
@@ -746,7 +748,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.25.0...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.25.1...HEAD
+[0.25.1]: https://github.com/PfauLabs/korsai/compare/v0.25.0...v0.25.1
 [0.25.0]: https://github.com/PfauLabs/korsai/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/PfauLabs/korsai/compare/v0.23.1...v0.24.0
 [0.23.1]: https://github.com/PfauLabs/korsai/compare/v0.23.0...v0.23.1
